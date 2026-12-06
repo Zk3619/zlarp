@@ -25,7 +25,7 @@
 1. **管线使用历史与常驻兼容。** `compute || retain || keep_graphics_pipelines()` 决定是否保留 native PSO，避免上游 blob-only 预热分支丢弃本地上次已使用的管线。新增全量常驻选项默认关闭。
 2. **F10 补帧后端有三个选择。** 自动保持现有 MFG Unlocker 自动选择；明确选择 larp 会在下次启动设置 `LARP_FG_BACKEND=ngx`，明确选择 Streamline 设置为 `streamline`。已有环境变量优先。自动模式只有在 MFG Unlocker 成功加载且所需 Streamline 插件齐全时才优先选 Streamline。
 3. **保留更稳健的旧修复。** SMBIOS 速度比较继续先扩为 `u32`；随机 changed-runs 回归保留先加一再限制剩余长度的写法，避免重新引入越界。pipeline 最后一个 subobject 不要求尾部填充、RT live holds 等已有实现不重复覆盖。
-4. **不引入缺少实现的测试。** 上游合并历史残留的 audio-lock / compiler-worker-priority 测试引用了本轮未包含的功能；保留已有音频锁与编译调度实现，不为通过测试加入无行为的替身。
+4. **音频锁页与编译线程策略暂缓移植。** 更正：后续完整差异复核确认，上游 audio-lock / compiler-worker-priority 均有真实实现，并非残留测试。zlarp 暂保留本地页管理和内存预算策略；具体取舍及补入的音频上下文同步见[下一轮记录](community-main-1cb294f-2026-12-06.md)。
 5. **仓库治理独立。** 不导入社区维护者 CODEOWNERS、issue triage、stale 自动关闭、Codeberg 镜像及其 PR guardrails / CI 变更；保留 zlarp 现有 CI。
 
 ## 使用新的选项

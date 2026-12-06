@@ -34,14 +34,14 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_DS_LIGHTBAR` | `RRGGBB` hex or `off` | blue | Custom DualSense LED lightbar color (e.g. `FF0080`) or `off`. |
 
 Input integration details and validation limits: [2026-12-06 input integration](input-integration-2026-12-06.md).
-The wheel context fix requires the verified direct-camera hook (`LARP_MOUSE_CAMERA=direct`).
+The wheel context fix requires the verified direct-camera hook, now enabled by default when MnK is on; `LARP_MOUSE_CAMERA=direct` also selects it explicitly.
 F10 camera/control edits use the same live configuration and save path as the classic Controls menu,
 including `LARP_CONTROLS_INI`. Input configuration logs show the requested driving mode and loaded file.
 
 ### Display, HDR, Upscaling & Frame Generation
 | Variable | Values | Default | Description |
 |---|---|---|---|
-| `LARP_RESOLUTION` | `<WxH>` | title default | Selects the output at startup. On retail build 1.0.2.1, `3440x1440` enables native ultrawide output. `LARP_NATIVE_OUTPUT` and `LARP_NATIVE_SIZE` take precedence, in that order. |
+| `LARP_RESOLUTION` | `<WxH>`, `4k`/`2160p`, `1440p`, `1080p`, `936p`, `720p` | title default | Selects the output size at startup (`3840x2160`, `2560x1440`, `1920x1080`, `1664x936`, `1280x720`; lowers Series X VRAM usage below 4K while auto-patching the UI pool). On retail build 1.0.2.1, `3440x1440` and `5120x1440` enable native ultrawide output. `LARP_NATIVE_OUTPUT` and `LARP_NATIVE_SIZE` take precedence, in that order. |
 | `LARP_DISPLAY_MODE` | `windowed`, `borderless`, `exclusive` (`fullscreen` alias) | `windowed` | Display mode at startup; also selectable live in F10 → Display. Alt+Enter restores the last selected fullscreen kind. Unavailable exclusive mode falls back to borderless. Keeps render resolution and frame generation. |
 | `LARP_DISPLAY_REFRESH` | — | desktop | Not implemented; no refresh-rate or desktop-resolution override is applied. Select the desktop refresh rate in Windows. |
 | `LARP_DARK_TITLE` | `auto`, `1`, `0` | `auto` | Applies Windows 10/11 dark title bar (`auto` follows system theme). |
@@ -51,9 +51,9 @@ including `LARP_CONTROLS_INI`. Input configuration logs show the requested drivi
 | `LARP_HDR` | `0`, `1` | `0` | Enables native HDR10 (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`) when Windows HDR is on. |
 | `LARP_HDR_MAX_NITS` | `200..10000` | EDID | Overrides display peak luminance reported to the title in HDR10 mode. |
 | `LARP_HDR_PAPER_WHITE` | `80..500` | `150` | SDR HUD / UI brightness in nits when `LARP_HDR=1`. |
-| `LARP_MFG_UNLOCKER` | `0`, `1` | `0` | Loads MFGUnlocker `winmm.dll` before D3D12/NGX initialization. After a successful load, with all five Streamline plugin files present and no explicit `LARP_FG_BACKEND`, selects Streamline automatically. A failed DLL load does not change the backend; explicit backend choices take priority. Hardware compatibility still requires testing. |
+| `LARP_MFG_UNLOCKER` | `0`, `1` *(or `true`, `on`)* | `0` | Enables the built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada after all loaded DLSS-G providers pass gate validation, and RTX 50 Blackwell; Ada stays at 2x until then; also the `F10` **Start → MFG Unlocker** row) and loads `winmm.dll` / `MFGUnlocker.dll` from `mfg\` before D3D12/NGX init if present (for RTX 30/20-series GPUs). After an external DLL loads successfully and `LARP_FG_BACKEND` is unset, `streamline` is picked automatically if `sl.interposer.dll`, `sl.common.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, and `sl.pcl.dll` are found (see `LARP_STREAMLINE_DIR`). |
 | `LARP_DLSS_LOG` | `0`, `1` | `0` | For `1`, include NVIDIA NGX library log messages in `play.log` at info level (also works in ordinary release builds). |
-| `LARP_MFG_UNLOCKER_DLL` | `<path>` | unset | Explicit path to MFGUnlocker `winmm.dll`. |
+| `LARP_MFG_UNLOCKER_DLL` | `<path>` | unset | Explicit path to an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`). |
 | `LARP_CVV` | `0`, `1`, `off`, `on` | `0` (`off`) | Opt-in NVIDIA NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50; also toggleable in `F10` -> `nvapi_cvv`, applies on next start). |
 | `LARP_FRAME_GENERATOR` | `dlss`, `fsr`, `mvfg`, `ditto` (or `1`..`4`, in that order) | unset: DLSS where it can generate, else FSR | What generates the frames between the title's (also the `F10` **Frame generator** row; the variable wins over it): NVIDIA DLSS frame generation, AMD FSR's, MVFG (the layer's own, any card) or DittoSR's. A generator named here is not replaced when it fails: frame generation then stays off for the run. |
 | `LARP_FG_HUDLESS` | `0`, `off`, `false`, `no` to disable | on | Frame generation excludes the title's interface (DLSS-G `HUDLess` / FSR `HUDLessColor`) by capturing the frame before the UI composite. Set to `0` only if that capture misbehaves; frame generation then works as before it existed. |
@@ -67,7 +67,7 @@ including `LARP_CONTROLS_INI`. Input configuration logs show the requested drivi
 | `LARP_REFLEX_SLEEP` | `0`, `off`, `false`, `no` to disable | `1` (on) | Controls whether `reflex::tick_begin()` calls the driver's pre-tick Reflex CPU sleep. Setting `0` skips only the pre-tick sleep while keeping Streamline Reflex and PCL frame markers active for DLSS Frame Generation. Not a free throughput switch: skipping the pre-tick sleep can keep ~1 additional frame queued on the host, trading input-to-photon latency for copy/graphics queue overlap (observed under Linux Proton / vkd3d-proton; native Windows untested). |
 | `LARP_DITTOSR_PATH` | `<folder>` | `dittosr\` beside `larp.exe` | Folder holding DittoSR's `amd_fidelityfx_dx12.dll` (and its `dittosr.ini`): the upscaler `dittosr` and the frame generator `ditto` in the `F10` menu. DittoSR's frame generation is given the frame without the interface and the interface is put back over its frames unmoved (off with `LARP_FG_HUDLESS=0`). |
 | `LARP_UPSCALER_SCALE` | `native`, `ultra quality`, `quality`, `balanced`, `performance`, `ultra performance`, or `0.33` .. `1.0` | `performance` (`0.5`) | Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: `native` 1, `ultra quality` 0.77, `quality` 0.667, `balanced` 0.58, `performance` 0.5, `ultra performance` 0.333 (any case). Wins over `upscaler_mode` in `settings.ini` (the `F10` row is then fixed). A value it cannot read is warned about in the log and not used. |
-| `LARP_MOUSE_CAMERA` | `direct`, `1`, `native` | unset (right stick) | Opt-in direct 1:1 mouse camera (no stick deadzone/smoothing) ported from Darner; `LARP_MOUSE_CAMERA_SENS` sets radians per mouse count (default `0.0015`). |
+| `LARP_MOUSE_CAMERA` | `direct`, `1`, `native` / `stick`, `0`, `off` | `direct` (when MnK is on) | Direct 1:1 mouse camera (no stick deadzone/smoothing, automatic fallback in menus/wheels/non-1.0.2.1 builds), ported from Darner. Set to `stick` or `0` to restore right-stick mouse emulation; `LARP_MOUSE_CAMERA_SENS` sets radians per mouse count (default `0.0015`). |
 | `LARP_MAP_MOUSE` | `0` to disable | on (mouse & keyboard) | Mouse on the world map: click = waypoint, drag = pan, wheel = zoom, right click = back. |
 | `LARP_FIRST_PERSON` | `0`, `1` | `0` | The title's own first-person view (also the `F10` `first_person` row and `F7` in game). Game build 1.0.2.1 only. |
 
@@ -109,6 +109,8 @@ including `LARP_CONTROLS_INI`. Input configuration logs show the requested drivi
 | `LARP_OPT_VIEW_MIRROR` | `0`/`off` to disable (takes effect on restart) | on | Skips redundant `null_for` D3D12 calls via per-slot `null_kind`, shadows `strides` to avoid no-op WC GPU memory flushes, and uses a lock-free `is_buffer` bitset in `HostHeap::note_buffer` (on top of 64-stripe `HostHeap::made`). |
 | `LARP_OPT_LIST_REUSE` | `0`/`off` to disable (takes effect on restart) | on | Skips redundant `HostList::clear()` in `HostList::reset()` on already-released lists, guards empty `own_back()`, and batches `SPARE_STATES`/`IDLE` locks in `list::recycle()`. |
 | `LARP_OPT_RELEASE_HELD` | `0`/`off` to disable (takes effect on restart) | on | Skips contending on `RELEASING` during speculative `queue::release_held` calls (`try_lock` + `RECHECK` handoff), and drops completed release-only COM uploads/shadows on a bounded low-priority `larp-reaper` thread. |
+| `LARP_KEEP_GAME_TAA` | `1` / `true` / `on` / `yes` | off | Keeps the title's built-in TAA pass enabled when DLSS, FSR, or DittoSR is active instead of bypassing it (`taa=0`) to prevent double temporal filtering. |
+| `LARP_DXC_JOBS` | `<1..16>` | `min(cores, 4)` | Build-time worker cap for parallel `dxc` replacement shader compilation in `apps/larp/build.rs`; large shaders (`>150 KiB`, e.g. `191ecaed66eea3b1`) remain serialized to bound peak compiler memory. |
 
 ### December 6 upstream refresh
 

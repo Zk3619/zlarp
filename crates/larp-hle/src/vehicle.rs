@@ -351,6 +351,19 @@ fn in_play(base: usize) -> bool {
     }
 }
 
+/// Known-build front-end / pause state, shared by input and prompt selection.
+pub(crate) fn frontend_active() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 { return false; }
+    // SAFETY: BASE is published only after validating build 1.0.2.1.
+    unsafe {
+        *((base + UI_FRONTEND_ACTIVE) as *const u8) != 0
+            || *((base + USER_PAUSE) as *const u8) != 0
+            || *((base + MENU_PAUSE) as *const u8) != 0
+            || *((base + SYS_PAUSE) as *const u8) != 0
+    }
+}
+
 /// Where the local player sits: none on foot, out of play, or when neither
 /// feature is on.
 pub fn seat() -> Seat {

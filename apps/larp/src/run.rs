@@ -137,11 +137,10 @@ pub fn run(
     }
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   LARP_PROMPTS=auto (default), chosen once at start:
-    //     LARP_CONTROLS=mnk                      -> keyboard key caps
-    //     a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //     LARP_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
-    //     no controller at all                   -> keyboard key caps
+    //   LARP_PROMPTS=auto (default):
+    //     auto/mnk -> live keyboard palette retaining native controller icons
+    //     connected DualSense/DS4 at startup -> native PlayStation icons
+    //     pad -> native controller icons only
     //   LARP_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   LARP_PROMPTS=xbox: keep stock Xbox prompts
@@ -197,6 +196,8 @@ pub fn run(
             let _ = larp_core::NATIVE_OUTPUT.set(res);
             println!("resolution     native SDR display mode {}x{}", res.0, res.1);
         }
+    } else if matches!(console, Console::SeriesS) {
+        larp_hle::modules::d3d12x::set_default_present_cap(1920, 1080);
     }
     drop(original);
     larp_loader::report_crashes();
@@ -371,16 +372,24 @@ fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
 /// each one missing is said, and with none the title is left as it is.
 fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
     use larp_hle::dlss;
+    const DLL: &str = "amd_fidelityfx_loader_xbox";
+    let mode = larp_game::hooks::hooks(hash).and_then(|h| h.upscaler_mode);
     if !dlss::wanted() {
+        if let Some(mode) = mode {
+            crate::hooks::upscaler_mode_pick_only(image.base(), &mode);
+        }
         return Ok(());
     }
     let not_used = |why: &str| {
         println!("dlss           not used: {why}");
         dlss::not_used(why);
+        if let Some(mode) = mode {
+            crate::hooks::upscaler_mode_pick_only(image.base(), &mode);
+        }
     };
-    const DLL: &str = "amd_fidelityfx_loader_xbox";
-    let Some(mode) = larp_game::hooks::hooks(hash).and_then(|h| h.upscaler_mode) else {
-        not_used("no hooks for this build (the upscaler's pick)");
+    let Some(mode) = mode else {
+        println!("dlss           not used: no hooks for this build (the upscaler's pick)");
+        dlss::not_used("no hooks for this build (the upscaler's pick)");
         return Ok(());
     };
     let imports = [
@@ -570,9 +579,8 @@ impl LoaderLock {
 }
 
 /// The prompt style `LARP_PROMPTS=auto` picks, once at start: key caps when
-/// mouse & keyboard is asked for (`LARP_CONTROLS=mnk`) or no controller is
-/// connected, PlayStation symbols for a DualSense/DS4, else the stock Xbox
-/// prompts (`None`).
+/// a live keyboard palette in auto/mnk mode, with native controller icons
+/// retained for input switching. PlayStation symbols are chosen at startup.
 fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
     use larp_hle::modules::gameinput::{self, mouse::ControlsMode};
     let mode = gameinput::mouse::controls_mode();
@@ -598,8 +606,7 @@ fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
     style
 }
 
-/// [`auto_prompt_style`]'s choice; the pad checks are asked only when needed
-/// (an empty XInput slot is slow to answer).
+/// [`auto_prompt_style`]'s choice; XInput presence does not gate the live palette.
 fn pick_prompt_style(
     mode: larp_hle::modules::gameinput::mouse::ControlsMode,
     playstation_pad: impl FnOnce() -> bool,

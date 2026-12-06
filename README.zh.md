@@ -13,7 +13,7 @@
 - **CNF-Larp 官方版：** `345fcde44a671b57ef3ff3a296e7d5cc6acb6d90`，版本 `v2026.12.05.11.18 UTC`。
 - **Larp 社区增强版：** `459db1396fe1703265add4bccf81753bbd016c0c`，作为 zlarp 的代码与 Git 历史基础。
 
-此后已适配社区更新至 `19aaf0c`，保留 zlarp 已有改动。范围与验证见 [2026-12-06 社区同步记录](docs/community-main-19aaf0c-2026-12-06.md)。
+此后已适配社区更新至 `1cb294f`，保留 zlarp 已有改动。范围与验证见 [2026-12-06 社区同步记录](docs/community-main-1cb294f-2026-12-06.md)。
 
 两份来源历史分别保存在本地 `official/main` 和 `community/main` 引用中。接入的修复、重叠实现的取舍和后续同步方法见 [整合说明](docs/zlarp-integration.md)。
 

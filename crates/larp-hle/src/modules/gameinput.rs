@@ -194,7 +194,7 @@ impl PadActivity {
 static ACTIVITY: PadActivity = PadActivity::new();
 
 fn maps_keys() -> bool {
-    if mouse::controls_mode() != mouse::ControlsMode::Pad && !mouse::mnk_enabled() { return false; }
+    if !mouse::mnk_enabled() { return false; }
     ACTIVITY.maps_keys(mouse::controls_mode(), HOST_PAD_USED.load(Ordering::Relaxed), now())
 }
 

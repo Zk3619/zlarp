@@ -2,13 +2,12 @@
 //! button pictures.
 //!
 //! The title draws a control's prompt as an icon of one UI movie, picked by
-//! an icon number, and has icons for gamepad controls only. [`key_caps`]
-//! redraws that movie: each icon becomes the key that the keyboard's stand-in
-//! gamepad binds to the icon's control. [`playstation`] redraws the letters
-//! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
-//! movie to the title. The movie is recognised by its structure, and nothing
-//! of it is kept here. Prompts do not follow rebinding or a device change,
-//! and the title's animated prompts keep their own pictures.
+//! an icon number, and has icons for gamepad controls only. The live palette
+//! appends keyboard icons while retaining the native controller pictures.
+//! [`hook`] resolves a requested icon against the current bindings and active
+//! device, then restores the caller's icon number after the call. [`playstation`]
+//! supplies PlayStation symbols when selected at startup. Animated prompts
+//! outside the recognised movie keep their own pictures.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;

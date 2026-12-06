@@ -99,6 +99,7 @@ fn control_rows() -> Vec<ControlRow> {
 #[derive(Clone, Copy, Debug)]
 struct Rebind {
     control_idx: usize,
+    slot: usize,
     /// Wait for the Enter/A press that started rebinding to be released first.
     wait_release: bool,
 }
@@ -115,6 +116,7 @@ pub(super) struct Menu {
     edit: Option<usize>,
     /// While waiting for the user to press a key to rebind.
     rebind: Option<Rebind>,
+    pub(super) binding_slot: usize,
     /// Ignore navigation keys until all keys are released after a rebind finishes.
     rebind_swallow: bool,
     /// What was held at the last poll.
@@ -300,8 +302,8 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             if vk == 0x1B {
                 s.menu.note = Some(i18n::text("controls.status.cancelled").to_owned());
             } else if vk == 0x2E {
-                match mouse::clear_control(meta.key) {
-                    Ok(path) => {
+                match mouse::rebind_control_slot(meta.key, rb.slot, None) {
+                    Ok((_, path)) => {
                         s.menu.note = Some(i18n::format("controls.status.cleared", &[&meta.label(), &path.file_name().unwrap_or_default().to_string_lossy()]));
                     }
                     Err(e) => {
@@ -309,7 +311,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                     }
                 }
             } else {
-                match mouse::rebind_control(meta.key, vk) {
+                match mouse::rebind_control_slot(meta.key, rb.slot, Some(vk)) {
                     Ok((name, path)) => {
                         println!(
                             "controls       rebound {} -> {} (written to {})",
@@ -582,6 +584,8 @@ fn act_on_controls(s: &mut State, act: u32) {
         s.menu.cursor[TAB_CONTROLS] = (at + rows.len() - 1) % rows.len();
     } else if act & DOWN != 0 {
         s.menu.cursor[TAB_CONTROLS] = (at + 1) % rows.len();
+    } else if matches!(cur, ControlRow::Bind(_)) && act & (LEFT | RIGHT) != 0 {
+        s.menu.binding_slot = usize::from(act & RIGHT != 0);
     } else if act & (LEFT | PREV_PAGE) != 0 {
         s.menu.page = (TAB_CONTROLS + PAGE_COUNT - 1) % PAGE_COUNT;
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
@@ -594,14 +598,7 @@ fn act_on_controls(s: &mut State, act: u32) {
                 );
             }
             ControlRow::Bind(control_idx) => {
-                mouse::set_capturing_rebind(true);
-                s.menu.rebind = Some(Rebind {
-                    control_idx,
-                    wait_release: true,
-                });
-                s.menu.note = Some(
-                    i18n::text("controls.rebind.prompt").to_owned(),
-                );
+                begin_rebind(s, control_idx);
             }
             _ => {
                 s.menu.edit = Some(control_current_edit_idx(cur));
@@ -612,6 +609,13 @@ fn act_on_controls(s: &mut State, act: u32) {
         return;
     }
     keep_cursor_in_view(s);
+}
+
+/// Shared by both menu styles; the selected slot is the only one replaced.
+pub(super) fn begin_rebind(s: &mut State, control_idx: usize) {
+    mouse::set_capturing_rebind(true);
+    s.menu.rebind = Some(Rebind { control_idx, slot: s.menu.binding_slot, wait_release: true });
+    s.menu.note = Some(i18n::text("controls.rebind.prompt").to_owned());
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
@@ -659,6 +663,16 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
+    if def.target == Target::Upscaler
+        && s.live
+        && let Some(taa) = s.opts.iter_mut().find(|opt| opt.def.key == "taa")
+        && taa.wanted.is_none()
+        && taa.running.is_none()
+        && taa.env.is_none()
+    {
+        taa.queued = Some(None);
+        QUEUED.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// Words / characters of `text` in lines of at most `width` display columns.
@@ -875,7 +889,10 @@ fn show_controls(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        let (label, value, tag, _) = control_row_info(item);
+        let (label, mut value, tag, _) = control_row_info(item);
+        if selected && let ControlRow::Bind(i) = item {
+            value = mouse::format_binding_slot(mouse::CONTROLS[i].key, s.menu.binding_slot);
+        }
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, fit_columns(label, (VALUE_AT - LABEL_AT - 1) as usize), label_tone)];
         let tag_text = i18n::text(match tag {

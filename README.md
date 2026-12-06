@@ -13,7 +13,7 @@ The integration started from these two supplied local snapshots:
 - **CNF-Larp:** `345fcde44a671b57ef3ff3a296e7d5cc6acb6d90`, version `v2026.12.05.11.18 UTC`.
 - **Community Larp:** `459db1396fe1703265add4bccf81753bbd016c0c`, the code and Git history base for zlarp.
 
-Community changes through `19aaf0c` have since been adapted, preserving zlarp's existing changes. See the [2026-12-06 community sync](docs/community-main-19aaf0c-2026-12-06.md).
+Community changes through `1cb294f` have since been adapted, preserving zlarp's existing changes. See the [2026-12-06 community sync](docs/community-main-1cb294f-2026-12-06.md).
 
 The source histories are available locally as `official/main` and `community/main`. See the [integration notes](docs/zlarp-integration.md) (Chinese) for the imported fixes and decisions where the implementations overlap.
 

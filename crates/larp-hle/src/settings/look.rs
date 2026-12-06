@@ -19,6 +19,7 @@ use std::sync::Arc;
 use larp_game::settings::{Page, When};
 
 use super::State;
+use crate::modules::gameinput::mouse;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
 /// Where the cursor is in the new look.
@@ -40,6 +41,8 @@ pub(super) struct Place {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Opt(usize),
+    ControllerLayout,
+    Binding(usize),
     Style,
     Console,
     See,
@@ -176,6 +179,16 @@ fn tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         })
         .collect();
+    tabs[1].sections.insert(0, Section { title: "look.section.pad", items: vec![Item::ControllerLayout] });
+    for (title, first, last) in [
+        ("controls.group.on_foot", "move_up", "look_right"),
+        ("controls.group.navigation", "right_stick_mouse", "cancel"),
+        ("controls.group.vehicle", "accelerate", "focus"),
+    ] {
+        let first = mouse::CONTROLS.iter().position(|m| m.key == first).unwrap();
+        let last = mouse::CONTROLS.iter().position(|m| m.key == last).unwrap();
+        tabs[1].sections.push(Section { title, items: (first..=last).map(Item::Binding).collect() });
+    }
     // Tested options this layout does not name: under "Other" in the first tab.
     let other: Vec<Item> = (0..s.opts.len())
         .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
@@ -212,6 +225,7 @@ fn t(key: &str) -> &str {
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
         Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
+        Item::ControllerLayout => Some((3, mouse::controller_layout() as usize)),
         Item::Style => Some((2, usize::from(menu::classic(s)))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
@@ -257,7 +271,10 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 menu::switch_console(s);
             }
         }
-        Item::Restart => {}
+        Item::ControllerLayout => {
+            if let Err(e) = mouse::set_controller_layout(to) { s.menu.note = Some(e); }
+        }
+        Item::Binding(_) | Item::Restart => {}
     }
 }
 
@@ -281,6 +298,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 {
                     menu::change(s, o, None);
                 }
+            }
+            if list.iter().any(|i| matches!(i, Item::Binding(_))) {
+                if let Err(e) = mouse::reset_defaults() { s.menu.note = Some(e); }
             }
             s.menu.look.ask_reset = false;
         } else if act & BACK != 0 {
@@ -324,6 +344,21 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
         let back = act & LEFT != 0;
         match list.get(at) {
+            Some(&Item::Binding(i)) => {
+                if act & (LEFT | RIGHT) != 0 {
+                    s.menu.binding_slot = usize::from(act & RIGHT != 0);
+                } else if act & CONFIRM != 0 {
+                    menu::begin_rebind(s, i);
+                } else if act & RESET != 0 {
+                    if let Err(e) = mouse::rebind_control_slot(mouse::CONTROLS[i].key, s.menu.binding_slot, None) {
+                        s.menu.note = Some(e);
+                    }
+                }
+            }
+            Some(&Item::ControllerLayout) => {
+                let now = mouse::controller_layout() as usize;
+                set_to(s, Item::ControllerLayout, if act & RESET != 0 { 0 } else if back { (now + 2) % 3 } else { (now + 1) % 3 });
+            }
             Some(Item::Restart) => {
                 if act & CONFIRM != 0 {
                     if !armed {
@@ -474,6 +509,10 @@ fn heap_name(mb: Option<u32>) -> String {
     }
 }
 
+fn layout_words() -> Vec<String> {
+    ["controls.layout.default", "controls.layout.classic", "controls.layout.left_handed"].iter().map(|k| t(k).to_owned()).collect()
+}
+
 fn console_name(series_s: bool) -> &'static str {
     if series_s { "Xbox Series S" } else { "Xbox Series X" }
 }
@@ -498,6 +537,16 @@ fn view(s: &State) -> View {
             }
             n += 1;
             lines.push(match *item {
+                Item::Binding(i) => Line::Row {
+                    label: mouse::CONTROLS[i].label().to_owned(),
+                    value: if n - 1 == at { mouse::format_binding_slot(mouse::CONTROLS[i].key, s.menu.binding_slot) } else { mouse::format_binding(mouse::CONTROLS[i].key) },
+                    values: Vec::new(), control: Control::Choice, dim: false, pending: false,
+                },
+                Item::ControllerLayout => Line::Row {
+                    label: t("controls.layout.label").to_owned(),
+                    value: layout_words()[mouse::controller_layout() as usize].clone(),
+                    values: layout_words(), control: Control::Choice, dim: false, pending: false,
+                },
                 Item::Style => Line::Row {
                     label: t("look.menu_style.label").to_owned(),
                     value: style_words[usize::from(menu::classic(s))].clone(),
@@ -606,6 +655,14 @@ fn view(s: &State) -> View {
         }
     }
     let (help_title, help_text, options, mut notes) = match list.get(at) {
+        Some(&Item::Binding(i)) => (
+            mouse::CONTROLS[i].label().to_owned(), mouse::CONTROLS[i].about().to_owned(),
+            Vec::new(), vec![t("controls.binding.help").to_owned()],
+        ),
+        Some(Item::ControllerLayout) => (
+            t("controls.layout.label").to_owned(), t("controls.layout.about").to_owned(),
+            layout_words().into_iter().enumerate().map(|(i, v)| (v, i == mouse::controller_layout() as usize)).collect(), Vec::new(),
+        ),
         Some(Item::Style) => (
             t("look.menu_style.label").to_owned(),
             t("look.menu_style.about").to_owned(),
