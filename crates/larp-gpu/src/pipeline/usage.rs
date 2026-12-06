@@ -83,7 +83,7 @@ fn previous() -> &'static History {
         tracing::info!(
             pipelines = history.keys.len(),
             limit = LIMIT,
-            "pipelines: previous draw working set will stay resident after preloading"
+            "pipelines: previous draw working set loaded; residency depends on policy and commit headroom"
         );
         history
     })

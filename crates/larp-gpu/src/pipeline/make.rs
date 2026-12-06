@@ -161,7 +161,7 @@ impl Pending {
         // Preserve zlarp's previous draw working set; the startup opt-in
         // additionally materializes every listed graphics pipeline.
         let compute = self.computes();
-        let keep_resident = compute || self.retain || keep_graphics_pipelines();
+        let keep_resident = compute || keep_graphics_pipelines() || (self.retain && keep_drawn_pipeline());
         let warming = self.needs_blob_only(keep_resident);
         let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
         if passed {
@@ -201,7 +201,7 @@ impl Pending {
     /// Leaves a disk-warmed pipeline available to be queued by its first
     /// draw. An ask racing the warmup observes this change under QUEUE.
     pub(super) fn release_if_unasked(&self, keep_resident: bool) -> bool {
-        if keep_resident || self.retain {
+        if keep_resident {
             return false;
         }
         let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -214,7 +214,7 @@ impl Pending {
     }
 
     pub(super) fn needs_blob_only(&self, keep_resident: bool) -> bool {
-        !keep_resident && !self.retain && self.asked.load(Ordering::Relaxed) == u64::MAX
+        !keep_resident && self.asked.load(Ordering::Relaxed) == u64::MAX
     }
 
     /// Whether it is a compute pipeline.
@@ -317,6 +317,68 @@ pub(crate) fn missing(p: &Pending) -> Option<String> {
 }
 
 static KEEP_GRAPHICS_PIPELINES: OnceLock<bool> = OnceLock::new();
+
+// Preserve the bounded previous draw history, but stop automatically pinning
+// additional PSOs when system commit is low. This never evicts a live draw.
+const DRAWN_COMMIT_FLOOR: u64 = 4 << 30;
+struct DrawnResidency {
+    enabled: bool,
+    stopped: std::sync::atomic::AtomicBool,
+    checks: AtomicUsize,
+}
+
+fn drawn_enabled(value: Option<&str>, preload: Option<&str>) -> bool {
+    if preload.is_some_and(|v| v != "0") {
+        return false;
+    }
+    !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
+}
+
+impl DrawnResidency {
+    fn observe(&self, headroom: Option<u64>) {
+        // Unknown commit is conservative too: a cache optimization must not
+        // silently exhaust commit when the Windows query fails.
+        if headroom.is_none_or(|bytes| bytes < DRAWN_COMMIT_FLOOR)
+            && !self.stopped.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(?headroom, "pipelines: stopped retaining additional previously drawn graphics PSOs (commit guard)");
+        }
+    }
+
+    fn sample(&self) {
+        self.observe(SystemCommit::sample().map(|commit| commit.headroom()));
+    }
+}
+
+fn drawn_residency() -> &'static DrawnResidency {
+    static POLICY: OnceLock<DrawnResidency> = OnceLock::new();
+    POLICY.get_or_init(|| {
+        let policy = DrawnResidency {
+            enabled: drawn_enabled(std::env::var("LARP_KEEP_DRAWN_PIPELINES").ok().as_deref(), std::env::var("LARP_PRELOAD").ok().as_deref()),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+            checks: AtomicUsize::new(0),
+        };
+        if policy.enabled { policy.sample(); }
+        policy
+    })
+}
+
+fn keep_drawn_pipeline() -> bool {
+    let policy = drawn_residency();
+    if !policy.enabled || policy.stopped.load(Ordering::Relaxed) { return false; }
+    if policy.checks.fetch_add(1, Ordering::Relaxed) % 64 == 0 { policy.sample(); }
+    !policy.stopped.load(Ordering::Relaxed)
+}
+
+fn hold_normal_priority(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("normal"))
+}
+
+fn worker_priority(holding: bool, normal: bool) -> windows::Win32::System::Threading::THREAD_PRIORITY {
+    use windows::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+    if holding && normal { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL }
+}
+
 
 // The resident gameplay run reached about 65 GiB of process private commit.
 // Warn about comparable workloads at startup without imposing a hard limit.
@@ -1113,9 +1175,14 @@ fn progress() {
         let mut commit_warning_active = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            if keep_graphics_pipelines() && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL {
+            if last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL {
                 last_commit_sample = Instant::now();
-                if let Some(commit) = SystemCommit::sample() {
+                let commit = SystemCommit::sample();
+                let policy = drawn_residency();
+                if policy.enabled {
+                    policy.observe(commit.as_ref().map(SystemCommit::headroom));
+                }
+                if let Some(commit) = commit.filter(|_| keep_graphics_pipelines()) {
                     let low = commit.headroom() < LOW_COMMIT_HEADROOM_BYTES;
                     if low && !commit_warning_active {
                         commit.report(LOW_COMMIT_HEADROOM_BYTES, "running");
@@ -1461,15 +1528,20 @@ fn workers() -> bool {
                 builder = builder.stack_size(stack);
             }
             let spawned = builder.spawn(|| {
-                    // Below the title's own threads (loading, recording).
-                    // SAFETY: a plain call on our own thread.
-                    unsafe {
-                        use windows::Win32::System::Threading::*;
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                    }
+                    let normal = hold_normal_priority(std::env::var("LARP_PIPELINE_HOLD_PRIORITY").ok().as_deref());
+                    let mut priority = None;
                     loop {
                         let asked = Instant::now();
                         let p = next();
+                        let wanted = worker_priority(holding_input(), normal);
+                        if priority != Some(wanted) {
+                            // SAFETY: changes only this worker's own priority.
+                            unsafe {
+                                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                                let _ = SetThreadPriority(GetCurrentThread(), wanted);
+                            }
+                            priority = Some(wanted);
+                        }
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         p.make();
@@ -1602,13 +1674,46 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn drawn_commit_guard_checks_first_candidate_and_latches() {
+        let policy = DrawnResidency { enabled: true, stopped: std::sync::atomic::AtomicBool::new(false), checks: AtomicUsize::new(0) };
+        policy.observe(Some(DRAWN_COMMIT_FLOOR));
+        assert!(!policy.stopped.load(Ordering::Relaxed));
+        policy.observe(Some(DRAWN_COMMIT_FLOOR - 1));
+        assert!(policy.stopped.load(Ordering::Relaxed));
+        policy.observe(Some(64 << 30));
+        assert!(policy.stopped.load(Ordering::Relaxed), "recovery must not oscillate residency");
+        let unknown = DrawnResidency { enabled: true, stopped: std::sync::atomic::AtomicBool::new(false), checks: AtomicUsize::new(0) };
+        unknown.observe(None);
+        assert!(unknown.stopped.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn drawn_residency_respects_switch_and_offline_preload() {
+        assert!(drawn_enabled(None, None));
+        assert!(drawn_enabled(Some("on"), Some("0")));
+        for value in ["0", "off", "FALSE", " no "] { assert!(!drawn_enabled(Some(value), None)); }
+        assert!(!drawn_enabled(None, Some("1")));
+    }
+
+    #[test]
+    fn priority_returns_below_normal_after_menu_hold() {
+        use windows::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+        assert_eq!(worker_priority(true, hold_normal_priority(Some(" normal "))), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(false, true), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(true, false), THREAD_PRIORITY_BELOW_NORMAL);
+        assert!(!hold_normal_priority(Some("unknown")));
+    }
+
     #[test]
     fn previously_drawn_pipeline_is_materialized_even_with_a_disk_blob() {
         let mut p = Pending::new(Vec::new(), None);
         // The same cold ask state used by listed() at the menu.
         p.retain = true;
         assert_eq!(p.asked.load(Ordering::Relaxed), u64::MAX);
-        assert!(!p.needs_blob_only(false), "a used PSO must not take the disk-blob skip path");
+        assert!(!p.needs_blob_only(true), "an admitted used PSO must not take the disk-blob skip path");
+        assert!(p.needs_blob_only(false), "the commit guard can reject historical residency");
         p.retain = false;
         assert!(p.needs_blob_only(false), "unused permutations can still skip disk cache hits");
         p.asked.store(42, Ordering::Relaxed);
@@ -1616,8 +1721,9 @@ mod tests {
         p.asked.store(u64::MAX, Ordering::Relaxed);
         p.retain = true;
         p.queue_state.store(MAKING, Ordering::Relaxed);
-        assert!(!p.release_if_unasked(false), "the previous draw working set stays resident");
+        assert!(!p.release_if_unasked(true), "the admitted previous draw working set stays resident");
         assert_eq!(p.queue_state.load(Ordering::Relaxed), MAKING);
+        assert!(p.release_if_unasked(false), "low commit allows an unasked historical PSO to be released");
     }
 
     #[test]

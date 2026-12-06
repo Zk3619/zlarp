@@ -176,6 +176,7 @@ pub fn run(
         larp_hle::modules::gameinput::install_dualsense_triggers();
     }
     // Which processors title threads run on, before anything starts one.
+    larp_hle::modules::xmem::reserve_low4g_cushion();
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());

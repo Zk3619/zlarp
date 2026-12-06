@@ -58,6 +58,57 @@ const MEM_WRITE_WATCH: u32 = 0x20_0000;
 /// windows-sys' memory module).
 const MEM_COALESCE_PLACEHOLDERS: u32 = 0x1;
 
+/// Virtual-only address space kept for the title before drivers fragment low 4 GiB.
+static LOW4G_CUSHION: Mutex<Option<usize>> = Mutex::new(None);
+
+fn reserve_low4g(size: usize) -> Option<usize> {
+    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+        LowestStartingAddress: std::ptr::null_mut(),
+        HighestEndingAddress: u32::MAX as usize as *mut c_void,
+        Alignment: 0,
+    };
+    let mut parameter = MEM_EXTENDED_PARAMETER::default();
+    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+    // SAFETY: no commit; the requirements outlive the call.
+    let at = unsafe {
+        VirtualAlloc2(GetCurrentProcess(), std::ptr::null(), size, MEM_RESERVE,
+            PAGE_NOACCESS, &mut parameter, 1)
+    };
+    (!at.is_null()).then_some(at as usize)
+}
+
+pub fn reserve_low4g_cushion() {
+    let mut slot = LOW4G_CUSHION.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() { return; }
+    for mb in [512, 384, 256] {
+        if let Some(at) = reserve_low4g(mb * MIB) {
+            *slot = Some(at);
+            tracing::info!(at = format_args!("{at:#x}"), size_mb = mb,
+                "xmem: reserved low-4GiB address space for 32-bit title allocations");
+            return;
+        }
+    }
+    tracing::debug!("xmem: no room for a low-4GiB cushion; continuing without it");
+}
+
+fn release_cushion(slot: &mut Option<usize>) -> bool {
+    let Some(at) = *slot else { return false };
+    // SAFETY: the slot owns a complete reservation. Keep ownership on failure.
+    if unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) } == 0 {
+        tracing::warn!(error = %std::io::Error::last_os_error(),
+            "xmem: could not release the low-4GiB cushion");
+        return false;
+    }
+    *slot = None;
+    tracing::info!(at = format_args!("{at:#x}"), "xmem: released low-4GiB cushion");
+    true
+}
+
+fn release_low4g_cushion() -> bool {
+    release_cushion(&mut LOW4G_CUSHION.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// The addresses XMem `flags` allow, first and last: the low 4 GiB for
 /// 32-bit memory; else from 4 GiB (kept for 32-bit requests, which the
 /// title's big pools would otherwise crowd out) up to 46 down to 40 bits
@@ -136,7 +187,7 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     // SAFETY: the title's own arguments, cleaned of console bits; the
     // parameter points at `requirements`, which outlives the call.
-    let at = unsafe {
+    let mut at = unsafe {
         VirtualAlloc2(
             GetCurrentProcess(),
             base,
@@ -151,6 +202,13 @@ pub extern "system" fn XMemVirtualAlloc(
             constrained.into(),
         )
     };
+    if at.is_null() && constrained && flags & ADDRESS_32BIT != 0 && release_low4g_cushion() {
+        // SAFETY: the same validated arguments and live requirements. Retry once;
+        // another allocator may claim the newly released address space.
+        at = unsafe {
+            VirtualAlloc2(GetCurrentProcess(), base, size, kind, protect, &mut parameter, 1)
+        };
+    }
     if base.is_null() {
         tracing::debug!(
             size,
@@ -1451,5 +1509,30 @@ pub(crate) fn module() -> HleModule {
             hle_export!(XMemGetWorkingSetStatistics),
             hle_export!(XMemTransferMemory),
         ],
+    }
+}
+
+#[cfg(test)]
+mod cushion_tests {
+    use super::*;
+
+    #[test]
+    fn low4g_cushion_is_virtual_only_and_released_once() {
+        let at = reserve_low4g(64 * 1024).expect("reserve 64 KiB below 4 GiB");
+        let mut slot = Some(at);
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: query an owned reservation into a correctly sized record.
+        let read = unsafe {
+            windows_sys::Win32::System::Memory::VirtualQuery(
+                at as *const c_void, &mut info, std::mem::size_of_val(&info))
+        };
+        let released = release_cushion(&mut slot);
+        assert_ne!(read, 0);
+        assert_eq!(info.State, MEM_RESERVE);
+        assert_eq!(info.AllocationProtect, PAGE_NOACCESS);
+        assert!(at + 64 * 1024 <= 1usize << 32);
+        assert!(released);
+        assert!(slot.is_none());
+        assert!(!release_cushion(&mut slot));
     }
 }

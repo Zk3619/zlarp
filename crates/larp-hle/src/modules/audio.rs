@@ -55,12 +55,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // The APU heap.
 
+#[path = "audio_lock.rs"]
+mod locking;
+
 struct Block {
     size: usize,
     apu: u32,
     layout: Layout,
     /// From the non-cached heap (`APU_ALLOC_NONCACHED`).
     non_cached: bool,
+    locked: bool,
 }
 
 struct Heap {
@@ -154,8 +158,7 @@ impl HeapRefusal {
 /// Zeroed host memory and its device address.
 fn heap_alloc(size: usize, align: usize, non_cached: bool) -> Result<(*mut u8, u32), HeapRefusal> {
     let mut heap = lock(&HEAP);
-    let fit = Layout::from_size_align(size.max(1), align.max(16))
-        .ok()
+    let fit = locking::allocation_layout(size, align)
         .and_then(|layout| {
             let apu = heap.take(u32::try_from(layout.size()).ok()?, align as u32)?;
             Some((layout, apu))
@@ -171,8 +174,10 @@ fn heap_alloc(size: usize, align: usize, non_cached: bool) -> Result<(*mut u8, u
             len_bytes: layout.size(),
         });
     }
+    // Each locked block owns complete pages; freeing it cannot unlock another block.
+    let locked = locking::lock_pages(ptr, layout);
     heap.blocks
-        .insert(ptr as usize, Block { size, apu, layout, non_cached });
+        .insert(ptr as usize, Block { size, apu, layout, non_cached, locked });
     heap.by_apu.insert(apu, ptr as usize);
     // The big ones are named in the log: they are the title's audio memory
     // given out of our allocator, which the memory line counts as ours.
@@ -189,6 +194,9 @@ fn heap_free(ptr: *mut u8) {
     };
     heap.by_apu.remove(&block.apu);
     heap.give_back(block.apu, block.apu + block.layout.size() as u32);
+    if block.locked {
+        locking::unlock_pages(ptr, block.layout);
+    }
     drop(heap);
     // SAFETY: allocated by `heap_alloc` with this layout.
     unsafe { std::alloc::dealloc(ptr, block.layout) };
