@@ -182,7 +182,7 @@ pub fn run(
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
     if let Some(res) = larp_hle::settings::requested_resolution() {
         let series_s = matches!(console, Console::SeriesS);
-        if res == (3440, 1440) {
+        if matches!(res, (3440 | 5120, 1440)) {
             let legacy = if std::env::var("LARP_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") {
                 anyhow::ensure!(!series_s, "experimental virtual HUD requires Series X");
                 let size = larp_hle::modules::d3d12x::selected_virtual_size(res)
@@ -196,6 +196,9 @@ pub fn run(
             unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? };
             let _ = larp_core::NATIVE_OUTPUT.set(res);
             println!("resolution     native SDR display mode {}x{}", res.0, res.1);
+        } else {
+            // SAFETY: the mapped image is live; no title threads have started.
+            unsafe { crate::hooks::ui_pool_for_resolution(&hash, image.base(), series_s, res)? };
         }
     } else if matches!(console, Console::SeriesS) {
         larp_hle::modules::d3d12x::set_default_present_cap(1920, 1080);

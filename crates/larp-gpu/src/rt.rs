@@ -3067,7 +3067,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         written.push(out);
     }
     if !written.is_empty() {
-        let mut barriers = vec![uav_barrier()];
+        // The pre-build passes write only the layer-owned instance array pool,
+        // counters, and fresh decoded-input/instance buffers. Pool range reuse
+        // stays ordered per resource; transitions order the fresh outputs.
+        let mut barriers = vec![uav_barrier_for(&ready.copies._pool), uav_barrier_for(&ready.counts)];
         barriers.extend(written.iter().map(|w| {
             transition(w, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
         }));
@@ -3649,6 +3652,20 @@ fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
         Anonymous: D3D12_RESOURCE_BARRIER_0 {
             UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
+        },
+    }
+}
+
+/// Borrow the resource pointer just as `host::transition` does. The caller
+/// retains it through execution; a barrier never owns or releases the COM ref.
+fn uav_barrier_for(resource: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                pResource: unsafe { std::mem::transmute_copy(resource) },
+            }),
         },
     }
 }

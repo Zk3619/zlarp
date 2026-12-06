@@ -220,6 +220,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         .collect();
     // The first page ends with the menu's style: the way to the new look.
     if page == TAB_PICTURE {
+        list.push(PRESET_ROW);
         list.push(STYLE_ROW);
     }
     list
@@ -227,6 +228,42 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
 
 /// The menu's style as a row of the classic panel (not one of the options).
 const STYLE_ROW: usize = usize::MAX;
+const PRESET_ROW: usize = usize::MAX - 2;
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn classic_preset_row_can_confirm_navigate_and_change_pages() {
+        let root = std::env::temp_dir().join(format!("larp-preset-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.ini");
+        let text = "upscaler_mode = quality\ntexture_detail = default\n";
+        std::fs::write(&path, text).unwrap();
+        let mut s = super::super::preset::tests::state_for(path.clone(), text);
+        s.menu.values = Some(Default::default());
+        s.menu.open = true;
+        let preset = on_page(&s, TAB_PICTURE).iter().position(|&i| i == PRESET_ROW).unwrap();
+        s.menu.cursor[TAB_PICTURE] = preset;
+        act_on(&mut s, CONFIRM);
+        assert!(super::super::preset::active(&s.file));
+        assert!(s.menu.edit.is_none());
+        act_on(&mut s, DOWN);
+        assert_eq!(on_page(&s, TAB_PICTURE)[s.menu.cursor[TAB_PICTURE]], STYLE_ROW);
+        act_on(&mut s, UP);
+        assert_eq!(s.menu.cursor[TAB_PICTURE], preset);
+        act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.page, TAB_CONTROLS);
+        s.menu.page = TAB_PICTURE;
+        act_on(&mut s, CONFIRM);
+        assert!(!super::super::preset::active(&s.file));
+        assert_eq!(s.file.get("upscaler_mode"), Some("quality"));
+        assert_eq!(s.file.get("texture_detail"), Some("default"));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+}
 
 /// Where `pick` stands in an option's picks: the default first.
 pub(super) fn index(pick: Pick) -> usize {
@@ -432,11 +469,15 @@ fn act_on(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
+    if o == PRESET_ROW && act & CONFIRM != 0 {
+        super::preset::set(s, !super::preset::active(&s.file));
+        return;
+    }
     if o == STYLE_ROW && act & CONFIRM != 0 {
         switch_style(s);
         return;
     }
-    if let Some(e) = s.menu.edit.filter(|_| o != STYLE_ROW) {
+    if let Some(e) = s.menu.edit.filter(|_| o != STYLE_ROW && o != PRESET_ROW) {
         let n = s.opts[o].def.choices.len() + 1;
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
@@ -458,7 +499,7 @@ fn act_on(s: &mut State, act: u32) {
         s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
-    } else if act & CONFIRM != 0 && o != STYLE_ROW {
+    } else if act & CONFIRM != 0 && o != STYLE_ROW && o != PRESET_ROW {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
                 s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
@@ -621,19 +662,31 @@ pub(super) fn begin_rebind(s: &mut State, control_idx: usize) {
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
-    let opt = &mut s.opts[o];
-    if opt.wanted == to {
+    if s.opts[o].wanted == to { return; }
+    let def = s.opts[o].def;
+    let fresh_text = match std::fs::read_to_string(&s.path) {
+        Ok(text) => text,
+        Err(e) => { s.menu.note = Some(format!("Settings were not saved: {e}")); return; }
+    };
+    let mut file = file::File::parse(&fresh_text);
+    if file.get(def.key) != s.file.get(def.key) {
+        s.menu.note = Some("Setting changed externally; review the file before changing it here".into());
         return;
     }
+    file.set(def.key, to.map_or("default", |i| def.choices[i].text), def.page);
+    if let Err(e) = super::save_checked(&s.path, &file.text(), Some(&fresh_text)) {
+        s.menu.note = Some(format!("Settings were not saved: {e}"));
+        return;
+    }
+    s.file = file;
+    apply_change(s, o, to);
+}
+
+/// Apply only after the whole settings transaction has been persisted.
+pub(super) fn apply_change(s: &mut State, o: usize, to: Pick) {
+    let opt = &mut s.opts[o];
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
-    let text = to.map_or("default", |i| def.choices[i].text);
-    s.file.set(def.key, text, def.page);
-    let saved = match save(&s.path, &s.file.text()) {
-        Ok(()) => format!("written to {}", s.path.display()),
-        Err(e) => format!("not written to {} ({e})", s.path.display()),
-    };
-    let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
@@ -658,7 +711,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         When::Start(why) => format!("at the next start ({why})"),
     };
     println!(
-        "settings       menu: {} {} -> {}, {when}; {saved}",
+        "settings       menu: {} {} -> {}, {when}; written",
         def.key,
         was,
         opt.text(to)
@@ -1031,6 +1084,11 @@ fn show_classic(s: &State) {
             continue;
         };
         let selected = top + slot == at;
+        if o == PRESET_ROW {
+            rows.push(row(if selected { Band::Selected } else { Band::Plain }, vec![span(LABEL_AT, larp_core::i18n::text("look.start.graphics_preset.label"), Tone::Text),
+                span(VALUE_AT, larp_core::i18n::text(if super::preset::active(&s.file) { "look.preset.performance" } else { "look.preset.restore" }), Tone::Now)]));
+            continue;
+        }
         if o == STYLE_ROW {
             let tone = if selected { Tone::Heading } else { Tone::Text };
             rows.push(row(
@@ -1085,9 +1143,10 @@ fn show_classic(s: &State) {
     }
     rows.push(rule());
     let style_row = list.get(at) == Some(&STYLE_ROW);
-    let selected = list.get(at).filter(|&&o| o != STYLE_ROW).map(|&o| &s.opts[o]);
+    let selected = list.get(at).filter(|&&o| o != STYLE_ROW && o != PRESET_ROW).map(|&o| &s.opts[o]);
     let mut about = match selected {
         Some(o) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
+        None if list.get(at) == Some(&PRESET_ROW) => wrap(larp_core::i18n::text("look.start.graphics_preset.about"), (COLUMNS - 2) as usize),
         None if style_row => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         None => Vec::new(),
     };

@@ -4,6 +4,7 @@
 
 use larp_game::settings::{Page, SETTINGS, Setting, When};
 
+#[derive(Clone)]
 pub(super) struct File {
     lines: Vec<String>,
 }
@@ -98,6 +99,14 @@ impl File {
                 self.lines.push(line);
             }
         }
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<&str> {
+        self.entries().filter(|e| e.key == key).last().map(|e| e.value)
+    }
+
+    pub(super) fn remove(&mut self, key: &str) {
+        self.lines.retain(|line| !entry(line).is_some_and(|(k, _)| k == key));
     }
 
     pub(super) fn text(&self) -> String {

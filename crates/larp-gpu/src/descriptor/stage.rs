@@ -1110,6 +1110,7 @@ pub(crate) struct Quick {
 /// whose set still has it: one load each. (A bind whose list named the
 /// slot already names it so; the first use in a list asks [`take`].)
 pub(crate) fn quick(r: &Record) -> Option<Quick> {
+    if r.generation == 0 { return None; }
     match r.generation >> KIND_SHIFT {
         0 => {
             let key = entry_made(r.i)?.key.load(Acquire);
@@ -1357,6 +1358,14 @@ pub(crate) enum Got {
 /// reference count.
 pub(crate) fn take(r: &Record, live: &Live) -> Got {
     debug_assert!(live.serial() != 0, "a staged view taken for a list not live");
+    // File row IDs share no staging-table index with resource-owned views.
+    if r.generation == 0 {
+        return match super::view_at(r.i, 0) {
+            Some(view @ View::Placed(..)) => Got::Direct(view),
+            Some(view @ View::Constant(..)) => Got::Other(view),
+            _ => Got::Gone,
+        };
+    }
     match r.generation >> KIND_SHIFT {
         0 => take_kept(r.i, r.generation),
         PLACED => {
@@ -1376,6 +1385,7 @@ pub(crate) fn take(r: &Record, live: &Live) -> Got {
 /// the list `live`, as [`take`].
 pub(crate) fn find(r: &Record, live: &Live) -> Option<Taken> {
     debug_assert!(live.serial() != 0, "a staged view found for a list not live");
+    if r.generation == 0 { return None; }
     match r.generation >> KIND_SHIFT {
         0 => {
             let e = entry_made(r.i)?;

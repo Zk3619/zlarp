@@ -38,6 +38,8 @@ const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.of
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
+    Start { key: "graphics_preset", store: Store::Menu,
+        values: &[("0", "look.preset.restore"), ("1", "look.preset.performance")], first: None },
     Start { key: "keyboard_driving", store: Store::Controls, values: ON_OFF, first: Some("LARP_KEYBOARD_DRIVING") },
     Start {
         key: "vehicle_auto_center",
@@ -107,7 +109,7 @@ pub(super) fn name(text: &'static str) -> &'static str {
 pub(super) fn live_now(i: usize) -> bool {
     let o = &STARTS[i];
     match o.key {
-        "display_mode" | "sensitivity" | "invert_y" | "wheel_invert" => true,
+        "graphics_preset" | "display_mode" | "sensitivity" | "invert_y" | "wheel_invert" => true,
         "keyboard_driving" => crate::vehicle::keyboard_driving_supported(),
         "vehicle_auto_center" => crate::vehicle::auto_center_hook_active(),
         _ => false,
@@ -139,6 +141,7 @@ fn nearest_f32_choice(values: &[(&str, &str)], cur: f32) -> usize {
 
 /// The index of a start option's value as kept (0, the default, when not kept).
 pub(super) fn current(s: &State, i: usize) -> usize {
+    if STARTS[i].key == "graphics_preset" { return usize::from(super::preset::active(&s.file)); }
     let o = &STARTS[i];
     match o.store {
         Store::Menu => menu::value(s, o.key)
@@ -183,6 +186,7 @@ pub fn set_by_menu(var: &'static str) {
 
 /// A start option set to its value `to` and kept.
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
+    if STARTS[i].key == "graphics_preset" { super::preset::set(s, to == 1); return; }
     let o = &STARTS[i];
     let value = o.values[to].0;
     match o.store {

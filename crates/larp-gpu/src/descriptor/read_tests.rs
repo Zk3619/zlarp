@@ -98,3 +98,22 @@ fn contended_reader_retries_until_the_record_is_published() {
         assert_eq!(reader.join().unwrap(), last);
     });
 }
+
+#[test]
+fn ownerless_records_round_trip_without_becoming_resource_table_indices() {
+    #[repr(align(32))]
+    struct Slot([u32; 8]);
+    let mut desc = [u32::MAX; 16];
+    // Outside inline address space, without being a tagged mip handle.
+    desc[10] = 0;
+    desc[11] = 256;
+    for view in [super::View::Constant(u64::MAX, u32::MAX),
+                 super::View::Placed(false, [123; 14], desc)] {
+        let [i, generation] = super::words_for(view.clone());
+        assert_eq!(generation, 0);
+        let slot = Slot([super::VIEW_TAG, i, generation, 0, 0, 0, 0, 0]);
+        let copied = Slot(slot.0);
+        assert!(super::entry_at(copied.0.as_ptr() as u64).is_none());
+        assert_eq!(super::view_at(i, generation), Some(view));
+    }
+}

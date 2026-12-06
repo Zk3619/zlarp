@@ -541,6 +541,10 @@
     "controls.layout.about": "Match the controller preset selected in the game's Controls menu. Keyboard actions stay the same.",
     "controls.layout.default": "Default",
     "controls.layout.classic": "Classic",
-    "controls.layout.left_handed": "Left handed"
+    "controls.layout.left_handed": "Left handed",
+    "look.start.graphics_preset.label": "效能預設",
+    "look.start.graphics_preset.about": "套用超高效能升頻和降低兩級紋理。還原僅處理未被另行修改的項目；衝突項目保留備份。",
+    "look.preset.restore": "自訂 / 還原備份",
+    "look.preset.performance": "效能（已備份）"
   }
 }

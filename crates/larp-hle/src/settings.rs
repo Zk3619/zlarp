@@ -22,6 +22,7 @@ mod extra;
 mod file;
 mod look;
 mod menu;
+mod preset;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -521,8 +522,26 @@ pub fn console_from_command_line(given: bool) {
 
 /// Writes the file's text, through a new file put in its place.
 fn save(path: &Path, text: &str) -> std::io::Result<()> {
+    save_checked(path, text, None)
+}
+
+/// Compare again after staging, so an external edit while preparing a
+/// transaction is not replaced. Arbitrary editors must still coordinate the
+/// final rename; a filesystem rename has no cross-process compare-and-swap.
+fn save_checked(path: &Path, text: &str, expected: Option<&str>) -> std::io::Result<()> {
     let new = path.with_extension("ini.new");
-    std::fs::write(&new, text)?;
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+    }
+    if let Some(expected) = expected {
+        if std::fs::read_to_string(path)? != expected {
+            let _ = std::fs::remove_file(&new);
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "settings changed externally; retry after reviewing the file"));
+        }
+    }
     std::fs::rename(&new, path)
 }
 
@@ -594,7 +613,7 @@ pub fn load(path: PathBuf) {
     }
     for e in file.entries() {
         // Read by `larp run` before the title starts.
-        if LAYER_KEYS.contains(&e.key) {
+        if LAYER_KEYS.contains(&e.key) || preset::metadata(e.key) {
             continue;
         }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {

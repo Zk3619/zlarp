@@ -136,11 +136,31 @@ fn ui_pool_bytes_for(w: u32, h: u32) -> u32 {
 }
 
 pub(crate) fn ui_pool_bytes_for_layout(legacy: (u32, u32), output: (u32, u32)) -> u32 {
+    checked_ui_pool_bytes(legacy, output).expect("validated UI dimensions")
+}
+
+fn checked_ui_pool_bytes(legacy: (u32, u32), output: (u32, u32)) -> Option<u32> {
+    if [legacy.0, legacy.1, output.0, output.1].iter().any(|&v| v == 0 || v > 16384) { return None; }
     let surface_64k = |(width, height): (u32, u32)| -> u64 {
         u64::from(width.div_ceil(128)) * u64::from(height.div_ceil(128)) * 65_536
     };
     let total = surface_64k(legacy) * 2 + surface_64k(output) * 2;
-    total.next_multiple_of(2 << 20) as u32
+    u32::try_from(total.next_multiple_of(2 << 20)).ok()
+}
+
+/// Adjust only the verified allocator immediate on the supported build.
+/// Stock output needs no patch; unknown builds are left untouched.
+pub unsafe fn ui_pool_for_resolution(hash: &str, base: usize, series_s: bool, output: (u32, u32)) -> anyhow::Result<()> {
+    if hash != RETAIL_BUILD || output == if series_s { (1920, 1080) } else { (3840, 2160) } { return Ok(()); }
+    let bytes = checked_ui_pool_bytes((3840, 2160), output).ok_or_else(|| anyhow::anyhow!("unsupported UI pool dimensions"))?;
+    let (offset, stock) = if series_s { (0x0247_ad45, [0xb8, 0, 0, 0x20, 5]) } else { (0x0247_ad4a, [0xb9, 0, 0, 0, 4]) };
+    let mut replacement = stock;
+    replacement[1..].copy_from_slice(&bytes.to_le_bytes());
+    // SAFETY: the caller supplies the mapped retail image, before title threads start;
+    // patch verifies every original instruction byte before writing.
+    unsafe { larp_loader::patch(base + offset, &stock, &replacement)?; }
+    println!("resolution     UI pool {} MiB for {}x{}", bytes >> 20, output.0, output.1);
+    Ok(())
 }
 
 const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -232,6 +252,8 @@ pub unsafe fn ultrawide_output(
         hash == RETAIL_BUILD,
         "unsupported build for native ultrawide output"
     );
+    anyhow::ensure!(matches!(output, (3440 | 5120, 1440)), "unsupported native ultrawide dimensions");
+    let pool_bytes = checked_ui_pool_bytes(legacy, output).ok_or_else(|| anyhow::anyhow!("unsupported UI pool dimensions"))?;
     let mode = base + 0x0615_c100;
     let scale = base + 0x028f_1e7e;
     let (pool, stock_pool) = if series_s {
@@ -269,11 +291,14 @@ pub unsafe fn ultrawide_output(
             (cave as *const [u8; SETTINGS_CAVE_LEN]).read_unaligned() == [0xcc; SETTINGS_CAVE_LEN],
             "unexpected settings padding"
         );
+        if crate::hud_virtual::pool_address().is_some() {
+            anyhow::ensure!(((base + 0x0247_af2b) as *const [u8; 2]).read_unaligned() == [0x76, 0x01], "unexpected UI pool size check");
+        }
         let mut new_mode = stock_mode;
         new_mode[..4].copy_from_slice(&output.0.to_le_bytes());
         new_mode[4..8].copy_from_slice(&output.1.to_le_bytes());
         let mut new_pool = stock_pool;
-        new_pool[1..].copy_from_slice(&ui_pool_bytes_for_layout(legacy, output).to_le_bytes());
+        new_pool[1..].copy_from_slice(&pool_bytes.to_le_bytes());
         larp_loader::patch(cave, &[0xcc; SETTINGS_CAVE_LEN][..code.len()], &code)?;
         larp_loader::patch(copy, &stock_copy, &jump)?;
         larp_loader::patch(mode, &stock_mode, &new_mode)?;
@@ -285,14 +310,11 @@ pub unsafe fn ultrawide_output(
             let check = base + 0x0247_af2b;
             let stock_check = [0x76, 0x01];
             let oversized_ok = [0xeb, 0x01];
-            anyhow::ensure!(
-                (check as *const [u8; 2]).read_unaligned() == stock_check,
-                "unexpected UI pool size check"
-            );
+
             // SAFETY: the aligned writable word belongs to our HUD storage;
             // the stub is installed before title threads start.
             (address as *mut std::sync::atomic::AtomicU32).write(
-                std::sync::atomic::AtomicU32::new(ui_pool_bytes_for_layout(legacy, output)),
+                std::sync::atomic::AtomicU32::new(pool_bytes),
             );
             larp_loader::call_stub(pool, &stock_pool, &ui_pool_load_stub(address))?;
             larp_loader::patch(check, &stock_check, &oversized_ok)?;
@@ -306,6 +328,22 @@ pub unsafe fn ultrawide_output(
 #[cfg(test)]
 mod ui_pool_tests {
     use super::{SETTINGS_CAVE, settings_cave_bytes, ui_pool_bytes_for, ui_pool_bytes_for_layout};
+
+    #[test]
+    fn ultrawide_5120_encoding_and_pool_bounds() {
+        let cave = settings_cave_bytes(0, (5120, 1440), (3840, 2160), None).unwrap();
+        let pair = (1440u64 << 32 | 5120).to_le_bytes();
+        assert!(cave.windows(8).any(|w| w == pair));
+        assert!(cave.len() <= super::SETTINGS_CAVE_LEN);
+        for output in [(0, 1440), (u32::MAX, 1440)] {
+            assert!(super::checked_ui_pool_bytes((3840, 2160), output).is_none());
+        }
+        assert!(super::checked_ui_pool_bytes((16384, 16384), (16384, 16384)).is_none());
+        assert!(super::checked_ui_pool_bytes((3840, 2160), (16384, 16384)).is_some());
+        // Unknown hashes must return before dereferencing the image address.
+        assert!(unsafe { super::ultrawide_output("unknown", 0, false, (5120,1440), (3840,2160)) }.is_err());
+        assert!(unsafe { super::ui_pool_for_resolution("unknown", 0, false, (2560,1440)) }.is_ok());
+    }
 
     #[test]
     fn settings_copy_reads_the_shared_hud_size() {

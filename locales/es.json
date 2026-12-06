@@ -540,6 +540,10 @@
     "controls.layout.about": "Match the controller preset selected in the game's Controls menu. Keyboard actions stay the same.",
     "controls.layout.default": "Default",
     "controls.layout.classic": "Classic",
-    "controls.layout.left_handed": "Left handed"
+    "controls.layout.left_handed": "Left handed",
+    "look.start.graphics_preset.label": "Performance preset",
+    "look.start.graphics_preset.about": "Sets ultra performance upscaling and textures two levels down. Restore only restores unchanged preset values; conflicts keep their backups.",
+    "look.preset.restore": "Custom / restore backup",
+    "look.preset.performance": "Performance (backup kept)"
   }
 }

@@ -1175,6 +1175,7 @@ fn progress() {
         let mut commit_warning_active = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
+            refresh_burst();
             if last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL {
                 last_commit_sample = Instant::now();
                 let commit = SystemCommit::sample();
@@ -1433,14 +1434,95 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
 }
 
-fn next() -> Arc<Pending> {
-    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+fn next(burst: Option<usize>) -> Option<Arc<Pending>> {
+    next_on(&QUEUE, &AVAILABLE, burst.map(|slot| (slot, &BURST_TARGET)), holding_input)
+}
+
+fn next_on(queue: &Mutex<Queue>, available: &Condvar, burst: Option<(usize, &AtomicUsize)>, holding: impl Fn() -> bool) -> Option<Arc<Pending>> {
+    let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop() {
-            return p;
-        }
-        queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
+        if let Some((slot, target)) = burst
+            && (!holding() || slot >= target.load(Ordering::Acquire))
+        { return None; }
+        if let Some(p) = queue.pop() { return Some(p); }
+        queue = if burst.is_some() {
+            available.wait_timeout(queue, Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0
+        } else { available.wait(queue).unwrap_or_else(|e| e.into_inner()) };
     }
+}
+
+static STEADY: AtomicUsize = AtomicUsize::new(0);
+static BURST_TARGET: AtomicUsize = AtomicUsize::new(0);
+static BURST_SLOTS: [AtomicBool; 32] = [const { AtomicBool::new(false) }; 32];
+
+/// Additional compilers are allowed only during the menu hold, with known
+/// RAM and commit headroom. Explicit worker settings remain a total limit.
+fn burst_count(steady: usize, logical: usize, ram: Option<u64>, headroom: Option<u64>, explicit: bool) -> usize {
+    if steady == 0 || explicit || ram.is_none() { return 0; }
+    let budget = headroom.unwrap_or(0).saturating_sub(LOW_COMMIT_HEADROOM_BYTES) / (512 << 20);
+    workers_for_ram(logical.clamp(1, 32), ram).saturating_sub(steady).min(budget as usize)
+}
+
+fn refresh_burst() {
+    let steady = STEADY.load(Ordering::Acquire);
+    let explicit = std::env::var("LARP_PRELOAD_THREADS").or_else(|_| std::env::var("LARP_PRELOAD_CPU")).ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "low" | "medium" | "med" | "high" | "max" | "full") || v.trim().parse::<usize>().is_ok());
+    let target = if holding_input() && WAITING.load(Ordering::Relaxed) > 0 {
+        burst_count(steady, std::thread::available_parallelism().map_or(4, |n| n.get()),
+            crate::host::total_physical_ram(), SystemCommit::sample().map(|c| c.headroom()), explicit)
+    } else { 0 };
+    BURST_TARGET.store(target, Ordering::Release);
+    for (slot, occupied) in BURST_SLOTS.iter().enumerate().take(target) {
+        if occupied.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() { continue; }
+        if !spawn_worker(steady + slot, Some(slot)) { occupied.store(false, Ordering::Release); }
+    }
+    AVAILABLE.notify_all();
+}
+
+struct WorkerExit<'a> { workers: &'a AtomicU64, slot: Option<&'a AtomicBool> }
+impl Drop for WorkerExit<'_> {
+    fn drop(&mut self) {
+        self.workers.fetch_sub(1, Ordering::Relaxed);
+        if let Some(slot) = self.slot { slot.store(false, Ordering::Release); }
+    }
+}
+
+fn spawn_worker(number: usize, burst: Option<usize>) -> bool {
+    let mut builder = std::thread::Builder::new().name(format!("larp-pipelines-{number}"));
+    if let Some(stack) = worker_stack() { builder = builder.stack_size(stack); }
+    // Publish before spawn: an immediately retiring thread must not underflow.
+    WORKERS.fetch_add(1, Ordering::Relaxed);
+    let spawned = builder.spawn(move || {
+        let _exit = WorkerExit { workers: &WORKERS, slot: burst.map(|slot| &BURST_SLOTS[slot]) };
+        let normal = hold_normal_priority(std::env::var("LARP_PIPELINE_HOLD_PRIORITY").ok().as_deref());
+        let mut priority = None;
+        loop {
+            let asked = Instant::now();
+            let Some(p) = next(burst) else { break; };
+            let wanted = worker_priority(holding_input(), normal);
+            if priority != Some(wanted) {
+                // SAFETY: changes only this worker's own priority.
+                unsafe {
+                    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                    let _ = SetThreadPriority(GetCurrentThread(), wanted);
+                }
+                priority = Some(wanted);
+            }
+            let began = Instant::now();
+            BUSY.fetch_add(1, Ordering::Relaxed);
+            p.make();
+            BUSY.fetch_sub(1, Ordering::Relaxed);
+            let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+            WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
+            WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+            finished();
+        }
+    });
+    if let Err(e) = spawned {
+        WORKERS.fetch_sub(1, Ordering::Relaxed);
+        tracing::warn!(error = %e, "host pipeline worker not started");
+        false
+    } else { true }
 }
 
 /// Caps the automatically chosen worker count on small-RAM PCs: each worker
@@ -1520,46 +1602,10 @@ fn worker_stack() -> Option<usize> {
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
-        let mut running = false;
-        let workers = worker_count();
-        for i in 0..workers {
-            let mut builder = std::thread::Builder::new().name(format!("larp-pipelines-{i}"));
-            if let Some(stack) = worker_stack() {
-                builder = builder.stack_size(stack);
-            }
-            let spawned = builder.spawn(|| {
-                    let normal = hold_normal_priority(std::env::var("LARP_PIPELINE_HOLD_PRIORITY").ok().as_deref());
-                    let mut priority = None;
-                    loop {
-                        let asked = Instant::now();
-                        let p = next();
-                        let wanted = worker_priority(holding_input(), normal);
-                        if priority != Some(wanted) {
-                            // SAFETY: changes only this worker's own priority.
-                            unsafe {
-                                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
-                                let _ = SetThreadPriority(GetCurrentThread(), wanted);
-                            }
-                            priority = Some(wanted);
-                        }
-                        let began = Instant::now();
-                        BUSY.fetch_add(1, Ordering::Relaxed);
-                        p.make();
-                        BUSY.fetch_sub(1, Ordering::Relaxed);
-                        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-                        WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
-                        WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                        finished();
-                    }
-                });
-            if let Err(e) = spawned {
-                tracing::warn!(error = %e, "host pipeline workers: one not started");
-            } else {
-                WORKERS.fetch_add(1, Ordering::Relaxed);
-                running = true;
-            }
-        }
-        running
+        let requested = worker_count();
+        let running = (0..requested).filter(|&i| spawn_worker(i, None)).count();
+        STEADY.store(running, Ordering::Release);
+        running != 0
     })
 }
 
@@ -1765,6 +1811,59 @@ mod tests {
         assert_eq!(parse_wait_budget(Some("invalid")), None);
         assert_eq!(parse_wait_budget(Some("8")), Some(Duration::from_millis(8)));
         assert_eq!(parse_wait_budget(Some(" 12 ")), Some(Duration::from_millis(12)));
+    }
+
+    #[test]
+    fn burst_requires_memory_and_respects_explicit_total_limit() {
+        let floor = LOW_COMMIT_HEADROOM_BYTES;
+        assert_eq!(burst_count(12, 16, Some(64 << 30), Some(floor + (2 << 30)), false), 4);
+        assert_eq!(burst_count(12, 16, Some(64 << 30), Some(floor + (512 << 20)), false), 1);
+        assert_eq!(burst_count(4, 16, Some(16 << 30), Some(64 << 30), false), 0);
+        assert_eq!(burst_count(12, 16, Some(64 << 30), Some(floor - 1), false), 0);
+        assert_eq!(burst_count(12, 16, None, Some(64 << 30), false), 0);
+        assert_eq!(burst_count(12, 16, Some(64 << 30), None, false), 0);
+        assert_eq!(burst_count(12, 16, Some(64 << 30), Some(64 << 30), true), 0);
+        assert_eq!(burst_count(0, 16, Some(64 << 30), Some(64 << 30), false), 0);
+    }
+
+    #[test]
+    fn burst_retires_idle_without_claiming_work_and_can_restart() {
+        let queue = Mutex::new(Queue::new());
+        let available = Condvar::new();
+        let target = AtomicUsize::new(1);
+        let workers = AtomicU64::new(0);
+        let slot = AtomicBool::new(false);
+        let held = AtomicBool::new(true);
+        for _ in 0..3 {
+            assert!(!slot.swap(true, Ordering::AcqRel));
+            workers.fetch_add(1, Ordering::Relaxed);
+            std::thread::scope(|scope| {
+                let (send, recv) = std::sync::mpsc::channel();
+                let (queue, available, target, workers, slot, held) = (&queue, &available, &target, &workers, &slot, &held);
+                let worker = scope.spawn(move || {
+                    let _exit = WorkerExit { workers: &workers, slot: Some(&slot) };
+                    let got = next_on(&queue, &available, Some((0, &target)), || held.load(Ordering::Acquire));
+                    send.send(got.is_none()).unwrap();
+                });
+                // Either wake an idle worker or have it see retirement before waiting.
+                held.store(false, Ordering::Release);
+                target.store(0, Ordering::Release);
+                available.notify_all();
+                assert!(recv.recv_timeout(Duration::from_secs(3)).unwrap());
+                worker.join().unwrap();
+            });
+            assert_eq!(workers.load(Ordering::Relaxed), 0);
+            assert!(!slot.load(Ordering::Acquire));
+            let p = pending("compute", "after hold");
+            queue.lock().unwrap().push(&p, QUEUED);
+            assert!(next_on(&queue, &available, Some((0, &target)), || true).is_none());
+            assert_eq!(p.queue_state.load(Ordering::Relaxed), QUEUED);
+            held.store(true, Ordering::Release);
+            target.store(1, Ordering::Release);
+            let got = next_on(&queue, &available, Some((0, &target)), || true).unwrap();
+            assert!(Arc::ptr_eq(&p, &got));
+            assert_eq!(p.queue_state.load(Ordering::Relaxed), MAKING);
+        }
     }
 
     #[test]

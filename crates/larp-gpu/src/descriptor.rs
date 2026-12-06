@@ -11,6 +11,8 @@ use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, T
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
 pub(crate) mod host;
+mod canonical;
+mod ownerless;
 mod retained;
 pub(crate) mod stage;
 #[cfg(test)]
@@ -525,7 +527,7 @@ const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 /// A record is the tag and two words, `i` and `generation` (the host keeps
 /// them as one 64-bit key per slot). The top two bits of `generation` say
 /// what the other 62 bits are: 0, entry `i` of the table at that
-/// generation; [`CONSTANT`], a constant buffer view, whole; [`PLACED`], a
+/// generation (zero instead names an immutable ownerless file row); [`CONSTANT`], a constant buffer view, whole; [`PLACED`], a
 /// view of placed memory: its address and the number of its shape; [`MIP`],
 /// a view of a mip handle (`crate::mips`): the handle's generation and
 /// index ([`crate::mips::RECORD_BITS`], in the place of the address) and
@@ -754,7 +756,7 @@ impl Views {
             Ok(n) => return Some(n),
             Err(place) => place,
         };
-        if self.shapes >= SHAPES {
+        if self.shapes >= ownerless::shape_limit() {
             return None;
         }
         let at = self.shapes;
@@ -819,6 +821,9 @@ fn words_for(view: View) -> [u32; 2] {
             }
         }
         _ => {}
+    }
+    if let Some(id) = ownerless::number(&view) {
+        return [id, 0];
     }
     VIEWS.lock().unwrap_or_else(|e| e.into_inner()).entry(view)
 }
@@ -1267,7 +1272,7 @@ pub(crate) fn entry_at(handle: u64) -> Option<u32> {
         return None;
     }
     let [tag, i, generation] = read_record::<3>(handle);
-    (tag == VIEW_TAG && generation >> KIND_SHIFT == 0).then_some(i)
+    (tag == VIEW_TAG && generation != 0 && generation >> KIND_SHIFT == 0).then_some(i)
 }
 
 /// The title released `resource`: the views naming it go stale.
@@ -1310,6 +1315,9 @@ pub(crate) fn forget(resource: usize) {
 /// The view the record words `i` and `generation` name: the one they hold
 /// whole, or the view of entry `i` if `generation` is still its own.
 fn view_at(i: u32, generation: u32) -> Option<View> {
+    if generation == 0 {
+        return ownerless::get(i);
+    }
     match generation >> KIND_SHIFT {
         0 => {
             let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1443,6 +1451,7 @@ pub(crate) extern "system" fn create_placed_srv(
 ) {
     let _zone = larp_tracy::zone_fine!("views: the title creates a view");
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+        let (resource, desc) = canonical::placed(false, resource, desc);
         // A mip handle where the address was: the view of the handle's
         // texture (`crate::mips`; the title's view writers call it directly).
         if crate::mips::is_handle(u64::from(desc[10]) | u64::from(desc[11]) << 32) {
@@ -1531,6 +1540,7 @@ pub(crate) extern "system" fn create_placed_uav(
 ) {
     let _zone = larp_tracy::zone_fine!("views: the title creates a view");
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+        let (resource, desc) = canonical::placed(true, resource, desc);
         placed_record(handle, View::Placed(true, resource, desc));
     }
 }

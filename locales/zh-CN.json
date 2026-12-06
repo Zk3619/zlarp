@@ -542,6 +542,10 @@
     "controls.layout.about": "必须与游戏内的手柄布局一致。切换布局后，键盘动作绑定保持不变。",
     "controls.layout.default": "默认",
     "controls.layout.classic": "经典",
-    "controls.layout.left_handed": "左手"
+    "controls.layout.left_handed": "左手",
+    "look.start.graphics_preset.label": "性能预设",
+    "look.start.graphics_preset.about": "应用超高性能超分辨率和降低两级纹理。恢复仅还原未被另行修改的项；冲突项保留备份。",
+    "look.preset.restore": "自定义 / 恢复备份",
+    "look.preset.performance": "性能（已备份）"
   }
 }
