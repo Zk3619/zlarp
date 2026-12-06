@@ -34,7 +34,7 @@
 - #1146/#1231/#1223/#1084：HDR 基底/UI 顺序、翻译面板宽度、CCD 选择、1px 鼠标捕获及本地窗口维护。
 - #1018/#1045/#1199/#1272：controls 编码与不可读保护、实际配置路径打包、STALL 解析及相关文档。
 
-Controls profiles、ADS sensitivity、walk scaling、动态图标与集中输入路由差异仍开放。DualSense 持续输出、逐扳机效果与停止释放已在下述新一轮适配，真实硬件验证仍开放，不能由既有输入框架或单元测试推断实机覆盖。
+后续已基于本地集中路由实现 Controls profiles、ADS sensitivity、walk scaling、双摇杆拖拽及当前有效绑定的动态提示；未知动画资源没有被完整覆盖。详见 [缺口完成记录](compatibility-completion-2026-12-07.md)。DualSense 持续输出、逐扳机效果与停止释放已在下述新一轮适配，真实硬件验证仍开放，不能由既有输入框架或单元测试推断实机覆盖。
 
 ## 社区 main 56e8ad0 本轮整合结果
 
@@ -43,8 +43,8 @@ Controls profiles、ADS sensitivity、walk scaling、动态图标与集中输入
 - #1080/#1250 Streamline 插件/model 路径、#982/#1046/#1023/#1009/#1036/#1438 配置解析、#983 行内注释、#1329 swapchain 重建、#1277 quad fallback、#1278 RT load hoist、#1279 可选 texture cache、#1492 queue suspend/resume、#1434 shadow pool 已适配。
 - #1000/#1011/#1179 性能统计/面板已适配本地显示路径，补充 live/reset 行为；#1070 copy-span 和 #1291 CopyMemo 与本地描述符生命周期组合，后者仍显式选择开启。
 - #840/#1285/#1380/#1617 DualSense 效果、晚连接/断开/退出释放、逐扳机 fallback 已适配；固定 RVA 钩子加构建及映像边界校验。USB/蓝牙手柄、游戏场景和强制退出仍待实机验收。
-- v1.2.0 shader batch 与 #1587 write-watch 已接入并回归。#1576 仅接入 idle fast path，整套 stamped-prefix 释放暂缓，保留本地 extracted queue 与 fence。
-- #1458 仅车辆座位识别子集，飞行/解谜绑定继续延期；#1563 设置导入导出继续延期，需本地键映射和多文件事务。五项历史延期的已有受限实现保留，验证缺口见整合记录。
+- v1.2.0 shader batch 与 #1587 write-watch 已接入并回归。#1576 最初仅接入 idle fast path；后续在基线游标实现上补齐 enqueue/extract 单锁与锁外重入回归，保留本地 extracted queue、fence 和紧急上限策略。
+- #1458 后续补齐飞机/解谜拖拽、PC Profile 和输入释放兼容；#1563 后续实现语义键映射、逐键冲突、环境锁、备份保护及三文件恢复事务，均保留本地模型。五项历史延期的已有受限实现保留，验证缺口见整合记录。
 
 上述是 main 固定快照的功能子集结论，不表示完整 PR 分支等价，也没有重新查询所有 PR 的 CI、review 或 mergeability。
 
@@ -74,3 +74,5 @@ Controls profiles、ADS sensitivity、walk scaling、动态图标与集中输入
 上轮 `568 passed / 24 ignored / 0 failed`、release 与 diagnostics 检查对应当时实际组合工作树，见 [验证记录](community-main-0890fd3-2026-12-07.md)。它们不覆盖新社区 PR、后来并行修改或完整 PR 分支；ignored GPU 用例不算通过。实际 GPU、OTA DLL、手柄、长时内存、RT 别名及 5120 HUD 仍未验收。
 
 后续 `56e8ad0` 独立源码候选：全目标检查、diagnostics 检查和 release 构建通过，测试 **658 passed / 30 ignored / 0 failed**。实际组合工作树为 682 passed / 30 ignored / 0 failed，两种范围分别记录，后者不能替代独立提交证明。详见 [本轮验证记录](community-main-56e8ad0-2026-12-07.md)。
+
+本次 `ce2f5a9` 后的缺口补齐采用单独源码候选验证，不包含并行启动/打包/分辨率工作；最终结果见 [完成记录](compatibility-completion-2026-12-07.md)。本页 04:07 PR API 计数及审阅深度分类仍为原快照，不因功能补齐变成重新查询或全分支验收。

@@ -75,6 +75,7 @@ enum ControlRow {
     VehicleAutoCenter,
     KeyboardDriving,
     ControllerLayout,
+    Extra(usize),
     Bind(usize),
     ResetDefaults,
 }
@@ -83,6 +84,9 @@ fn control_rows() -> Vec<ControlRow> {
     let mut rows = vec![
         ControlRow::Enabled,
         ControlRow::ControllerLayout,
+        ControlRow::Extra(0),
+        ControlRow::Extra(1),
+        ControlRow::Extra(2),
         ControlRow::Sensitivity,
         ControlRow::InvertY,
         ControlRow::WheelInvert,
@@ -129,13 +133,13 @@ pub(super) struct Menu {
     pub(super) note: Option<String>,
     /// The menu's own file (style, console, see-through and the start
     /// options), as key and value; `None` until read.
-    values: Option<std::collections::BTreeMap<String, String>>,
+    pub(super) values: Option<std::collections::BTreeMap<String, String>>,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
 }
 
 /// The menu's own file as it stands: read once, then as changed.
-fn values(s: &State) -> std::collections::BTreeMap<String, String> {
+pub(super) fn values(s: &State) -> std::collections::BTreeMap<String, String> {
     s.menu.values.clone().unwrap_or_else(|| super::menu_values(&s.path))
 }
 
@@ -223,11 +227,14 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         list.insert(0, DISPLAY_ROW);
         list.push(PRESET_ROW);
         list.push(STYLE_ROW);
+        list.extend([IMPORT_ROW, EXPORT_ROW]);
     }
     list
 }
 
 /// The menu's style as a row of the classic panel (not one of the options).
+const IMPORT_ROW: usize = usize::MAX - 3;
+const EXPORT_ROW: usize = usize::MAX - 4;
 const STYLE_ROW: usize = usize::MAX;
 const DISPLAY_ROW: usize = usize::MAX - 1;
 
@@ -312,6 +319,19 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    if let Some(result) = super::share::take_picked() {
+        s.menu.note = Some(super::share::finish_pick(s, result));
+        s.menu.rebind_swallow = true;
+        s.menu.held = held;
+        mouse::discard_motion();
+        show(s);
+        return true;
+    }
+    if super::share::picking() {
+        s.menu.held = held;
+        mouse::discard_motion();
+        return true;
+    }
     // While listening for a keybind press, capture the next keyboard key.
     if s.menu.open
         && let Some(mut rb) = s.menu.rebind
@@ -476,6 +496,10 @@ fn act_on(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
+    if matches!(o, IMPORT_ROW | EXPORT_ROW) && act & CONFIRM != 0 {
+        super::share::action(s, o == IMPORT_ROW);
+        return;
+    }
     if o == PRESET_ROW && act & CONFIRM != 0 {
         super::preset::set(s, !super::preset::active(&s.file));
         return;
@@ -484,7 +508,7 @@ fn act_on(s: &mut State, act: u32) {
         switch_style(s);
         return;
     }
-    if let Some(e) = s.menu.edit.filter(|_| o != STYLE_ROW && o != PRESET_ROW) {
+    if let Some(e) = s.menu.edit.filter(|_| o != STYLE_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW) {
         let n = if o == DISPLAY_ROW { extra::STARTS[display_option()].values.len() } else { s.opts[o].def.choices.len() + 1 };
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
@@ -510,7 +534,7 @@ fn act_on(s: &mut State, act: u32) {
         s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
-    } else if act & CONFIRM != 0 && o != STYLE_ROW && o != PRESET_ROW {
+    } else if act & CONFIRM != 0 && o != STYLE_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW {
         let fixed = if o == DISPLAY_ROW {
             extra::fixed(display_option()).then_some("LARP_DISPLAY_MODE")
         } else {
@@ -531,6 +555,7 @@ fn act_on(s: &mut State, act: u32) {
 
 fn control_choice_count(row: ControlRow) -> usize {
     match row {
+        ControlRow::Extra(i) => mouse::extra_count(i),
         ControlRow::Enabled | ControlRow::InvertY | ControlRow::WheelInvert | ControlRow::KeyboardDriving => 2,
         ControlRow::ControllerLayout | ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults => 3,
         ControlRow::Sensitivity => SENS_STEPS.len(),
@@ -540,6 +565,7 @@ fn control_choice_count(row: ControlRow) -> usize {
 
 fn control_current_edit_idx(row: ControlRow) -> usize {
     match row {
+        ControlRow::Extra(i) => mouse::extra_value(i),
         ControlRow::ControllerLayout => mouse::controller_layout() as usize,
         ControlRow::Enabled => usize::from(mouse::live_enabled()),
         ControlRow::KeyboardDriving => usize::from(mouse::keyboard_driving_wanted()),
@@ -558,6 +584,7 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
 
 fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
     let key = match row {
+        ControlRow::Extra(i) => return mouse::extra_choice(i, idx),
         ControlRow::ControllerLayout => match idx { 1 => "controls.layout.classic", 2 => "controls.layout.left_handed", _ => "controls.layout.default" },
         ControlRow::Enabled | ControlRow::InvertY | ControlRow::WheelInvert | ControlRow::KeyboardDriving => {
             if idx == 0 { "menu.choice.off" } else { "menu.choice.on" }
@@ -580,6 +607,7 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
     let res = match row {
+        ControlRow::Extra(i) => mouse::set_extra(i, idx),
         ControlRow::ControllerLayout => mouse::set_controller_layout(idx),
         ControlRow::Enabled => mouse::set_live_enabled(idx != 0),
         ControlRow::KeyboardDriving => mouse::set_keyboard_driving(idx != 0),
@@ -870,6 +898,7 @@ fn title_row(page: usize) -> Row {
 fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'static str) {
     let on_off = |v: bool| if v { i18n::text("menu.choice.on").to_owned() } else { i18n::text("menu.choice.off").to_owned() };
     match item {
+        ControlRow::Extra(i) => (mouse::extra_label(i), mouse::extra_choice(i, mouse::extra_value(i)), "now", "PC action profile and movement multipliers; custom action bindings are retained."),
         ControlRow::ControllerLayout => (i18n::text("controls.layout.label"),
             control_edit_choice_text(item, mouse::controller_layout() as usize), "now", i18n::text("controls.layout.about")),
         ControlRow::Enabled => (
@@ -1116,6 +1145,10 @@ fn show_classic(s: &State) {
             ));
             continue;
         }
+        if matches!(o, IMPORT_ROW | EXPORT_ROW) {
+            rows.push(row(if selected { Band::Selected } else { Band::Plain }, vec![span(LABEL_AT, super::share::label(o == IMPORT_ROW), Tone::Text), span(VALUE_AT, "Enter", Tone::Value)]));
+            continue;
+        }
         if o == PRESET_ROW {
             rows.push(row(if selected { Band::Selected } else { Band::Plain }, vec![span(LABEL_AT, larp_core::i18n::text("look.start.graphics_preset.label"), Tone::Text),
                 span(VALUE_AT, larp_core::i18n::text(if super::preset::active(&s.file) { "look.preset.performance" } else { "look.preset.restore" }), Tone::Now)]));
@@ -1176,9 +1209,10 @@ fn show_classic(s: &State) {
     rows.push(rule());
     let style_row = list.get(at) == Some(&STYLE_ROW);
     let display_row = list.get(at) == Some(&DISPLAY_ROW);
-    let selected = list.get(at).filter(|&&o| o != STYLE_ROW && o != DISPLAY_ROW && o != PRESET_ROW).map(|&o| &s.opts[o]);
+    let selected = list.get(at).filter(|&&o| o != STYLE_ROW && o != DISPLAY_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW).map(|&o| &s.opts[o]);
     let mut about = match selected {
         Some(o) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
+        None if matches!(list.get(at), Some(&IMPORT_ROW) | Some(&EXPORT_ROW)) => wrap(super::share::HELP, (COLUMNS - 2) as usize),
         None if list.get(at) == Some(&PRESET_ROW) => wrap(larp_core::i18n::text("look.start.graphics_preset.about"), (COLUMNS - 2) as usize),
         None if style_row => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         None if display_row => wrap(i18n::text("look.start.display_mode.about"), (COLUMNS - 2) as usize),
@@ -1259,7 +1293,7 @@ mod translation_tests {
             path: dir.join("settings.ini"), file: file::File::parse(""), opts: Vec::new(),
             menu: Menu::default(), manager: None, live: true, applied: false,
         };
-        assert_eq!(on_page(&s, TAB_PICTURE), [DISPLAY_ROW, PRESET_ROW, STYLE_ROW]);
+        assert_eq!(on_page(&s, TAB_PICTURE), [DISPLAY_ROW, PRESET_ROW, STYLE_ROW, IMPORT_ROW, EXPORT_ROW]);
         assert_eq!(extra::current(&s, display_option()), 0);
         act_on(&mut s, CONFIRM);
         act_on(&mut s, DOWN);

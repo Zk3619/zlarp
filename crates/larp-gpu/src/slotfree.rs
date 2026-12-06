@@ -112,13 +112,17 @@ pub fn defer(slot: u64) {
     #[cfg(feature = "diagnostics")]
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(slot);
     let frame = crate::frame::current();
-    {
+    let push = PUSH.load(Relaxed);
+    let (started, finished) = (crate::host::started(), crate::host::finished());
+    let ready = {
         let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         q.push(slot, frame);
         MOST.fetch_max(q.len() as u64, Relaxed);
-        HAS_WAITING.store(true, Release);
-    }
-    send();
+        let ready = if push != 0 { Some(q.take_ready(frame, started, finished, LIMIT)) } else { None };
+        HAS_WAITING.store(q.len() != 0, Release);
+        ready
+    };
+    if let Some(ready) = ready { finish_send(push, ready); }
 }
 
 fn clear_tag(slot: u64) {
@@ -154,6 +158,12 @@ pub(crate) fn send() {
         HAS_WAITING.store(q.len() != 0, Release);
         ready
     };
+    finish_send(push, ready);
+}
+
+// Never invoke registry/descriptor/title callbacks under QUEUE. They may submit
+// or free another slot synchronously and re-enter this module.
+fn finish_send(push: usize, ready: queue::Ready) {
     if ready.early > 0 {
         FRAME[EARLY].fetch_add(ready.early, Relaxed);
         if EARLY_SAID.swap(1, Relaxed) == 0 {

@@ -25911,5 +25911,104 @@
     "docs/community-main-56e8ad0-decisions.json",
     "docs/pr-evaluation-2026-12-07.md",
     "docs/zlarp-integration.md"
-  ]
+  ],
+  "followup_completion": {
+    "completed_on": "2026-12-07",
+    "local_repository": "E:/Sources/gta6/larp/zlarp",
+    "baseline": "ce2f5a922099b197b486d3a4395a6733c575d6ea",
+    "community": "56e8ad001364c9a73f36d90db61b56c558f78ed6",
+    "scope": "基于既有完整比较和 PR 快照补齐历史缺口；本轮没有重新查询 PR API。保留本地模型，不宣称整个社区 PR 分支逐行等价。",
+    "items": [
+      {
+        "pr": 1563,
+        "status": "implemented-runtime-acceptance-pending",
+        "coverage": "两套菜单的原生文件选择器、语义键格式及社区 v1 转换、逐键冲突和环境锁、预设备份保护、三文件日志提交与中断恢复。"
+      },
+      {
+        "pr": 1458,
+        "status": "implemented-runtime-acceptance-pending",
+        "coverage": "本地集中输入路由增加飞机数字键、双摇杆拖拽、上下文切换和释放处理；不替换本地 mouse 路由。"
+      },
+      {
+        "pr": 1576,
+        "status": "implemented-runtime-acceptance-pending",
+        "coverage": "基线已有 stamped-prefix 游标；本轮增加 enqueue/extract 单次队列锁及锁外释放回调重入测试，保留本地 extracted batch、fence 和紧急上限策略。"
+      },
+      {
+        "area": "older-input-gaps",
+        "status": "implemented-with-bounded-prompt-coverage",
+        "coverage": "PC local/modern/classic/custom profile、实际 aim 通道 ADS 倍率、walk 缩放；沿用已识别 icon movie 的动态提示。未知和动画资源未声称全部覆盖。"
+      },
+      {
+        "area": "documentation-and-translations",
+        "status": "updated-with-local-scope",
+        "coverage": "更新 PR 清单与操作说明，追加六个动作翻译键；简繁中文，其余英文回退，不覆盖旧翻译。PowerShell 相对路径、灰色等待画面、hung/removed、NVIDIA/Wine 的建议按适用范围说明。"
+      }
+    ],
+    "isolation": {
+      "method": "将本任务相对开始工作树的 allowlist 增量应用到已提交 HEAD 的备用索引，普通源码导出验证；真实索引和并行工作文件不参与验证候选。",
+      "start_working_tree": "e0364effef5ba4bc3493f8892d196a2fb116fd4e",
+      "source_candidate_tree": "e4530e78c36487106bb850e43e19361ce1a7d5e9",
+      "evidence_directory": "../compat-completion-2026-12-07/",
+      "integration_paths": [
+        "crates/larp-gpu/src/slotfree.rs",
+        "crates/larp-gpu/src/slotfree/tests.rs",
+        "crates/larp-hle/src/modules/gameinput/mouse.rs",
+        "crates/larp-hle/src/modules/gameinput/mouse/extended.rs",
+        "crates/larp-hle/src/mousehook.rs",
+        "crates/larp-hle/src/settings.rs",
+        "crates/larp-hle/src/settings/look.rs",
+        "crates/larp-hle/src/settings/menu.rs",
+        "crates/larp-hle/src/settings/share.rs",
+        "crates/larp-hle/src/settings/transaction.rs",
+        "docs/controls.example.ini",
+        "locales/de.json",
+        "locales/en.json",
+        "locales/es.json",
+        "locales/fr.json",
+        "locales/pl.json",
+        "locales/pt-BR.json",
+        "locales/tr.json",
+        "locales/zh-CN.json",
+        "locales/zh-TW.json",
+        "docs/compatibility-completion-2026-12-07.md",
+        "docs/community-main-56e8ad0-2026-12-07.md",
+        "docs/pr-evaluation-2026-12-07.md",
+        "docs/zlarp-integration.md",
+        "docs/controls-and-input.md",
+        "docs/native-controller-controls.zh-CN.md",
+        "docs/input-integration-2026-12-06.md",
+        "docs/community-main-56e8ad0-decisions.json"
+      ]
+    },
+    "validation": {
+      "workspace_lib_bins": {
+        "passed": 681,
+        "failed": 0,
+        "ignored": 28
+      },
+      "gpu_diagnostics": {
+        "passed": 250,
+        "failed": 0,
+        "ignored": 14
+      },
+      "workspace_all_targets_diagnostics": "passed",
+      "larp_release": "passed",
+      "target_directory": "F:/zlarp-historical-compat-target",
+      "log_directory": "../compat-completion-2026-12-07/validation-source/",
+      "log_sha256": {
+        "validation-final-tests.log": "f2cc37c8d934eacfa8a74f5f46952c64e30d611c50f6a3a0cdaf3567a75e0930",
+        "validation-gpu-diagnostics.log": "b4e073f596de846233e2423b03a7a02181313043165f20d39c584287cf92f65e",
+        "validation-final-check.log": "eb5944418b1777a5b070170d610b253c86fb25ae689e6c3e1292676594eb00fa",
+        "validation-release.log": "e615746762f8b3c0d9077ea815709eaed30cebc8a696d7a10e2c1cba41401b81"
+      }
+    },
+    "limitations": [
+      "未实机验证游戏内文件对话框、USB/蓝牙手柄共存、失焦和任务切换、飞机/解谜任务或真实 GPU 长时/并发提交压力。",
+      "三文件事务可恢复，但没有三文件同时可见原子性、跨进程 CAS 或断电持久性证明。",
+      "保留 LIMIT=65536 的历史紧急回收路径，不称该路径为严格 fence 安全。",
+      "翻译和动态提示资产覆盖仍有明示边界；ignored 不计通过。"
+    ],
+    "report": "docs/compatibility-completion-2026-12-07.md"
+  }
 }

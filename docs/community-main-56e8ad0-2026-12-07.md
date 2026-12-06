@@ -15,7 +15,7 @@
 ## 已适配功能
 
 1. **着色器**：接入整数 image_load、UINT 分类器、descriptor join/wave32、perm/movrels、位码/GVN、GFX10 查表与 DXBC hash 优化及回归测试。保留本地 heap/转换边界；修正社区替换着色器 `191ecaed66eea3b1` 的 UINT 参数与内部别名不一致，交由 DXC 编译验证。新增 replacement 与现有资源视图配套。
-2. **描述符与内存热路径**：CopyMemo 通过 `LARP_COPY_MEMO` 显式开启；纹理 TLS cache 通过 `LARP_TEXTURE_AT_CACHE` 显式开启。回收只接入空闲原子快速跳过，继续使用本地队列提取及 fence 保活。write-watch 使用无分配 VEH 扫描、二分查找和单块快速路径；安装异常处理器失败时不施加页保护。
+2. **描述符与内存热路径**：CopyMemo 通过 `LARP_COPY_MEMO` 显式开启；纹理 TLS cache 通过 `LARP_TEXTURE_AT_CACHE` 显式开启。最初回收只接入空闲原子快速跳过；后续 stamped-prefix/合并锁补齐见下节，继续使用本地队列提取及 fence 保活。write-watch 使用无分配 VEH 扫描、二分查找和单块快速路径；安装异常处理器失败时不施加页保护。
 3. **GPU、管线与显示**：接入 queue suspend/resume、64 MiB shadow snapshot pool（锁外释放）、quad_mask 的 base fallback、RT 变换不变量外提、窗口销毁后 swapchain 重建。保留本地 worker Condvar、burst 内存预算、上传/资源 fence 生命周期及更宽的 RT 排序。
 4. **性能显示**：接入绘制式大小面板、私有提交量、Reflex sleep/busy 统计与五秒窗口实际帧数分母。F10 六项面板设置即时应用；重置使用面板运行时默认值（含 100% 缩放），避免重置为首个 50% 选项。保留本地诊断计数开关和 stall 统计。
 5. **配置**：缓存路径去空白/引号，HDR、trainer、virtual HUD 等按各自既有合法值解析；virtual HUD 统一入口。PRELOAD 只在规范化结果为 `1` 时启用。保存设置保留行内注释，并保留本地冲突检测及事务。
@@ -24,13 +24,17 @@
 
 新增可选手柄设置包括 `LARP_DS_HAPTICS`、`LARP_DS_HAPTICS_GAIN`、`LARP_DS_HAPTICS_LOG` 与 `LARP_PAD_EFFECTS_LOG`。自动测试覆盖编码、解析及生命周期，不代表 USB/蓝牙真实硬件已经验收。
 
-## 仍有差异的社区项目
+## 后续缺口完成情况（2026-12-07）
 
-- **#1563 设置导入导出**：未接入 `settings/share.rs` 或菜单入口。社区 Profile/键布局与本地不同，导入需要稳定键映射、逐键冲突检测、多文件保存事务，不能覆盖本地备份状态。
-- **#1458 飞行/解谜键位**：只接入车辆座位识别的兼容子集；没有替换本地集中输入路由和 `gameinput/mouse.rs`。需要补足模式切换、菜单、控制器/键鼠共存及释放测试。
-- **#1576 stamped-prefix 回收**：仅移植 idle fast path。整套 stamped prefix 和合并锁不替换本地 extracted queue，尚未证明与本地 fence/重入提交的生命周期等价。
-- **社区文档和翻译**：新面板涉及的翻译键在本地基线已存在；不为同步文本覆盖并行翻译。新的社区说明按实际功能归纳于本报告，没有将其原样当成本地功能承诺。PowerShell `nv-profile` 需要显式相对可执行路径；灰色空闲画面按 Start 的建议仅适用于首次编译完成后的相应状态；device hung 与 removed 应分别排查。NVIDIA 阴影和 Wine sparse 仍属于针对性可选排障建议。
-- **较早输入差异**：Controls profiles、ADS sensitivity、walk scaling 和动态图标仍不能因本次 DualSense 适配而算作完整覆盖。PR 分支合并状态与本地功能覆盖分开记录。
+以下是 `ce2f5a9` 基线后的独立补齐，取代本节早期“仅子集/继续延期”的当前状态；上文和原验证仍描述最初同步阶段。
+
+- **#1563**：本地语义设置分享、两种菜单入口、逐键冲突/环境锁、预设备份保护及三文件日志恢复已实现。
+- **#1458**：保留本地路由，增加 PC profiles、飞机数字键和双摇杆拖拽；覆盖模式/前端/真实手柄让位与释放回归。
+- **#1576**：基线 stamped-prefix 游标上补齐单次 enqueue/extract 锁；保留 extracted batch、fence、锁外回调和紧急上限策略，增加回调重入测试。
+- **较早输入差异**：ADS、walk scale、当前有效绑定驱动的提示已适配；未识别动画资源及真实任务/硬件验收仍开放，不能归因于 DualSense 或标为全 PR 等价。
+- **文档/翻译**：追加动作翻译键，不覆盖并行翻译；分享/Profile 部分文本及非中文新动作暂用英文。PowerShell 命令与针对性排障范围已纠正。
+
+设计、使用方法、事务恢复及验证边界见 [缺口完成记录](compatibility-completion-2026-12-07.md)。
 
 ## 五项历史延期再评估
 

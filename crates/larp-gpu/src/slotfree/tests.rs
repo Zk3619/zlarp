@@ -107,3 +107,19 @@ fn faulting_free_does_not_block_a_different_descriptor() {
         );
     }
 }
+
+#[test]
+fn extracted_returns_allow_queue_and_submission_reentry() {
+    static REENTERED: AtomicUsize=AtomicUsize::new(0);
+    extern "system" fn callback(_:u64)->u64 {
+        if let Ok(mut q)=super::QUEUE.try_lock() {
+            q.push(0,0);let ready=q.take_ready(3,1,1,super::LIMIT);
+            REENTERED.store(usize::from(ready.slots==[0]),Ordering::Release);
+        }
+        // With no installed detour, a nested submit remains an idle no-op.
+        super::send();0
+    }
+    let ready={let mut q=super::QUEUE.lock().unwrap();q.push(0,0);q.take_ready(3,1,1,super::LIMIT)};
+    super::finish_send(callback as *const () as usize,ready);
+    assert_eq!(REENTERED.load(Ordering::Acquire),1);
+}

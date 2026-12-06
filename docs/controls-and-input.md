@@ -52,6 +52,18 @@ The file is optional. Copy [controls.example.ini](controls.example.ini) beside o
 
 Comma-separated values are alternatives, not combinations: `vehicle_fire = Mouse1, Mouse4`. At most the first two distinct valid keys are used. Setting `vehicle_fire = none` clears it even if legacy settings remain. Canonical action names take precedence over older aliases; see the inventory's migration notes. Mouse movement and the world map's pointer gestures remain direct mouse interactions, separate from the two keyboard/button slots.
 
+### PC Profiles, Walking, ADS and Stick Drag
+
+Both F10 menu styles expose **PC action profile**, **ADS sensitivity multiplier** and **Walking speed scale** under Controls. `profile=local|modern|classic|custom` is separate from `controller_layout`. Local/modern retain the local catalogue defaults; classic adds explicit community-style aircraft numpad bindings, P/M and Mouse4/Mouse5 drag bindings. Switching profiles preserves bindings that differ from the previous preset; custom freezes current actions. Reset restores local defaults.
+
+Local defaults leave `walk`, `left_stick_drag` and `right_stick_drag` unbound. Bind them in F10 or controls.ini. Hold a drag key and move the mouse to accumulate a stick position; release to return that stick to neutral. `stick_drag_range=400` sets pixels to full deflection (20–4000). Drag keys are reserved from ordinary actions outside frontend menus. Drag state clears on mode/configuration/seat changes, menus, map/wheels, capture suspension and real-controller activity; real controller axes retain priority.
+
+`ads_sensitivity=1` is the aim-held direct-mouse multiplier on foot/passenger (0.1–2); it does not affect frontend or driving. `walk_scale=0.4` scales on-foot/passenger movement only while the walk key is held (0.05–1), preserving full menu navigation speed. Optional environment overrides are `LARP_ADS_SENS`, `LARP_WALK_KEY`, `LARP_WALK_SCALE` and `LARP_STICK_DRAG_RANGE`. Aircraft keys also accept NumAdd, NumSubtract, NumMultiply, NumDivide and NumDecimal. See [the complete example](controls.example.ini).
+
+### Portable Settings
+
+Use **Import settings / Export settings** on the picture page in either F10 style. Export creates a unique INI beside the active options.ini; import opens the Windows file picker. Imported controls use semantic action names and a layout marker. Community version-1 exports without a layout marker are converted explicitly; incompatible actions are counted and skipped. Environment-fixed, externally changed and preset-owned keys are preserved, as are paths, private settings and preset backups. Three-file saves have a recovery journal; external recovery conflicts stop automatic replacement. Details and remaining runtime checks are in [the completion record](compatibility-completion-2026-12-07.md).
+
 ### Showing PC Key-Cap Button Prompts In-Game
 With `LARP_PROMPTS=auto` (the default), the recognised icon movie keeps its native controller shapes and adds a keyboard palette. Each supported icon request uses the current bindings and input activity. Disabling keyboard/mouse in F10, or returning to controller input, selects the native icon again; the hook restores the caller’s original icon number after each call. A prompt already on screen may wait for the game’s next redraw. PlayStation native symbols are selected when a PlayStation controller is detected at startup. Animated prompts outside this movie remain native. To explicitly enable the keyboard palette, set in `Larp\scripts\runtime\launch.ps1`:
 ```powershell

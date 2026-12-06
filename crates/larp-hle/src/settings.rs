@@ -23,6 +23,8 @@ mod file;
 mod look;
 mod menu;
 mod preset;
+mod share;
+mod transaction;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -577,6 +579,7 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
 }
 
 pub fn load(path: PathBuf) {
+    if let Err(e) = share::recover(&path) { panic!("Settings import recovery failed; resolve the retained .zlarp-settings-import journal before starting: {e}"); }
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

@@ -42,6 +42,8 @@ pub(super) struct Place {
 pub(super) enum Item {
     Opt(usize),
     ControllerLayout,
+    Input(usize),
+    Share(bool),
     Binding(usize),
     Style,
     Console,
@@ -76,7 +78,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.image", &["gamma", "exposure"]),
             ("look.section.language", &["language"]),
             ("look.section.output", &["+stretch"]),
-            ("look.section.menu", &["*style", "*see", "*text", "*restart"]),
+            ("look.section.menu", &["*style", "*see", "*text", "*import", "*export", "*restart"]),
         ],
     ),
     (
@@ -153,6 +155,8 @@ fn tabs(s: &State) -> Vec<Tab> {
                     items: keys
                         .iter()
                         .filter_map(|&k| {
+                            if k == "*import" { return Some(Item::Share(true)); }
+                            if k == "*export" { return Some(Item::Share(false)); }
                             if k == "*style" {
                                 return Some(Item::Style);
                             }
@@ -183,13 +187,13 @@ fn tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         })
         .collect();
-    tabs[1].sections.insert(0, Section { title: "look.section.pad", items: vec![Item::ControllerLayout] });
+    tabs[1].sections.insert(0, Section { title: "look.section.pad", items: vec![Item::ControllerLayout, Item::Input(0), Item::Input(1), Item::Input(2)] });
     for (title, first, last) in [
         ("controls.group.on_foot", "move_up", "look_right"),
         ("controls.group.navigation", "dpad_up", "menu_move_right"),
         ("controls.group.vehicle", "accelerate", "vehicle_look_behind"),
         ("controls.group.aircraft", "aircraft_accelerate", "aircraft_action"),
-        ("controls.group.extras", "right_stick_mouse", "right_stick_mouse"),
+        ("controls.group.extras", "right_stick_mouse", "right_stick_drag"),
     ] {
         let first = mouse::CONTROLS.iter().position(|m| m.key == first).unwrap();
         let last = mouse::CONTROLS.iter().position(|m| m.key == last).unwrap();
@@ -230,6 +234,7 @@ fn t(key: &str) -> &str {
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
+        Item::Input(i) => Some((mouse::extra_count(i), mouse::extra_value(i))),
         Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
         Item::ControllerLayout => Some((3, mouse::controller_layout() as usize)),
         Item::Style => Some((2, usize::from(menu::classic(s)))),
@@ -248,6 +253,8 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
 /// The row given its value `to`, an index as [`values_of`] counts.
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
+        Item::Input(i) => { if let Err(e) = mouse::set_extra(i, to) { s.menu.note = Some(e); } }
+        Item::Share(_) => {},
         Item::Opt(o) => {
             if menu::index(s.opts[o].wanted) != to {
                 menu::change(s, o, menu::pick(to));
@@ -356,6 +363,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
         let back = act & LEFT != 0;
         match list.get(at) {
+            Some(&Item::Share(importing)) => { if act & CONFIRM != 0 { super::share::action(s, importing); } }
+            Some(&Item::Input(i)) => {
+                let n = mouse::extra_count(i); let now = mouse::extra_value(i);
+                set_to(s, Item::Input(i), if act & RESET != 0 { [0, 3, 2][i] } else if back { (now + n - 1) % n } else { (now + 1) % n });
+            }
             Some(&Item::Binding(i)) => {
                 if act & (LEFT | RIGHT) != 0 {
                     s.menu.binding_slot = usize::from(act & RIGHT != 0);
@@ -554,6 +566,8 @@ fn view(s: &State) -> View {
                     value: if n - 1 == at { mouse::format_binding_slot(mouse::CONTROLS[i].key, s.menu.binding_slot) } else { mouse::format_binding(mouse::CONTROLS[i].key) },
                     values: Vec::new(), control: Control::Choice, dim: false, pending: false,
                 },
+                Item::Input(i) => Line::Row { label: mouse::extra_label(i).into(), value: mouse::extra_choice(i, mouse::extra_value(i)), values: (0..mouse::extra_count(i)).map(|j| mouse::extra_choice(i,j)).collect(), control: Control::Choice, dim: false, pending: false },
+                Item::Share(importing) => Line::Row { label: super::share::label(importing).into(), value: "Enter".into(), values: Vec::new(), control: Control::Choice, dim: false, pending: false },
                 Item::ControllerLayout => Line::Row {
                     label: t("controls.layout.label").to_owned(),
                     value: layout_words()[mouse::controller_layout() as usize].clone(),
@@ -667,6 +681,8 @@ fn view(s: &State) -> View {
         }
     }
     let (help_title, help_text, options, mut notes) = match list.get(at) {
+        Some(&Item::Input(i)) => (mouse::extra_label(i).into(), "PC action profile and movement multipliers; custom action bindings are retained.".into(), (0..mouse::extra_count(i)).map(|j|(mouse::extra_choice(i,j),j==mouse::extra_value(i))).collect(), Vec::new()),
+        Some(&Item::Share(importing)) => (super::share::label(importing).into(), super::share::HELP.into(), Vec::new(), Vec::new()),
         Some(&Item::Binding(i)) => (
             mouse::CONTROLS[i].label().to_owned(), mouse::CONTROLS[i].about().to_owned(),
             Vec::new(), vec![t("controls.binding.help").to_owned()],

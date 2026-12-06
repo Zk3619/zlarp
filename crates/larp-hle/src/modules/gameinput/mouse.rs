@@ -12,6 +12,9 @@
 //! - On the world map the mouse is let go and drives the map (`crate::mapmouse`:
 //!   click = waypoint, drag = pan, wheel = zoom); it is taken back when the map closes
 
+mod extended;
+pub(crate) use extended::{extra_choice, extra_count, extra_label, extra_value, set_extra, share_snapshot, share_import, effective_sensitivity};
+
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -232,6 +235,9 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "aircraft_look_behind", aliases: &[], label: "Aircraft look behind", about: "RS click while piloting.", default_text: "C, Mouse3" },
     ControlMeta { key: "aircraft_action", aliases: &[], label: "Aircraft A (unlisted)", about: "Optional native A; supplied aircraft preview lists no behavior. Disabled by default.", default_text: "none" },
     ControlMeta { key: "right_stick_mouse", aliases: &["rightstickmouse"], label: "Mouse to analog stick", about: "Hold during minigames to use mouse movement as the camera stick.", default_text: "Alt" },
+    ControlMeta { key: "walk", aliases: &[], label: "Walk modifier", about: "Hold to scale on-foot movement, including diagonals.", default_text: "none" },
+    ControlMeta { key: "left_stick_drag", aliases: &[], label: "Drag left stick", about: "Hold and move mouse to position left stick; release to center.", default_text: "none" },
+    ControlMeta { key: "right_stick_drag", aliases: &[], label: "Drag right stick", about: "Hold and move mouse to position right stick; release to center.", default_text: "none" },
 ];
 
 const MB_LEFT: u32 = 1 << 0;
@@ -275,6 +281,7 @@ pub(crate) fn set_controller_layout(index: usize) -> Result<PathBuf, String> {
 
 struct Bindings {
     layout: ControllerLayout,
+    extra: extended::Extra,
     buttons: Vec<(u8, u32)>,
     frontend: ContextBindings,
     land: ContextBindings,
@@ -350,6 +357,11 @@ fn parse_vk(name: &str) -> Option<u8> {
         "F10" => Some(0x79),
         "F11" => Some(0x7A),
         "F12" => Some(0x7B),
+        "NUMADD" | "NUMPADADD" => Some(0x6B),
+        "NUMSUBTRACT" | "NUMPADSUBTRACT" => Some(0x6D),
+        "NUMMULTIPLY" => Some(0x6A),
+        "NUMDIVIDE" => Some(0x6F),
+        "NUMDECIMAL" => Some(0x6E),
         "NUM0" | "NUMPAD0" => Some(0x60),
         "NUM1" | "NUMPAD1" => Some(0x61),
         "NUM2" | "NUMPAD2" => Some(0x62),
@@ -499,6 +511,7 @@ fn key_held(keys: &[KeyState], vk: u8) -> bool {
     }
 }
 
+#[derive(Clone)]
 struct LiveStore {
     path: PathBuf,
     raw_text: String,
@@ -546,18 +559,22 @@ fn parse_binding(raw: &str) -> Vec<u8> {
 
 fn control_keys(entries: &HashMap<String, String>, key: &str, layout: ControllerLayout) -> Vec<u8> {
     let meta = CONTROLS.iter().find(|m| m.key == key).expect("catalog control");
+    let trigger = physical_key(key, layout);
+    let raw = std::iter::once(meta.key).chain(meta.aliases.iter().copied()).chain(std::iter::once(trigger))
+        .find_map(|k| entries.get(k)).map(String::as_str).unwrap_or(meta.default_text);
+    if raw.trim().eq_ignore_ascii_case("none") || raw.trim().eq_ignore_ascii_case("unbound") { return Vec::new(); }
+    parse_binding(raw)
+}
+
+fn physical_key(key: &str, layout: ControllerLayout) -> &'static str {
     let bit = match key {
         "sprint" | "jump" | "crouch" | "look_behind" | "weapon_wheel" | "cover" | "melee" => layout.action(key),
         "enter_vehicle" => Y, _ => 0,
     };
     let physical = match bit { A => "a", B => "b", X => "x", Y => "y", LEFT_SHOULDER => "lb",
         RIGHT_SHOULDER => "rb", LEFT_STICK => "ls", RIGHT_STICK => "rs", _ => "" };
-    let trigger = match key { "aim_key" if layout == ControllerLayout::LeftHanded => "rt",
-        "shoot_key" if layout == ControllerLayout::LeftHanded => "lt", "aim_key" => "lt", "shoot_key" => "rt", _ => physical };
-    let raw = std::iter::once(meta.key).chain(meta.aliases.iter().copied()).chain(std::iter::once(trigger))
-        .find_map(|k| entries.get(k)).map(String::as_str).unwrap_or(meta.default_text);
-    if raw.trim().eq_ignore_ascii_case("none") || raw.trim().eq_ignore_ascii_case("unbound") { return Vec::new(); }
-    parse_binding(raw)
+    match key { "aim_key" if layout == ControllerLayout::LeftHanded => "rt",
+        "shoot_key" if layout == ControllerLayout::LeftHanded => "lt", "aim_key" => "lt", "shoot_key" => "rt", _ => physical }
 }
 
 /// A complete native input map for one context. No on-foot fallback is merged into it.
@@ -568,6 +585,8 @@ struct ContextBindings {
 }
 
 fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
+    let expanded = extended::profile_entries(custom);
+    let custom = &expanded;
     let layout = ControllerLayout::from_entries(custom);
     let keys = |key: &str| control_keys(custom, key, layout);
     let common = [("menu", MENU), ("view", VIEW), ("dpad_up", UP),
@@ -602,7 +621,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     };
     let (aim, shoot) = (keys("aim_key"), keys("shoot_key"));
     let (lt, rt) = if layout == ControllerLayout::LeftHanded { (shoot, aim) } else { (aim, shoot) };
-    Bindings { layout, buttons: buttons_for(&on_foot), frontend, land, aircraft,
+    Bindings { layout, extra: extended::Extra::from_entries(custom), buttons: buttons_for(&on_foot), frontend, land, aircraft,
         left_trigger_vk: lt, right_trigger_vk: rt,
         move_up: keys("move_up"), move_down: keys("move_down"), move_left: keys("move_left"), move_right: keys("move_right"),
         right_stick_mouse_vk: keys("right_stick_mouse"),
@@ -695,6 +714,7 @@ fn sync_atomics(s: &LiveStore) {
     crate::vehicle::set_auto_center_mode(s.vehicle_auto_center);
     KEYBOARD_DRIVING.store(s.keyboard_driving, Ordering::Relaxed);
     MNK_LIVE_ENABLED.store(s.enabled, Ordering::Relaxed);
+    extended::reset_drag();
     CONFIG_REV.fetch_add(1, Ordering::Release);
     STORE_INIT.store(true, Ordering::Release);
 }
@@ -869,19 +889,21 @@ fn load_config() -> Arc<Bindings> {
 }
 
 fn mutate_and_save(f: impl FnOnce(&mut LiveStore)) -> Result<PathBuf, String> {
-    static SAVE: Mutex<()> = Mutex::new(());
-    let _save = SAVE.lock().unwrap_or_else(|e| e.into_inner());
-    let (path, text) = {
-        let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(error) = &guard.read_error { return Err(error.clone()); }
-        f(&mut guard);
-        guard.bindings = Arc::new(build_bindings(&guard.entries));
-        sync_atomics(&guard);
-        (guard.path.clone(), guard.raw_text.clone())
-    };
-    save_atomic(&path, &text)
-        .map(|()| path)
-        .map_err(|e| e.to_string())
+    let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(error) = &guard.read_error { return Err(error.clone()); }
+    let fresh = editable_controls(&guard.path).map_err(|e| e.to_string())?.unwrap_or_default();
+    if fresh != guard.raw_text { return Err("controls.ini changed externally; reload before editing".into()); }
+    let mut next = guard.clone();
+    f(&mut next);
+    // Keep the conflict baseline identical to the bytes we publish, including
+    // aliases removed while changing profiles or rebinding an action.
+    next.entries = parse_ini_text(&next.raw_text);
+    next.bindings = Arc::new(build_bindings(&next.entries));
+    save_atomic(&next.path, &next.raw_text).map_err(|e| e.to_string())?;
+    let path = next.path.clone();
+    *guard = next;
+    sync_atomics(&guard);
+    Ok(path)
 }
 
 pub(crate) fn controls_path() -> PathBuf {
@@ -985,7 +1007,8 @@ pub(crate) fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathB
 
 pub(crate) fn binding_slots(control_key: &str) -> [Option<u8>; 2] {
     let guard = store().lock().unwrap_or_else(|e| e.into_inner());
-    let keys = control_keys(&guard.entries, control_key, ControllerLayout::from_entries(&guard.entries));
+    let entries = extended::profile_entries(&guard.entries);
+    let keys = control_keys(&entries, control_key, ControllerLayout::from_entries(&entries));
     [keys.first().copied(), keys.get(1).copied()]
 }
 
@@ -1013,7 +1036,8 @@ pub(crate) fn rebind_control_slot(control_key: &str, slot: usize, raw_vk: Option
     let meta = CONTROLS.iter().find(|m| m.key == control_key).ok_or_else(|| format!("unknown control: {control_key}"))?;
     let mut saved = String::new();
     let path = mutate_and_save(|s| {
-        let keys = control_keys(&s.entries, meta.key, ControllerLayout::from_entries(&s.entries));
+        let entries = extended::profile_entries(&s.entries);
+        let keys = control_keys(&entries, meta.key, ControllerLayout::from_entries(&entries));
         let pair = [keys.first().copied(), keys.get(1).copied()];
         let keys = replace_binding_slot(pair, slot, raw_vk);
         saved = if keys.is_empty() { "none".to_owned() } else { keys.into_iter().map(vk_name).collect::<Vec<_>>().join(", ") };
@@ -1028,6 +1052,10 @@ fn default_controls_ini_text() -> String {
     let mut lines = vec![
         "# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)".to_owned(),
         "enabled = 1".to_owned(),
+        "profile = local".to_owned(),
+        "ads_sensitivity = 1".to_owned(),
+        "walk_scale = 0.4".to_owned(),
+        "stick_drag_range = 400".to_owned(),
         "controller_layout = default".to_owned(),
         "keyboard_driving = 1".to_owned(),
         "sensitivity = 1.00".to_owned(),
@@ -1107,6 +1135,9 @@ fn bound_keys_in_context(cfg: &Bindings, seat: crate::vehicle::Seat, frontend: b
         else { [C::RightStickUp, C::RightStickDown, C::RightStickLeft, C::RightStickRight] };
     result.extend(movement.into_iter().zip(active.movement.map(<[u8]>::to_vec)));
     result.extend(camera.into_iter().zip([cfg.look_up.clone(), cfg.look_down.clone(), cfg.look_left.clone(), cfg.look_right.clone()]));
+    if !frontend {
+        for (_, keys) in &mut result { keys.retain(|&vk| !cfg.extra.reserved(vk)); }
+    }
     result
 }
 
@@ -1216,7 +1247,8 @@ impl WheelQueue {
     }
 }
 
-pub(super) fn discard_motion() {
+pub(crate) fn discard_motion() {
+    extended::reset_drag();
     RAW_DX.store(0, Ordering::Relaxed);
     RAW_DY.store(0, Ordering::Relaxed);
     *WHEEL_QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = WheelQueue::new();
@@ -1784,12 +1816,20 @@ fn eval_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, seat: crate::vehicle
 /// Cinematic mode and wheels do not merge extra bindings into native buttons.
 fn keyboard_pad(cfg: &Bindings, keys: &[KeyState], mb: u32, seat: crate::vehicle::Seat,
     frontend: bool, radial: bool) -> PadState {
+    let filtered = if frontend { keys.to_vec() } else { extended::filtered_keys(cfg, keys) };
+    let keys = filtered.as_slice();
+    let mb = if frontend { mb } else { extended::filtered_buttons(cfg, mb) };
     let active = active_bindings(cfg, seat, frontend);
     let on = |pair: &[u8]| f32::from(pair_held(keys, mb, pair));
     let buttons = buttons_from(&active, keys, mb);
     let movement = if radial && !frontend && matches!(seat, crate::vehicle::Seat::Driver | crate::vehicle::Seat::BoatDriver | crate::vehicle::Seat::AircraftPilot) {
         (0.0, 0.0)
     } else { (on(active.movement[3]) - on(active.movement[2]), on(active.movement[0]) - on(active.movement[1])) };
+    let movement = if !frontend && matches!(seat, crate::vehicle::Seat::None | crate::vehicle::Seat::Passenger)
+        && pair_held(keys, mb, &cfg.extra.walk) {
+        let (x, y) = normalize_unit_circle(movement.0, movement.1);
+        (x * cfg.extra.walk_scale, y * cfg.extra.walk_scale)
+    } else { movement };
     let camera = normalize_unit_circle(on(&cfg.look_right) - on(&cfg.look_left), on(&cfg.look_up) - on(&cfg.look_down));
     let (left, right) = if active.movement_on_right { (camera, movement) } else { (movement, camera) };
     PadState { buttons, left_trigger: on(active.triggers[0]), right_trigger: on(active.triggers[1]),
@@ -1819,13 +1859,17 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
     // steers the 360-degree analog right stick directly with the mouse.
+    let drag_allowed = captured && !CAPTURE_SUSPENDED.load(Ordering::Relaxed)
+        && !REBIND_CAPTURING.load(Ordering::Relaxed) && !super::pad_last_active()
+        && !crate::vehicle::frontend_active() && !crate::mapmouse::is_map_active() && !wheel_open;
+    let dragging = drag_allowed && (pair_held(keys, mb, &cfg.extra.left_drag) || pair_held(keys, mb, &cfg.extra.right_drag));
     let rs_mouse_held = direct_active
-        && captured
+        && drag_allowed
         && pair_held(keys, mb, &cfg.right_stick_mouse_vk)
         && !key_held(keys, 0x0D) // don't collide with Alt+Enter
         && !key_held(keys, 0x09); // don't collide with Alt+Tab
-    let was_rs_mouse = RIGHT_STICK_MOUSE_ACTIVE.swap(rs_mouse_held, Ordering::Relaxed);
-    if rs_mouse_held && !was_rs_mouse {
+    let was_rs_mouse = RIGHT_STICK_MOUSE_ACTIVE.swap(rs_mouse_held || dragging, Ordering::Relaxed);
+    if (rs_mouse_held || dragging) != was_rs_mouse {
         crate::mousehook::clear_motion();
     }
 
@@ -1857,11 +1901,11 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 
     let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
-    let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)).max(0.01);
+    let sens = extended::aim_sensitivity(&cfg, keys, mb, seat, frontend);
     // With the direct camera (LARP_MOUSE_CAMERA=direct) live, the mouse turns the camera
     // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
     // holding `right_stick_mouse` (Alt) for minigames it stays here.
-    let (rx, ry) = if !rs_mouse_held && crate::mousehook::camera_live() {
+    let (rx, ry) = if dragging || was_rs_mouse && !rs_mouse_held || !rs_mouse_held && crate::mousehook::camera_live() {
         (0.0, 0.0)
     } else {
         smooth_mouse_stick(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed))
@@ -1873,6 +1917,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         if left_handed { pad.left_x = rx; pad.left_y = ry; }
         else { pad.right_x = rx; pad.right_y = ry; }
     }
+    extended::apply_drag(&mut pad, &cfg, keys, mb, if dragging { dx } else { 0.0 }, if dragging { dy } else { 0.0 }, drag_allowed, seat as u8);
     pad
 }
 
@@ -2343,7 +2388,11 @@ mod tests {
         use crate::vehicle::Seat;
         for layout in ["default", "classic", "left_handed"] {
             let mut entries = parse_ini_text(&format!("controller_layout={layout}\nfocus=K\na=K\nlt=K\n"));
-            for control in CONTROLS { entries.insert(control.key.to_owned(), "G,G,H,J".to_owned()); }
+            for control in CONTROLS {
+                if !["walk", "left_stick_drag", "right_stick_drag"].contains(&control.key) {
+                    entries.insert(control.key.to_owned(), "G,G,H,J".to_owned());
+                }
+            }
             let cfg = build_bindings(&entries);
             for seat in [Seat::None, Seat::Passenger, Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
                 for frontend in [false, true] {

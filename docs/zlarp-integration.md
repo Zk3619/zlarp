@@ -2,7 +2,7 @@
 
 ## 最新同步与 PR 清单（2026-12-07）
 
-本轮在本地主库完成社区 `0890fd3..56e8ad0` 的兼容适配，含 72 个提交、91 个社区变更路径，并核对全部历史差异。详见 [完整比较与兼容整合记录](community-main-56e8ad0-2026-12-07.md)、[逐路径处置](community-main-56e8ad0-decisions.json) 和 [历史五项兼容实现](historical-compatibility-2026-12-07.md)。保留本地设置事务、输入路由、MFG 能力门槛和 GPU 资源生命周期；设置导入导出、飞行/解谜绑定及整套 stamped-prefix 回收仍有适配缺口。启动/打包及实时分辨率/帧率的并行改动不纳入本轮源码提交。
+本轮在本地主库完成社区 `0890fd3..56e8ad0` 的兼容适配，含 72 个提交、91 个社区变更路径，并核对全部历史差异。详见 [完整比较与兼容整合记录](community-main-56e8ad0-2026-12-07.md)、[逐路径处置](community-main-56e8ad0-decisions.json) 和 [历史五项兼容实现](historical-compatibility-2026-12-07.md)。保留本地设置事务、输入路由、MFG 能力门槛和 GPU 资源生命周期；后续已补齐语义设置导入导出与恢复事务、飞机/解谜拖拽、PC profiles/ADS/walk，以及 stamped-prefix 单锁回收与重入回归，见 [缺口完成记录](compatibility-completion-2026-12-07.md)；真实游戏和硬件验收仍开放。启动/打包及实时分辨率/帧率的并行改动不纳入本轮源码提交。
 
 [PR 评估摘要](pr-evaluation-2026-12-07.md) 保留 04:07 API 固定快照的 374 个开启项、615 项历史目录，并补充本轮 main 功能覆盖；该计数未重新联网刷新。GitHub 合并状态、本地适配范围和硬件验收分别记录。此前 `0890fd3` 整合对应 zlarp `c7ad72a`，见 [上一轮记录](community-main-0890fd3-2026-12-07.md)。
 
@@ -34,7 +34,7 @@
 
 - 输入保留社区版鼠标键盘、运行时改键、多手柄与 DualSense，以及已有鼠标菜单支持。官方 `mnk` / `mouselook` 与社区版使用不同的输入状态和钩子，采用社区实现。
 - 补帧保留社区版 NGX、FSR、MVFG / Ditto 和可选 Streamline。Streamline 可通过 `LARP_FG_BACKEND=streamline` 显式启用；最新同步还允许成功加载 MFG Unlocker 且所需插件齐全时自动选择，显式指定的后端优先。保留已有 Reflex 接入。
-- NVIDIA Shader Heap 保留社区版 `larp.exe nv-profile` 和设置菜单管理，支持检查、设置和移除配置。官方自动写入另一套驱动配置的入口不重复挂载。
+- NVIDIA Shader Heap 保留社区版 `.\larp.exe nv-profile` 和设置菜单管理，支持检查、设置和移除配置。官方自动写入另一套驱动配置的入口不重复挂载。
 - 官方将启动时设置改为仅允许环境变量；zlarp 保留社区版设置文件和菜单中的启动时选项，仍在下次启动生效。
 - 原生超宽屏和实验虚拟 HUD 保留社区版专用缓冲预算。普通输出的新预算补丁在该路径启用时让位，避免重复修改同一组指令。
 - DSP 的 CPU mono FFT、Opus/PCM 转换、release fence 与 loader callhook 等在社区快照已有对应增强，继续使用社区版本。
