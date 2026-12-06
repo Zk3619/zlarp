@@ -121,3 +121,11 @@ The compute pipeline queue runs ahead of graphics work; zlarp retains the RAM wo
 `LARP_OWNERLESS_VIEWS=<entries>` now bounds the RAM FIFO and newly admitted inline shapes (default 65,536). Eviction retains immutable, generation-zero descriptor IDs in an append-only temporary backing file, so old title-side copies still resolve. Each uncached descriptor admission adds 160 bytes to that file; disk use is not bounded, and cache misses perform file I/O. The file is deleted by the OS on process exit. Initialization/write failure falls back to the legacy RAM table for new descriptors; `0` disables the file entirely for diagnosis. Read failures are logged. This is distinct from COM identity deduplication for resource-owned views.
 
 The DOF shader catalog is identification data only; it does not add a depth-of-field toggle. See the [original full comparison](community-main-0ef11a7-2026-12-07.md) and the [historical compatibility follow-up](historical-compatibility-2026-12-07.md).
+
+### Community refresh controls (2026-12-07)
+
+`--stream-budget` and `--card-budget`, including their saved Start-menu values, accept integer MB values from 1 through 1,048,576. Zero and larger values are rejected before converting MB to bytes.
+
+`LARP_FSR_AUTO_EXPOSURE=0` (also `off`, `false`, `no`) clears the AMD FSR auto-exposure context flag. `LARP_FSR_PRE_EXPOSURE=<positive finite float>` overrides AMD FSR dispatch pre-exposure. Both are opt-in diagnostics; unset keeps the title's values. They do not alter DLSS or DittoSR.
+
+`LARP_NVIDIA_SHADOW_REPLACE` accepts `1`/`on`/`o3`, `od`, and `0`/`off`/`skip` for the `191ecaed66eea3b1` compute replacement. Native Windows Blackwell adapters on reported drivers 616.00 through 620.99 automatically use the packaged `nvidia-od` variant, or skip that replacement when the matching heap variant is unavailable. Other adapters retain the default optimized shader. An explicit `od` request with a missing sidecar falls back to the default variant. Packaging must include the `nvidia-od` subtree, including its 2M descriptor-heap variant.

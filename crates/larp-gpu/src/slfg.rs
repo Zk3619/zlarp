@@ -706,7 +706,11 @@ struct State {
     /// Frame generation on, and the frames generated to each it was asked.
     on: bool,
     generated: u32,
-    /// The most the card generates, as DLSS-G said (0 not asked yet).
+    /// The native most the card reported via `dlssg_get_state` (0 not asked yet).
+    native_most: u32,
+    /// A failed capability query must never be promoted by an unlocker.
+    capability_known: bool,
+    /// Effective most frames generated after MFG unlocker policy (0 not asked yet).
     most: u32,
     /// The input copies tagged last: kept until a later present.
     kept: Vec<Box<dyn std::any::Any + Send>>,
@@ -820,7 +824,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
     let Some(set_options) = functions.dlssg_set_options else { return };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let on = on && wanted != 0;
-    if on && state.most == 0 {
+    if on && state.native_most == 0 {
         let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
         options.num_back_buffers = buffers();
         options.color_width = size[0];
@@ -830,14 +834,15 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         let code = functions.dlssg_get_state.map_or(-1, |get| unsafe { get(&viewport, &mut s, &options) });
         crate::mfg::try_unlock_loaded_providers();
         let native_most = if code == 0 { s.num_frames_to_generate_max.max(1) } else { 1 };
-        let sl_max = if code == 0 {
-            crate::mfg::effective_max_generated(native_most).clamp(1, 5)
-        } else {
-            // An unlocker does not make a failed capability query authoritative.
-            1
-        };
-        state.most = sl_max;
+        state.native_most = native_most;
+        state.capability_known = code == 0;
+        state.most = effective_streamline_max(native_most, state.capability_known);
         tracing::info!(most = state.most, native_most, code, "Streamline: DLSS Frame Generation: most frames generated to each on this card");
+    } else if on && state.native_most != 0 {
+        let refreshed = effective_streamline_max(state.native_most, state.capability_known);
+        if refreshed != state.most {
+            state.most = refreshed;
+        }
     }
     let generated = if on { wanted.min(state.most.max(1)) } else { 0 };
     if on == state.on && generated == state.generated {
@@ -856,6 +861,14 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
     if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
         state.on = on;
         state.generated = generated;
+        if on && !crate::mfg::gate_patched() {
+            crate::mfg::try_unlock_loaded_providers();
+            let unlocked = effective_streamline_max(state.native_most, state.capability_known);
+            if unlocked > state.most {
+                state.most = unlocked;
+                tracing::info!(most = state.most, "Streamline: DLSS Frame Generation: Ada MFG gate unlocked after provider load");
+            }
+        }
         if !on {
             FG_PER.store(1, Relaxed);
         }
@@ -976,5 +989,24 @@ mod tests {
         assert!(!tag_frame(|| -1, || panic!("must not submit tags if constants were refused")));
         assert!(!tag_frame(|| abi::RESULT_OK, || -1));
         assert!(tag_frame(|| abi::RESULT_OK, || abi::RESULT_OK));
+    }
+}
+
+fn effective_streamline_max(native: u32, known: bool) -> u32 {
+    capability_limit(native, known, crate::mfg::effective_max_generated)
+}
+
+fn capability_limit(native: u32, known: bool, unlock: impl FnOnce(u32) -> u32) -> u32 {
+    if known { unlock(native).clamp(1, 5) } else { 1 }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    #[test]
+    fn failed_query_cannot_be_promoted_after_lazy_provider_load() {
+        assert_eq!(super::capability_limit(1, false, |_| panic!("unknown capability must not unlock")), 1);
+        assert_eq!(super::capability_limit(1, true, |_| 5), 5);
+        assert_eq!(super::capability_limit(1, true, |_| 99), 5);
+        assert_eq!(super::capability_limit(1, true, |_| 0), 1);
     }
 }
