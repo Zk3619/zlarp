@@ -470,7 +470,7 @@ pub fn status() -> String {
         return larp_core::i18n::text("status.sharpen_off").to_owned();
     }
     if let Some(why) = GIVEN_UP.get() {
-        return larp_core::i18n::format("status.sharpen_nis_failed", &[why]);
+        return larp_core::i18n::format("status.sharpen_nis_failed", &[&crate::dlss::unavailable_reason(why)]);
     }
     match crate::dlss::upscaler() {
         crate::dlss::DLSS if LAST_DLSS.load(Relaxed) != 0 => {

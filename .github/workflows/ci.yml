@@ -35,6 +35,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Validate release packaging and launchers
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tests/package.Tests.ps1
+
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
 

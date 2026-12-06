@@ -1,5 +1,5 @@
-# Starts the game with the program in this folder, in its window, and waits for it to end. Started by
-# series-x.cmd (the game sees an Xbox Series X) and series-s.cmd (which passes -SeriesS); both hand on
+# Starts the game with bin/larp.exe under the package root and waits for it to end. Started by
+# series-x.cmd (the game sees an Xbox Series X) and series-s.cmd (which passes -SeriesS); both accept
 # -Intro, which keeps the game's intro video.
 #
 # The game's folder is read from game-dir.txt (configure.cmd writes it), the frame-rate cap and the
@@ -12,13 +12,14 @@ param(
     [switch]$SeriesS,
     [switch]$Diagnostics,
     [switch]$CardTimes,
+    [ValidateSet('auto', 'mnk', 'xbox', 'playstation')][string]$InputProfile = 'auto',
     [ValidateRange(0, 1000)][int]$PipelineWaitMs = 0,
     [ValidateRange(0, 3600)][int]$StallSeconds,
     [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
-$bin = $PSScriptRoot
-$here = Split-Path -Parent $bin
+$here = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$bin = Join-Path $here 'bin'
 
 $gameFile = Join-Path $here 'game-dir.txt'
 if (-not (Test-Path $gameFile)) { throw 'no game-dir.txt: run configure.cmd first' }
@@ -28,7 +29,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = '60'; stream_budget = 'default' }
+$opt = @{ frame_rate = 'default'; stream_budget = 'default' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -38,8 +39,9 @@ if (Test-Path $ini) {
         $opt[$k] = $v
     }
 }
-if ($opt['frame_rate'] -notin '30', '40', '60') {
-    throw "${ini}: frame_rate is 30, 40 or 60, not $($opt['frame_rate'])"
+if ($opt['frame_rate'] -notin 'default', 'unlimited' -and
+        ($opt['frame_rate'] -notmatch '^[0-9]{1,4}$' -or [int]$opt['frame_rate'] -gt 1000)) {
+    throw "${ini}: frame_rate is default, unlimited, or 0 to 1000, not $($opt['frame_rate'])"
 }
 if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
     throw "${ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
@@ -49,12 +51,34 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'
 $env:LARP_DATA_DIR = Join-Path $here 'data'
-$env:LARP_FRAME_RATE = $opt['frame_rate']
+# Let F10/settings.ini control the cap unless the launcher explicitly overrides it.
+if ($opt['frame_rate'] -ne 'default') { $env:LARP_FRAME_RATE = $opt['frame_rate'] }
 $env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
 $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
+$env:LARP_SHADER_REPLACE = Join-Path $bin 'shader-replace'
 $env:LARP_DS_TRIGGERS = '1'
 $env:LARP_PROMPTS = 'auto'
 $env:LARP_TRAINER = '1'
+switch ($InputProfile) {
+    'mnk' {
+        $env:LARP_CONTROLS = 'mnk'
+        $env:LARP_CONTROLS_INI = Join-Path $here 'controls.ini'
+        $env:LARP_PROMPTS = 'keys'
+        $env:LARP_MOUSE_CAMERA = 'direct'
+        $env:LARP_KEYBOARD_DRIVING = '1'
+        $env:LARP_VEHICLE_AUTO_CENTER = '0'
+    }
+    'xbox' {
+        $env:LARP_CONTROLS = 'pad'
+        $env:LARP_PROMPTS = 'xbox'
+        $env:LARP_KEYBOARD_DRIVING = '0'
+    }
+    'playstation' {
+        $env:LARP_CONTROLS = 'pad'
+        $env:LARP_PROMPTS = 'playstation'
+        $env:LARP_KEYBOARD_DRIVING = '0'
+    }
+}
 # Optional: uncomment to enable MFGUnlocker (DLSS FG on RTX 30-series) or HDR10 output:
 # $env:LARP_MFG_UNLOCKER = '1'
 # $env:LARP_HDR = '1'
@@ -89,6 +113,8 @@ if ($ValidateOnly) {
     [pscustomobject]@{
         Executable = $exe; SHA256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
         Game = $title; Diagnostics = [bool]$Diagnostics; Log = $log
+        Console = $(if ($SeriesS) { 'series-s' } else { 'series-x' })
+        InputProfile = $InputProfile; Controls = $env:LARP_CONTROLS; Prompts = $env:LARP_PROMPTS
         FrameRate = $env:LARP_FRAME_RATE; StreamBudget = $opt['stream_budget']
         Cache = $env:LARP_CACHE_DIR; Data = $env:LARP_DATA_DIR
         Filter = $env:LARP_LOG; CardTimes = $env:LARP_CARD_TIMES; StallSeconds = $env:LARP_STALL_S

@@ -1,5 +1,10 @@
 # Releases — which one do I download?
 
+For **zlarp** releases, first run `scripts/build/build.ps1`, then package the existing build outputs, locally maintained runtime and scripts using
+[`scripts/release/package.ps1 -Version X.Y.Z`](../scripts/README.md). It produces
+`zlarp-vX.Y.Z-windows-nvidia-FULL.zip` / `-UPDATE.zip`, a fixed `Larp/` root and
+matching version metadata. The guide below describes the upstream community releases.
+
 Releases are on [GitHub](https://github.com/gamingwithhomie/larp/releases) and mirrored (same files) on [Codeberg](https://codeberg.org/gamingwithhomie/larp/releases).
 
 ## Channels

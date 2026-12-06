@@ -166,20 +166,22 @@ fn localize_start_reason(why: &str) -> &str {
         "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
         "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
+        "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.gpu_upload",
+        "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
         _ => return why,
     };
     larp_core::i18n::text(key)
 }
 
 /// The file as it is written when there is none: every option at its
-/// default, which leaves the title's own values.
+/// default, including the layer's uncapped display timing.
 pub(super) fn default_text() -> String {
     let mut out = String::from(
         "; The compatibility layer's settings for this title: the title's graphics settings, which the
 ; console build has no menu for, and the layer's own options.
 ;
-; `default` leaves the title's own value (the layer's, for one of the layer's options): with every key at
-; default this file changes nothing. The menu over the game (F10) shows the same options and writes
+; `default` uses the title's own value, except for the layer's options and display timing:
+; frame_rate defaults to unlimited and sync_interval to off. The F10 menu shows the same options and writes
 ; each change here at once, keeping these comments. An environment variable that sets the same thing
 ; (each option's comment names it) wins over this file. Unknown keys and values not listed are
 ; reported in the log and ignored.

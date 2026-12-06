@@ -13,7 +13,7 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mouse;
 
-use super::{Pick, QUEUED, State, file, save, state};
+use super::{Pick, QUEUED, State, extra, file, save, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -220,6 +220,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         .collect();
     // The first page ends with the menu's style: the way to the new look.
     if page == TAB_PICTURE {
+        list.insert(0, DISPLAY_ROW);
         list.push(PRESET_ROW);
         list.push(STYLE_ROW);
     }
@@ -228,6 +229,12 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
 
 /// The menu's style as a row of the classic panel (not one of the options).
 const STYLE_ROW: usize = usize::MAX;
+const DISPLAY_ROW: usize = usize::MAX - 1;
+
+fn display_option() -> usize {
+    extra::start("display_mode").expect("display mode option")
+}
+
 const PRESET_ROW: usize = usize::MAX - 2;
 
 #[cfg(test)]
@@ -478,14 +485,18 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| o != STYLE_ROW && o != PRESET_ROW) {
-        let n = s.opts[o].def.choices.len() + 1;
+        let n = if o == DISPLAY_ROW { extra::STARTS[display_option()].values.len() } else { s.opts[o].def.choices.len() + 1 };
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
         } else if act & (DOWN | RIGHT) != 0 {
             s.menu.edit = Some((e + 1) % n);
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
-            change(s, o, pick(e));
+            if o == DISPLAY_ROW {
+                extra::set(s, display_option(), e);
+            } else {
+                change(s, o, pick(e));
+            }
         } else if act & BACK != 0 {
             s.menu.edit = None;
         }
@@ -500,11 +511,16 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 && o != STYLE_ROW && o != PRESET_ROW {
-        match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
+        let fixed = if o == DISPLAY_ROW {
+            extra::fixed(display_option()).then_some("LARP_DISPLAY_MODE")
+        } else {
+            s.opts[o].def.env.filter(|_| s.opts[o].env.is_some())
+        };
+        match fixed {
             Some(var) => {
                 s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
             }
-            None => s.menu.edit = Some(index(s.opts[o].wanted)),
+            None => s.menu.edit = Some(if o == DISPLAY_ROW { extra::current(s, display_option()) } else { index(s.opts[o].wanted) }),
         }
     } else if act & BACK != 0 {
         close(s);
@@ -1084,6 +1100,22 @@ fn show_classic(s: &State) {
             continue;
         };
         let selected = top + slot == at;
+        if o == DISPLAY_ROW {
+            let i = display_option();
+            let fixed = extra::fixed(i);
+            let choice = s.menu.edit.filter(|_| selected).unwrap_or_else(|| extra::current(s, i));
+            let value = extra::name(extra::STARTS[i].values[choice].1);
+            let value = if selected && s.menu.edit.is_some() { format!("< {value} >") } else { value.to_owned() };
+            rows.push(row(
+                if selected { Band::Selected } else { Band::Plain },
+                vec![
+                    span(LABEL_AT, i18n::text("look.start.display_mode.label"), if selected { Tone::Heading } else { Tone::Text }),
+                    span(VALUE_AT, value, if fixed { Tone::Fixed } else { Tone::Value }),
+                    span(WHEN_AT, i18n::text(if fixed { "menu.when.env" } else { "menu.when.now" }), if fixed { Tone::Fixed } else { Tone::Now }),
+                ],
+            ));
+            continue;
+        }
         if o == PRESET_ROW {
             rows.push(row(if selected { Band::Selected } else { Band::Plain }, vec![span(LABEL_AT, larp_core::i18n::text("look.start.graphics_preset.label"), Tone::Text),
                 span(VALUE_AT, larp_core::i18n::text(if super::preset::active(&s.file) { "look.preset.performance" } else { "look.preset.restore" }), Tone::Now)]));
@@ -1105,8 +1137,8 @@ fn show_classic(s: &State) {
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, setting_label(opt.def), label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
-            (Some((text, _)), _) => {
-                spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
+            (Some((_, value)), _) => {
+                spans.push(span(VALUE_AT, super::display_choice(opt.def.target, &opt.number(*value)), Tone::Fixed));
                 spans.push(span(
                     WHEN_AT,
                     larp_core::i18n::text("menu.when.env"),
@@ -1143,11 +1175,13 @@ fn show_classic(s: &State) {
     }
     rows.push(rule());
     let style_row = list.get(at) == Some(&STYLE_ROW);
-    let selected = list.get(at).filter(|&&o| o != STYLE_ROW && o != PRESET_ROW).map(|&o| &s.opts[o]);
+    let display_row = list.get(at) == Some(&DISPLAY_ROW);
+    let selected = list.get(at).filter(|&&o| o != STYLE_ROW && o != DISPLAY_ROW && o != PRESET_ROW).map(|&o| &s.opts[o]);
     let mut about = match selected {
         Some(o) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
         None if list.get(at) == Some(&PRESET_ROW) => wrap(larp_core::i18n::text("look.start.graphics_preset.about"), (COLUMNS - 2) as usize),
         None if style_row => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
+        None if display_row => wrap(i18n::text("look.start.display_mode.about"), (COLUMNS - 2) as usize),
         None => Vec::new(),
     };
     about.resize(ABOUT_ROWS, String::new());
@@ -1176,6 +1210,7 @@ fn show_classic(s: &State) {
                 (file::when_localized(when), tone, running)
             }
         },
+        None if display_row => (file::when_localized(When::Now), Tone::Now, String::new()),
         None => (String::new(), Tone::Dim, String::new()),
     };
     let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
@@ -1214,6 +1249,51 @@ fn show_classic(s: &State) {
 #[cfg(test)]
 mod translation_tests {
     use super::*;
+
+    #[test]
+    fn classic_display_mode_can_be_saved_reloaded_and_cancelled() {
+        let dir = std::env::temp_dir().join(format!("zlarp-display-menu-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut s = State {
+            path: dir.join("settings.ini"), file: file::File::parse(""), opts: Vec::new(),
+            menu: Menu::default(), manager: None, live: true, applied: false,
+        };
+        assert_eq!(on_page(&s, TAB_PICTURE), [DISPLAY_ROW, PRESET_ROW, STYLE_ROW]);
+        assert_eq!(extra::current(&s, display_option()), 0);
+        act_on(&mut s, CONFIRM);
+        act_on(&mut s, DOWN);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(value(&s, "display_mode").as_deref(), Some("borderless"));
+        s.menu.values = None; // Read back the actual file, as on the next launch.
+        assert_eq!(extra::current(&s, display_option()), 1);
+        act_on(&mut s, CONFIRM);
+        act_on(&mut s, DOWN);
+        act_on(&mut s, BACK);
+        assert_eq!(value(&s, "display_mode").as_deref(), Some("borderless"));
+        act_on(&mut s, CONFIRM);
+        act_on(&mut s, DOWN);
+        act_on(&mut s, CONFIRM);
+        s.menu.values = None;
+        assert_eq!(value(&s, "display_mode").as_deref(), Some("exclusive"));
+        act_on(&mut s, CONFIRM);
+        act_on(&mut s, DOWN);
+        act_on(&mut s, CONFIRM);
+        s.menu.values = None;
+        assert_eq!(value(&s, "display_mode"), None); // Windowed is the default.
+        assert_eq!(extra::current(&s, display_option()), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_setting_has_translated_label_and_description() {
+        for setting in larp_game::settings::SETTINGS {
+            for field in ["label", "about"] {
+                let key = format!("setting.{}.{field}", setting.key);
+                assert!(i18n::lookup(&key).is_some(), "missing {key}");
+            }
+        }
+    }
 
     #[test]
     fn translated_columns_fit_without_splitting_utf8() {

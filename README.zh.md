@@ -4,7 +4,7 @@
 
 **zlarp 整合 CNF-Larp 官方版与 Larp 社区增强版。** 项目基于 [VIctory](https://github.com/Marvisak/VIctory)，通过兼容层在 Windows 上原生运行用户自行提供的 Xbox Series 游戏文件。可执行文件仍名为 `larp.exe`，现有 `LARP_*` 配置名称继续沿用。
 
-本仓库提供兼容层和替换着色器，不包含专有游戏代码、游戏资源或专有 SDK DLL。游戏文件需由用户自行提供。项目与游戏开发商、发行商无隶属或背书关系。
+本仓库提供兼容层、替换着色器及附带来源哈希清单的 Windows 基础包运行库，不包含专有游戏代码或游戏资源。游戏文件需由用户自行提供。项目与游戏开发商、发行商无隶属或背书关系。
 
 ## 整合状态
 
@@ -65,12 +65,19 @@ Copy-Item .\target\release\larp.exe 'D:\Larp\bin\larp.exe' -Force
 Copy-Item .\target\shader-replace\* 'D:\Larp\bin\shader-replace\' -Recurse -Force
 ```
 
-源码构建不会生成完整运行包，也不会提供第三方 SDK DLL。`configure.cmd`、`series-s.cmd`、`series-x.cmd` 和 `options.ini` 等文件属于外部运行包。本仓库另附 [启动脚本模板](docs/launchers/README.md)（英文）。
+基础包运行库现维护在 `packaging/windows/runtime/`，附带来源及哈希清单。可直接从本仓库构建并打包完整发布包与更新包，包含配套[启动入口](scripts/launchers/README.md)：
+
+```powershell
+.\scripts\build\build.ps1
+.\scripts\release\package.ps1 -Version 1.2.0
+```
+
+构建与打包分别执行。打包脚本只使用已有产物，生成 `dist/zlarp-v1.2.0-windows-nvidia-FULL.zip` 和 `-UPDATE.zip`；缺少产物时会报错并提示先构建。文件名与包内版本信息统一使用传入版本，安装根目录始终为 `Larp/`。已有构建产物的打包方式、脚本分层、运行库来源及验证命令见[脚本与发布说明](scripts/README.md)。
 
 ## 首次启动
 
 1. 准备完整运行目录，按上节部署 zlarp 可执行文件和替换着色器。
-2. 执行运行包中的 `configure.cmd`，选择包含 `game_scarlett_master.exe` 的游戏目录；也可以将 [启动脚本模板](docs/launchers/README.md) 复制到运行目录根部，使用 `1-Select-Game-Folder.bat` 选择目录。
+2. 执行运行包中的 `configure.cmd` 或 `1-Select-Game-Folder.bat`，选择包含 `game_scarlett_master.exe` 的游戏目录。手动安装启动入口时，还需将 `scripts/runtime/` 复制到 `Larp/scripts/runtime/`。
 3. NVIDIA 显卡按下节检查并配置 Shader Heap。笔记本或多显卡系统需在 Windows 图形设置中为 `Larp\bin\larp.exe` 选择高性能显卡。
 4. 通过运行包的 `series-s.cmd` / `series-x.cmd`，或对应启动模板运行。这些脚本负责设置运行库、缓存和数据路径。显存较少时可先尝试 Series S；Series X 的内存需求较高。这些仅是起步配置，不代表硬件兼容性保证。
 5. 等待首次管线预编译完成。预编译期间输入会被暂时阻止，计数到 100% 后再测试操作。

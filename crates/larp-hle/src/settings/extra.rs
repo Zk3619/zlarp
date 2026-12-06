@@ -143,6 +143,12 @@ fn nearest_f32_choice(values: &[(&str, &str)], cur: f32) -> usize {
 pub(super) fn current(s: &State, i: usize) -> usize {
     if STARTS[i].key == "graphics_preset" { return usize::from(super::preset::active(&s.file)); }
     let o = &STARTS[i];
+    if o.key == "display_mode" && fixed(i) {
+        return std::env::var("LARP_DISPLAY_MODE").ok()
+            .and_then(|v| larp_gpu::DisplayMode::parse(&v))
+            .and_then(|mode| o.values.iter().position(|(v, _)| *v == mode.as_str()))
+            .unwrap_or(0);
+    }
     match o.store {
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))

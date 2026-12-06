@@ -264,12 +264,12 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock.",
+        about: "Maximum native frames per second. Default: unlimited (0). Vertical sync can impose a separate limit; generated frames are additional.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[c("unlimited", 0.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("90", 90.0), c("120", 120.0), c("144", 144.0), c("165", 165.0), c("240", 240.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -515,11 +515,11 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "sync_interval",
         page: Page::Picture,
-        label: "Sync interval",
-        about: "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
+        label: "Vertical sync",
+        about: "Off presents without waiting for vertical refresh. Values 1 to 4 wait that many refresh intervals. With an unlimited frame-rate cap, enabling vertical sync limits presentation to the refresh rate divided by this value.",
         // video.vSync: frame_settings_target_fps.
         target: field(0x664, Kind::U32),
-        choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
+        choices: &[c("off", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
         when: When::Reset,
         env: None,
     },

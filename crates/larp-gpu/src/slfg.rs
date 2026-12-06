@@ -940,16 +940,16 @@ pub(crate) fn status() -> Option<String> {
         return None;
     }
     if let Some(why) = WHY_NOT.get() {
-        return Some(format!("Streamline: {why}."));
+        return Some(larp_core::i18n::format("status.streamline_unavailable", &[&crate::dlss::unavailable_reason(why)]));
     }
     if !live() {
-        return Some("Streamline: not in (see the log).".to_owned());
+        return Some(larp_core::i18n::text("status.streamline_not_active").to_owned());
     }
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let on = state.as_ref().is_some_and(|s| s.on);
     let mut said = match state.as_ref() {
-        Some(s) if s.on => format!("DLSS-G through Streamline: {}x (shown {}x).", s.generated + 1, FG_PER.load(Relaxed)),
-        _ => "DLSS-G through Streamline: off (on at the next frame with the upscaler's inputs).".to_owned(),
+        Some(s) if s.on => larp_core::i18n::format("status.streamline_active", &[&(s.generated + 1), &FG_PER.load(Relaxed)]),
+        _ => larp_core::i18n::text("status.streamline_waiting").to_owned(),
     };
     if on
         && let Some(note) = crate::mfg::status_note()

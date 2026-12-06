@@ -1,0 +1,177 @@
+# Integration tests: PowerShell/.NET/Git and checked-in DLLs; no game/system changes.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.IO.Compression
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$work = Join-Path $root ('target\package-test-' + [Guid]::NewGuid().ToString('N'))
+$savedEnvironment = @{}
+Get-ChildItem Env:LARP_* | ForEach-Object { $savedEnvironment[$_.Name] = $_.Value }
+function Assert($Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
+function Entry-Text($Archive, [string]$Name) {
+    $entry = $Archive.GetEntry($Name)
+    Assert ($null -ne $entry) "Missing ZIP entry: $Name"
+    $reader = [IO.StreamReader]::new($entry.Open())
+    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+function Entry-Hash($Entry) {
+    $stream = $Entry.Open()
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $hash.Dispose(); $stream.Dispose() }
+}
+try {
+    New-Item -ItemType Directory -Path "$work\shaders\heap-2097152", "$work\empty", "$work\game folder" -Force | Out-Null
+    [IO.File]::WriteAllText("$work\larp.exe", 'fixture executable - never run')
+    [IO.File]::WriteAllText("$work\shaders\0123456789abcdef.compute.dxil", 'fixture shader')
+    [IO.File]::WriteAllText("$work\shaders\heap-2097152\0123456789abcdef.compute.dxil", 'wide heap shader')
+    [IO.File]::WriteAllText("$work\shaders\0123456789abcdef.compute.views", 'view metadata')
+    [IO.File]::WriteAllText("$work\shaders\ignore.tmp", 'must not ship')
+    [IO.File]::WriteAllText("$work\game folder\game_scarlett_master.exe", 'fixture game - never run')
+    $packager = Join-Path $root 'scripts\release\package.ps1'
+    # Missing build outputs must stop packaging with an actionable build hint.
+    foreach ($case in @(
+        @{ ExecutablePath = "$work\missing.exe"; ShaderDirectory = "$work\shaders"; Error = 'Missing release executable:*' },
+        @{ ExecutablePath = "$work\larp.exe"; ShaderDirectory = "$work\missing-shaders"; Error = 'Missing compiled shader directory:*' },
+        @{ ExecutablePath = "$work\larp.exe"; ShaderDirectory = "$work\empty"; Error = 'No compiled replacement shaders*' }
+    )) {
+        $failed = $false
+        try {
+            & $packager -Version '1.2.0-test' -ExecutablePath $case.ExecutablePath `
+                -ShaderDirectory $case.ShaderDirectory -OutputDirectory "$work\missing-output"
+        } catch {
+            $failed = $_.Exception.Message -like $case.Error -and
+                $_.Exception.Message.Contains('Build first: run .\scripts\build\build.ps1')
+        }
+        Assert $failed 'Missing build output did not provide a build command'
+        Assert (-not (Test-Path "$work\missing-output")) 'Missing build output created release files'
+    }
+    foreach ($version in @('1.2.3-test', '1.2.4-test')) {
+        & $packager -Version $version -ExecutablePath "$work\larp.exe" `
+            -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+    }
+    $previousNames = @{}
+    $firstPackageDirectory = $null
+    foreach ($version in @('1.2.3-test', '1.2.4-test')) {
+        $fullPath = @(Get-ChildItem -LiteralPath "$work\output" -Recurse -File -Filter "zlarp-v$version-windows-nvidia-FULL.zip")
+        Assert ($fullPath.Count -eq 1) 'Previous version was lost or duplicated during backup'
+        $versionDirectory = $fullPath[0].DirectoryName
+        if ($version -eq '1.2.3-test') { $firstPackageDirectory = $versionDirectory }
+        $full = [IO.Compression.ZipFile]::OpenRead("$versionDirectory\zlarp-v$version-windows-nvidia-FULL.zip")
+        $update = [IO.Compression.ZipFile]::OpenRead("$versionDirectory\zlarp-v$version-windows-nvidia-UPDATE.zip")
+        try {
+            foreach ($pair in @(@('FULL', $full), @('UPDATE', $update))) {
+                $kind, $archive = $pair
+                $names = @($archive.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+                Assert (($names | Select-Object -Unique).Count -eq $names.Count) 'Duplicate ZIP entries'
+                Assert (-not ($names | Where-Object { $_ -notlike 'Larp/*' -and $_ -ne 'INSTALL-UPDATE.txt' })) 'Unexpected root'
+                Assert (-not ($names -match '(^|/)(data|cache|logs|mods)/|game-dir\.txt$|/controls\.ini$|ignore\.tmp$')) 'Private or temporary files shipped'
+                if ($previousNames.ContainsKey($kind)) {
+                    Assert (-not (Compare-Object $previousNames[$kind] $names)) 'Version changed internal layout'
+                }
+                $previousNames[$kind] = $names
+                $manifest = Entry-Text $archive 'Larp/release-manifest.json' | ConvertFrom-Json
+                Assert ($manifest.version -eq $version -and $manifest.package -eq $kind) 'Wrong manifest version/kind'
+                foreach ($record in $manifest.files) {
+                    $entry = $archive.GetEntry($record.path)
+                    Assert ($entry.Length -eq $record.bytes -and (Entry-Hash $entry) -eq $record.sha256) "Manifest mismatch: $($record.path)"
+                }
+                foreach ($document in @('Larp/README.txt', 'Larp/BUILD.txt')) {
+                    Assert ((Entry-Text $archive $document).Contains("v$version")) "Stale version in $document"
+                }
+            }
+            Assert ($null -ne $full.GetEntry('Larp/options.ini')) 'FULL missing default options'
+            Assert ((Entry-Text $full 'Larp/options.ini') -match 'frame_rate = default') 'Unexpected default cap'
+            Assert ($null -eq $update.GetEntry('Larp/options.ini')) 'UPDATE overwrites user options'
+            Assert ($null -eq $update.GetEntry('Larp/bin/dlss/nvngx_dlss.dll')) 'UPDATE unexpectedly ships DLLs'
+            Assert ((Entry-Text $update 'INSTALL-UPDATE.txt').Contains("v$version")) 'Wrong update version'
+            foreach ($entry in $update.Entries | Where-Object { $_.FullName -like 'Larp/*' -and $_.FullName -ne 'Larp/release-manifest.json' }) {
+                Assert ((Entry-Hash $entry) -eq (Entry-Hash ($full.GetEntry($entry.FullName)))) "FULL/UPDATE differ: $($entry.FullName)"
+            }
+        } finally { $full.Dispose(); $update.Dispose() }
+        foreach ($line in Get-Content "$versionDirectory\zlarp-v$version-windows-nvidia-Both-SHA256SUMS.txt") {
+            $digest, $name = $line -split '  ', 2
+            Assert ((Get-FileHash -LiteralPath "$versionDirectory\$name" -Algorithm SHA256).Hash -eq $digest) 'Wrong ZIP checksum'
+        }
+    }
+    Assert (@(Get-ChildItem "$work\output" -Directory -Filter '*-bak').Count -eq 1) 'Version change did not create a backup'
+    [IO.File]::WriteAllText("$work\output\keep.txt", 'unrelated output')
+    $before = @{}
+    Get-ChildItem "$work\output" -File -Filter 'zlarp-*' | ForEach-Object {
+        $before[$_.Name] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    }
+    # Repack the same version twice, preserving every previous ZIP and checksum.
+    foreach ($count in @(2, 3)) {
+        & $packager -Version '1.2.4-test' -Package UPDATE -ExecutablePath "$work\larp.exe" -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+        $backups = @(Get-ChildItem "$work\output" -Directory -Filter '*-bak')
+        Assert ($backups.Count -eq $count) 'Repeated packaging reused a backup directory'
+        Assert ([IO.File]::ReadAllText("$work\output\keep.txt") -eq 'unrelated output') 'Unrelated file moved'
+        Assert (Test-Path "$firstPackageDirectory\zlarp-v1.2.3-test-windows-nvidia-FULL.zip") 'Existing backup changed'
+        foreach ($name in $before.Keys) {
+            $matches = @(Get-ChildItem "$work\output" -Recurse -File -Filter $name | Where-Object {
+                $_.DirectoryName -ne "$work\output" -and (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $before[$name]
+            })
+            Assert ($matches.Count -ge 1) "Old release bytes lost: $name"
+        }
+    }
+    $failed = $false
+    try { & $packager -Version '1.2.5-test' -Package UPDATE -ExecutablePath "$work\larp.exe" -ShaderDirectory "$work\empty" -OutputDirectory "$work\output" }
+    catch { $failed = $_.Exception.Message -like '*No compiled replacement shaders*' }
+    Assert $failed 'Empty shader set accepted'
+    Assert (@(Get-ChildItem "$work\output" -Directory -Filter '*-bak').Count -eq 3) 'Failed validation moved existing releases'
+    Assert (Test-Path "$work\output\zlarp-v1.2.4-test-windows-nvidia-UPDATE.zip") 'Failed validation removed current release'
+    Assert (-not (Test-Path "$work\output\zlarp-v1.2.5-test-windows-nvidia-UPDATE.zip")) 'Failed package left a ZIP'
+    # Single-kind output and v-prefixed versions must use the same version everywhere.
+    & $packager -Version 'v1.2.5-test' -Package UPDATE -ExecutablePath "$work\larp.exe" -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+    Assert (Test-Path "$work\output\zlarp-v1.2.5-test-windows-nvidia-UPDATE.zip") 'Single UPDATE / version normalization failed'
+
+    # Exercise scripts at installed paths, including whitespace in game paths.
+    [IO.Compression.ZipFile]::ExtractToDirectory("$firstPackageDirectory\zlarp-v1.2.3-test-windows-nvidia-FULL.zip", "$work\installed")
+    $installed = "$work\installed\Larp"
+    & "$installed\scripts\runtime\configure.ps1" -GameDir "$work\game folder"
+    foreach ($profile in @('auto', 'mnk', 'xbox', 'playstation')) {
+        foreach ($seriesS in @($false, $true)) {
+            $selection = & "$installed\scripts\runtime\launch.ps1" -InputProfile $profile -SeriesS:$seriesS -ValidateOnly
+            Assert ($selection.Executable -eq "$installed\bin\larp.exe") 'Wrong executable root'
+            Assert ($selection.Cache -eq "$installed\cache" -and $selection.Data -eq "$installed\data") 'Wrong user data root'
+            Assert ([string]::IsNullOrEmpty($selection.FrameRate)) 'Launcher forced a frame cap'
+            Assert ($selection.Console -eq $(if ($seriesS) { 'series-s' } else { 'series-x' })) 'Wrong console'
+            $prompt = @{ auto = 'auto'; mnk = 'keys'; xbox = 'xbox'; playstation = 'playstation' }[$profile]
+            Assert ($selection.Prompts -eq $prompt) 'Wrong input prompts'
+            Assert ([string]::IsNullOrEmpty($env:LARP_DISPLAY_MODE)) 'Launcher overrides saved display mode'
+        }
+    }
+    [IO.File]::WriteAllText("$installed\options.ini", "frame_rate = 144`nstream_budget = default`n")
+    $selection = & "$installed\scripts\runtime\launch.ps1" -CardTimes -ValidateOnly
+    Assert ($selection.FrameRate -eq '144' -and $selection.CardTimes -eq '1' -and $selection.Filter -eq 'info') 'Explicit launch options lost'
+    [IO.File]::WriteAllText("$installed\controls.ini", 'user bindings')
+    $zip = [IO.Compression.ZipFile]::OpenRead("$firstPackageDirectory\zlarp-v1.2.3-test-windows-nvidia-UPDATE.zip")
+    try {
+        foreach ($entry in $zip.Entries) {
+            $destination = Join-Path "$work\installed" $entry.FullName
+            New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $true)
+        }
+    } finally { $zip.Dispose() }
+    Assert ([IO.File]::ReadAllText("$installed\options.ini").Contains('144')) 'Update overwrote options'
+    Assert ([IO.File]::ReadAllText("$installed\controls.ini") -eq 'user bindings') 'Update overwrote bindings'
+    Assert (Test-Path "$installed\game-dir.txt") 'Update removed game directory selection'
+    # Check the real BAT/CMD quoting and relative references, not just direct PS invocation.
+    foreach ($entrypoint in Get-ChildItem -LiteralPath (Join-Path $root 'scripts\launchers') -File | Where-Object {
+        $_.Extension -in '.bat', '.cmd' -and $_.Name -notin 'configure.cmd', '1-Select-Game-Folder.bat'
+    }) {
+        $installedEntry = Join-Path $installed $entrypoint.Name
+        $null = & $env:ComSpec /d /c "call `"$installedEntry`" -ValidateOnly"
+        Assert ($LASTEXITCODE -eq 0) "Entrypoint failed: $($entrypoint.Name)"
+    }
+    $null = & $env:ComSpec /d /c "call `"$installed\series-x-gpu-times.cmd`" -ValidateOnly"
+    Assert ($LASTEXITCODE -eq 0) 'GPU timing entrypoint failed'
+    Write-Host 'PASS: release versions, automatic backups, repeated packaging, FULL/UPDATE hashes, config preservation, failures and installed entrypoints.'
+} finally {
+    Get-ChildItem Env:LARP_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+    foreach ($name in $savedEnvironment.Keys) { Set-Item "Env:$name" $savedEnvironment[$name] }
+    $expected = Join-Path $root 'target\package-test-'
+    if ($work.StartsWith($expected, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $work)) {
+        Remove-Item -LiteralPath $work -Recurse -Force
+    }
+}

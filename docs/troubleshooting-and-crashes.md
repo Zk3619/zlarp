@@ -62,8 +62,10 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 - **Fix:** Copy `larp.exe` into your full Larp package's **`Larp\bin\`** folder (right beside `shader-replace\`, `dlss\`, and `fsr\`), and start the game via `series-s.cmd` or `series-x.cmd`.
 
 ### E. Command Prompt Opens and Closes Immediately
-- **Cause:** Either `configure.cmd` was never run (`no game-dir.txt`), `game-dir.txt` points to the wrong folder (no `game_scarlett_master.exe`), `options.ini` has an invalid value (`frame_rate` only accepts `30`, `40`, or `60`), or you double-clicked `larp.exe` directly.
+- **Cause:** Either `configure.cmd` was never run (`no game-dir.txt`), `game-dir.txt` points to the wrong folder (no `game_scarlett_master.exe`), `options.ini` has an invalid value (`frame_rate` accepts `default`, `unlimited`, or an integer from `0` to `1000`), or you double-clicked `larp.exe` directly.
 - **Fix:** Run `configure.cmd` first, check `Larp\options.ini`, and run `series-s.cmd` from an open Command Prompt window to read any error message printed.
+
+- **Frame-rate and display settings:** The launcher leaves `LARP_FRAME_RATE` unset by default, so F10 controls the saved cap. The default cap is unlimited and vertical sync is off; `0` or `unlimited` also explicitly selects an unlimited cap. F10's Display page offers windowed, borderless fullscreen, and DXGI exclusive fullscreen, applies the selection immediately, and saves it in `menu_style.ini`. An explicit `LARP_DISPLAY_MODE` override fixes that menu option for the run.
 
 - **`options.ini: not an option: game_dir =`:** remove `game_dir` from `options.ini`; run `configure.cmd` to update `game-dir.txt`. For direct runtime invocation, the corresponding environment variable is `LARP_GAME_DIR`.
 

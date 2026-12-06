@@ -185,20 +185,39 @@ pub fn live() -> bool {
     NOT_USED.get().is_none() && RESET_REQUEST.load(Relaxed) != 0 && RENDER_THREAD.load(Relaxed)
 }
 
+/// Menu-facing reasons are translated when drawn, not when a backend is probed.
+/// Full driver/runtime diagnostics remain in the log.
+pub(crate) fn unavailable_reason(why: &str) -> String {
+    let key = match why {
+        "no hooks for this build (the upscaler's pick)"
+        | "a hook of the title's upscaler was not placed" => "status.reason.upscaler_hook",
+        "neither DLSS, FSR nor DittoSR is there" => "status.reason.upscalers_missing",
+        "the layer does not answer the title's upscaler, and the frame's depth and motion vectors come from its dispatch" => "status.reason.fg_inputs",
+        "no hook for this build (the title's viewport records): no camera" => "status.reason.camera_hook",
+        "NGX is not ready (DLSS's line says why)" => "status.reason.ngx_not_ready",
+        "no nvapi64.dll: the card's driver is not NVIDIA's"
+        | "AMD's FidelityFX runtime offers no frame generation on this card"
+        | "DLSS Frame Generation or Reflex is not supported on this adapter (see above)" => "status.reason.unsupported_gpu",
+        _ if why.starts_with("given up for the rest of the run: ") => "status.reason.disabled_for_run",
+        _ => "status.reason.initialization_failed",
+    };
+    larp_core::i18n::text(key).to_owned()
+}
+
 /// For the settings menu: how the upscaler stands against what was asked
 /// for: which answers (and FSR's version), why one asked is not there, or
 /// when what is asked is taken; empty with nothing to say.
 pub fn status() -> String {
     if let Some(why) = NOT_USED.get() {
-        return larp_core::i18n::format("status.not_there", &[why]);
+        return larp_core::i18n::format("status.not_there", &[&unavailable_reason(why)]);
     }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
     if matches!(asked, DLSS | FSR | DITTO) && !ready(asked) {
         let why = MISSING[asked as usize - 1]
             .get()
-            .map(String::as_str)
-            .unwrap_or_else(|| larp_core::i18n::text("status.not_readied"));
+            .map(|why| unavailable_reason(why))
+            .unwrap_or_else(|| larp_core::i18n::text("status.not_readied").to_owned());
         said.push(larp_core::i18n::format("status.upscaler_missing", &[&name(asked), &why]));
     }
     match TAKEN.load(Relaxed) {

@@ -1,6 +1,6 @@
 # Setup, Quick Start & Save Migration Guide
 
-> **Important:** This repository contains **only** the open-source `larp.exe` compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
+> This repository contains the open-source compatibility layer and the Windows base package's runtime DLLs, with their source hashes and vendor provenance. It contains **no game files**. Build FULL / UPDATE packages using the [release script](../scripts/README.md).
 
 ---
 
@@ -8,7 +8,7 @@
 
 To run the game, you need **two things**:
 1. **Your unpacked game folder** containing `game_scarlett_master.exe`, the `.rpf` archives (`appdata0.rpf`, `common.rpf`, `levels.rpf`, etc.), and `data\ttdb\graphics\ttdb_graphics.ttpf` (`34,411,776` bytes).
-2. **The full Larp runtime folder** (which includes `configure.cmd`, `series-s.cmd`, `series-x.cmd`, `options.ini`, `bin\dlss\`, `bin\fsr\`, `bin\shader-replace\`, and `bin\SDL3.dll`).
+2. **The full Larp runtime folder** (including launchers, `scripts\runtime\`, `options.ini`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\` and `bin\shader-replace\`).
 
 > [!WARNING]
 > **Download a `...-FULL.zip` release package (not "Source code (zip)")!**
@@ -27,10 +27,13 @@ Larp\
 ├── game-dir.txt          (created by configure.cmd)
 ├── mods\                 (optional — drop .dll / .asi trainers here)
 ├── mfg\                  (optional — drop MFGUnlocker winmm.dll here)
+├── scripts\
+│   └── runtime\
+│       ├── launch.ps1
+│       └── configure.ps1
 └── bin\
-    ├── larp.exe          <-- replace this with the Enhanced release binary
-    ├── launch.ps1
-    ├── SDL3.dll
+    ├── larp.exe
+    ├── D3D12\
     ├── dlss\
     ├── fsr\
     └── shader-replace\
@@ -78,7 +81,7 @@ Since **v1.1.8 (#852)**, `larp.exe` automatically prefers high-performance hardw
 > **Do I always launch via `series-s.cmd` or `series-x.cmd`?**
 > Yes! Do **not** double-click `larp.exe` directly — `series-s.cmd` and `series-x.cmd` set `LARP_CACHE_DIR`, `LARP_DATA_DIR`, `LARP_DLSS_PATH`, and `LARP_FSR_PATH`. You can right-click `series-s.cmd` or `series-x.cmd` and click **Send to > Desktop (create shortcut)** for one-click launching.
 >
-> **Prefer separate one-click launchers for KB+M, Xbox, and PlayStation gamepads?** See [docs/launchers/README.md](launchers/README.md) for pure-ASCII `.bat` templates with matching on-screen prompts (`keys` / `xbox` / `playstation` + DualSense adaptive triggers).
+> **Prefer separate one-click launchers for KB+M, Xbox, and PlayStation gamepads?** See [scripts/launchers/README.md](../scripts/launchers/README.md) for pure-ASCII `.bat` templates with matching on-screen prompts (`keys` / `xbox` / `playstation` + DualSense adaptive triggers).
 
 ### Step 5 — Wait for Shader Precompilation at Startup!
 On first launch (or after clearing `Larp\cache`), **all keyboard, mouse, and controller input is intentionally held** until the pipeline compilation counter at the top of the window reaches 100%. Once `play.log` prints:

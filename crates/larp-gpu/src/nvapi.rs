@@ -39,7 +39,15 @@ pub(crate) const MIN_EXPANDED_BAR_BYTES: u64 = 256 << 20;
 static ASKED: AtomicBool = AtomicBool::new(false);
 
 /// Live status line for the F10 settings menu.
-static STATUS: Mutex<Option<String>> = Mutex::new(None);
+#[derive(Clone, Copy)]
+pub(crate) enum ProbeStatus {
+    GpuUpload,
+    Cvv(u64),
+    SmallBar(u64),
+    Unavailable,
+}
+
+static STATUS: Mutex<Option<ProbeStatus>> = Mutex::new(None);
 
 /// Sets whether NVAPI CVV is requested for this run (called by `larp-hle::settings::load`
 /// before D3D12 device initialization). Off by default.
@@ -48,19 +56,19 @@ pub fn ask(on: bool) {
 }
 
 /// Records the probed mapped-card-memory backend status for the F10 menu.
-pub(crate) fn note_status(text: impl Into<String>) {
-    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.into());
+pub(crate) fn note_status(status: ProbeStatus) {
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
 }
 
-/// Current CVV status line shown in the F10 menu.
+/// Translate on display so changing the menu language also updates probe results.
 pub fn status() -> String {
-    if let Some(s) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        return s.clone();
-    }
-    if cvv_asked() {
-        "enabled (awaiting GPU probe)".to_owned()
-    } else {
-        "off (default)".to_owned()
+    use larp_core::i18n;
+    match *STATUS.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some(ProbeStatus::GpuUpload) => i18n::text("status.cvv_gpu_upload").to_owned(),
+        Some(ProbeStatus::Cvv(mib)) => i18n::format("status.cvv_active", &[&mib.to_string()]),
+        Some(ProbeStatus::SmallBar(mib)) => i18n::format("status.cvv_small_bar", &[&mib.to_string()]),
+        Some(ProbeStatus::Unavailable) => i18n::text("status.cvv_unavailable").to_owned(),
+        None => i18n::text(if cvv_asked() { "status.cvv_pending" } else { "status.cvv_off" }).to_owned(),
     }
 }
 

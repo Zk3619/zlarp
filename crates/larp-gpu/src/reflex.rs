@@ -157,7 +157,7 @@ pub fn status() -> String {
         return larp_core::i18n::text("status.reflex_next_frame").to_owned();
     }
     match API.get() {
-        Some(Err(why)) if wanted != Mode::Off as u8 => larp_core::i18n::format("status.not_there", &[why]),
+        Some(Err(why)) if wanted != Mode::Off as u8 => larp_core::i18n::format("status.not_there", &[&crate::dlss::unavailable_reason(why)]),
         _ if wanted != Mode::Off as u8 && !ACTIVE.load(Relaxed) => {
             larp_core::i18n::text("status.reflex_refused").to_owned()
         }

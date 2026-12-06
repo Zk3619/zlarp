@@ -1,3 +1,49 @@
-/target
-**/*.rs.bk
+# Rust and native build outputs
+target/
+/build/
+/out/
+*.exe
+*.pdb
+*.ilk
+*.obj
+*.o
+*.rlib
+*.rmeta
+*.exp
+*.lib
+*.dll
+
+# The base runtime DLLs are maintained as repository assets.
+!/packaging/windows/runtime/bin/**/*.dll
+
+# Release packages and checksums
+dist/
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+zlarp-v*-SHA256SUMS.txt
+
+# Generated indexes, caches, logs and crash dumps
+.codegraph/
+.cache/
+/cache/
+/logs/
+*.log
+*.dmp
+
+# Temporary files and editor backups
+/tmp/
+/temp/
+*.tmp
+*.temp
+*.bak
+*.rs.bk
+*.orig
+*.rej
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
 

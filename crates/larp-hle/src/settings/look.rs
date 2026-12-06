@@ -182,8 +182,10 @@ fn tabs(s: &State) -> Vec<Tab> {
     tabs[1].sections.insert(0, Section { title: "look.section.pad", items: vec![Item::ControllerLayout] });
     for (title, first, last) in [
         ("controls.group.on_foot", "move_up", "look_right"),
-        ("controls.group.navigation", "right_stick_mouse", "cancel"),
-        ("controls.group.vehicle", "accelerate", "focus"),
+        ("controls.group.navigation", "dpad_up", "menu_move_right"),
+        ("controls.group.vehicle", "accelerate", "vehicle_look_behind"),
+        ("controls.group.aircraft", "aircraft_accelerate", "aircraft_action"),
+        ("controls.group.extras", "right_stick_mouse", "right_stick_mouse"),
     ] {
         let first = mouse::CONTROLS.iter().position(|m| m.key == first).unwrap();
         let last = mouse::CONTROLS.iter().position(|m| m.key == last).unwrap();
@@ -626,10 +628,10 @@ fn view(s: &State) -> View {
                     let opt = &s.opts[o];
                     let label = menu::setting_label(opt.def).to_owned();
                     match &opt.env {
-                        Some((text, _)) => Line::Row {
+                        Some((_, value)) => Line::Row {
                             label,
-                            value: text.clone(),
-                            values: vec![text.clone()],
+                            value: super::display_choice(opt.def.target, &opt.number(*value)),
+                            values: vec![super::display_choice(opt.def.target, &opt.number(*value))],
                             control: Control::Choice,
                             dim: true,
                             pending: false,
@@ -738,7 +740,7 @@ fn view(s: &State) -> View {
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
             // The default named for whose it is: the game's or the layer's.
-            let layer = opt.def.target.layer_default().is_some();
+            let layer = opt.def.target.layer_default().is_some() || matches!(opt.def.key, "frame_rate" | "sync_interval");
             let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
             let shown = opt.display_text(None);
             let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });

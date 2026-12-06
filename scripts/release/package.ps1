@@ -1,0 +1,219 @@
+# Stream tracked runtime assets and matching build outputs straight into versioned ZIPs.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidatePattern('^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$')][string]$Version,
+    [ValidateSet('Both', 'FULL', 'UPDATE')][string]$Package = 'Both',
+    [string]$OutputDirectory,
+    [string]$ExecutablePath,
+    [string]$ShaderDirectory
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.IO.Compression
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$Version = $Version -replace '^v', ''
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'dist' }
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+$kinds = @(if ($Package -eq 'Both') { 'FULL'; 'UPDATE' } else { $Package })
+$outputs = @($kinds | ForEach-Object { Join-Path $OutputDirectory "zlarp-v$Version-windows-nvidia-$_.zip" })
+$checksumPath = Join-Path $OutputDirectory "zlarp-v$Version-windows-nvidia-$Package-SHA256SUMS.txt"
+if (-not $ExecutablePath) {
+    Push-Location -LiteralPath $root
+    try {
+        # Read the configured target directory only; packaging never invokes a build.
+        $metadataText = & cargo metadata --no-deps --format-version 1 --offline
+        if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed.' }
+        $metadata = $metadataText | ConvertFrom-Json
+        $ExecutablePath = Join-Path $metadata.target_directory 'release\larp.exe'
+    } finally { Pop-Location }
+}
+if (-not $ShaderDirectory) { $ShaderDirectory = Join-Path $root 'target\shader-replace' }
+$buildHint = 'Build first: run .\scripts\build\build.ps1 from the repository root, then retry packaging. For custom build outputs, supply -ExecutablePath and -ShaderDirectory.'
+if (-not (Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) { throw "Missing release executable: $ExecutablePath. $buildHint" }
+if (-not (Test-Path -LiteralPath $ShaderDirectory -PathType Container)) { throw "Missing compiled shader directory: $ShaderDirectory. $buildHint" }
+$ExecutablePath = (Resolve-Path -LiteralPath $ExecutablePath).Path
+$ShaderDirectory = (Resolve-Path -LiteralPath $ShaderDirectory).Path
+
+# Only explicitly selected files enter a package: never caches, game paths, saves, mods or logs.
+$shared = [ordered]@{}
+Get-ChildItem -LiteralPath (Join-Path $root 'scripts\launchers') -File | Where-Object {
+    $_.Extension -in '.cmd', '.bat'
+} | Sort-Object Name | ForEach-Object { $shared["Larp/$($_.Name)"] = $_.FullName }
+foreach ($layer in @('runtime', 'maintenance', 'diagnostics')) {
+    Get-ChildItem -LiteralPath (Join-Path $root "scripts\$layer") -File | Where-Object {
+        $_.Extension -in '.ps1', '.cmd', '.bat'
+    } | Sort-Object Name | ForEach-Object {
+        $path = if ($layer -eq 'runtime') { "Larp/scripts/runtime/$($_.Name)" } else { "Larp/$($_.Name)" }
+        $shared[$path] = $_.FullName
+    }
+}
+$shared['Larp/bin/larp.exe'] = $ExecutablePath
+$shaderFiles = @(Get-ChildItem -LiteralPath $ShaderDirectory -File -Recurse | Where-Object {
+    $_.Extension -in '.dxil', '.views', '.interface'
+} | Sort-Object FullName)
+if (-not ($shaderFiles | Where-Object { $_.Extension -eq '.dxil' })) { throw "No compiled replacement shaders found in $ShaderDirectory. $buildHint" }
+foreach ($file in $shaderFiles) {
+    $relative = $file.FullName.Substring($ShaderDirectory.TrimEnd('\').Length + 1).Replace('\', '/')
+    $shared["Larp/bin/shader-replace/$relative"] = $file.FullName
+}
+$shared['Larp/controls.example.ini'] = Join-Path $root 'docs\controls.example.ini'
+$shared['Larp/LICENSE'] = Join-Path $root 'LICENSE'
+$shared['Larp/RUNTIME-NOTICE.md'] = Join-Path $root 'packaging\windows\RUNTIME-NOTICE.md'
+
+$runtimeManifestPath = Join-Path $root 'packaging\windows\runtime-manifest.json'
+$shared['Larp/runtime-manifest.json'] = $runtimeManifestPath
+$runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw | ConvertFrom-Json
+$runtime = [ordered]@{}
+foreach ($file in $runtimeManifest.files) {
+    if ($file.path -notmatch '^bin/(D3D12|dlss|fsr)/[^/]+\.dll$|^bin/(msvcp140|vcruntime140|vcruntime140_1)\.dll$') {
+        throw "Unexpected runtime manifest path: $($file.path)"
+    }
+    $path = Join-Path $root "packaging\windows\runtime\$($file.path)"
+    if ((Get-Item -LiteralPath $path).Length -ne $file.bytes -or
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $file.sha256) {
+        throw "Runtime asset differs from runtime-manifest.json: $path"
+    }
+    if ($runtime.Contains("Larp/$($file.path)")) { throw "Duplicate runtime asset: $($file.path)" }
+    $runtime["Larp/$($file.path)"] = $path
+}
+foreach ($required in @('bin/D3D12/D3D12Core.dll', 'bin/D3D12/d3d12SDKLayers.dll',
+        'bin/dlss/nvngx_dlss.dll', 'bin/dlss/nvngx_dlssd.dll', 'bin/dlss/nvngx_dlssg.dll',
+        'bin/fsr/amd_fidelityfx_loader_dx12.dll', 'bin/fsr/amd_fidelityfx_framegeneration_dx12.dll',
+        'bin/fsr/amd_fidelityfx_upscaler_dx12.dll', 'bin/msvcp140.dll', 'bin/vcruntime140.dll', 'bin/vcruntime140_1.dll')) {
+    if (-not $runtime.Contains("Larp/$required")) { throw "Missing runtime asset: $required" }
+}
+
+Push-Location -LiteralPath $root
+try {
+    $commit = & git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot determine source commit.' }
+    $dirty = [bool](& git status --porcelain --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot determine source status.' }
+} finally { Pop-Location }
+$exeHash = (Get-FileHash -LiteralPath $ExecutablePath -Algorithm SHA256).Hash.ToLowerInvariant()
+$timestamp = [DateTimeOffset]::UtcNow
+
+function Add-TextEntry($Archive, [string]$Name, [string]$Text) {
+    $entry = $Archive.CreateEntry($Name, [IO.Compression.CompressionLevel]::Optimal)
+    $entry.LastWriteTime = $timestamp
+    $stream = $entry.Open()
+    try {
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text.Replace("`r`n", "`n"))
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+}
+
+# Both ZIPs use these exact bytes for shared files and metadata.
+$readme = @"
+zlarp v$Version - Windows (NVIDIA)
+
+Extract the Larp folder. On first installation, run configure.cmd (or
+1-Select-Game-Folder.bat) and select the folder containing game_scarlett_master.exe.
+Start series-x.cmd / series-s.cmd, or a numbered keyboard/gamepad launcher.
+F10 opens settings. The default frame-rate cap is unlimited; options.ini uses
+frame_rate = default so saved F10 settings remain effective.
+
+FULL includes the runtime DLLs and initial options.ini. UPDATE requires an
+existing complete installation. Extract it over that installation, replacing
+program files while keeping options.ini, controls.ini, game-dir.txt, data and cache.
+Both packages contain the same executable, replacement shaders and launch scripts.
+The runtime PowerShell scripts live in scripts/runtime; keep that folder intact.
+Old bin/launch.ps1 and bin/configure.ps1 are unused by these launchers.
+
+No game files are included. Third-party runtime provenance: RUNTIME-NOTICE.md.
+Source: https://github.com/Zk3619/zlarp
+Commit: $commit (working tree modified: $dirty)
+"@
+$buildInfo = "zlarp v$Version - Windows (NVIDIA)`nCommit: $commit`nWorking tree modified: $dirty`nlarp.exe SHA-256: $exeHash`nBuilt package UTC: $($timestamp.ToString('o'))`n"
+New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+$outputRoot = (Resolve-Path -LiteralPath $OutputDirectory).Path
+# Serialize backup and publication in this directory. Keep the empty lock file so
+# another process cannot acquire it between unlocking and deleting its pathname.
+$lockPath = Join-Path $outputRoot '.package.lock'
+$packageLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+$completed = @()
+try {
+    # Archive every previous release in the output root, including other versions
+    # and package kinds. Existing backups and unrelated files stay in place.
+    $previous = @(Get-ChildItem -LiteralPath $outputRoot -File | Where-Object {
+        $_.Name -match '^zlarp-v.+-windows-nvidia-((FULL|UPDATE)\.zip|(Both|FULL|UPDATE)-SHA256SUMS\.txt)$'
+    } | Sort-Object Name)
+    if ($previous.Count -gt 0) {
+        $backupName = '{0}-{1}-bak' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'), [Guid]::NewGuid().ToString('N')
+        $backup = [IO.Path]::GetFullPath((Join-Path $outputRoot $backupName))
+        if ([IO.Path]::GetDirectoryName($backup) -ne $outputRoot) { throw 'Backup path escaped the output directory.' }
+        New-Item -ItemType Directory -Path $backup | Out-Null
+        foreach ($file in $previous) {
+            $source = [IO.Path]::GetFullPath($file.FullName)
+            $destination = [IO.Path]::GetFullPath((Join-Path $backup $file.Name))
+            if ([IO.Path]::GetDirectoryName($source) -ne $outputRoot -or
+                [IO.Path]::GetDirectoryName($destination) -ne $backup -or
+                ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Invalid release backup path: $source"
+            }
+            [IO.File]::Move($source, $destination)
+        }
+        Write-Host "Previous releases backed up: $backup"
+    }
+    for ($index = 0; $index -lt $kinds.Count; $index++) {
+        $kind = $kinds[$index]
+        $files = [ordered]@{}
+        foreach ($name in $shared.Keys) { $files[$name] = $shared[$name] }
+        if ($kind -eq 'FULL') {
+            foreach ($name in $runtime.Keys) { $files[$name] = $runtime[$name] }
+            $files['Larp/options.ini'] = Join-Path $root 'packaging\windows\options.ini'
+        }
+        $records = @()
+        $output = $outputs[$index]
+        # Backups are retained even if this run fails; never overwrite a file.
+        $fileStream = [IO.File]::Open($output, [IO.FileMode]::CreateNew)
+        $completed += $output
+        try {
+            $zip = [IO.Compression.ZipArchive]::new($fileStream, [IO.Compression.ZipArchiveMode]::Create, $true)
+            try {
+                foreach ($name in ($files.Keys | Sort-Object)) {
+                    $path = $files[$name]
+                    $entry = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+                    $entry.LastWriteTime = $timestamp
+                    $sourceStream = [IO.File]::OpenRead($path)
+                    try {
+                        $entryStream = $entry.Open()
+                        try { $sourceStream.CopyTo($entryStream) } finally { $entryStream.Dispose() }
+                    } finally { $sourceStream.Dispose() }
+                    $records += [ordered]@{
+                        path = $name; bytes = (Get-Item -LiteralPath $path).Length
+                        sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+                    }
+                }
+                Add-TextEntry $zip 'Larp/README.txt' $readme
+                Add-TextEntry $zip 'Larp/BUILD.txt' $buildInfo
+                $manifest = [ordered]@{
+                    product = 'zlarp'; version = $Version; platform = 'windows'; gpu = 'nvidia'
+                    package = $kind; root = 'Larp'; commit = $commit; dirty = $dirty
+                    executable_sha256 = $exeHash; runtime_source_sha256 = $runtimeManifest.source_sha256
+                    files = $records
+                }
+                Add-TextEntry $zip 'Larp/release-manifest.json' ($manifest | ConvertTo-Json -Depth 6)
+                if ($kind -eq 'UPDATE') {
+                    Add-TextEntry $zip 'INSTALL-UPDATE.txt' "zlarp v$Version UPDATE`nExtract Larp over an existing complete Larp installation. Keep user options.ini, controls.ini, game-dir.txt, data, cache and mods. This ZIP contains no default options.ini.`n"
+                }
+            } finally { $zip.Dispose() }
+        } finally { $fileStream.Dispose() }
+    }
+    $checksums = @($outputs | ForEach-Object {
+        '{0}  {1}' -f (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant(), [IO.Path]::GetFileName($_)
+    }) -join "`n"
+    $checksumStream = [IO.File]::Open($checksumPath, [IO.FileMode]::CreateNew)
+    $completed += $checksumPath
+    try {
+        $checksumBytes = [Text.UTF8Encoding]::new($false).GetBytes($checksums + "`n")
+        $checksumStream.Write($checksumBytes, 0, $checksumBytes.Length)
+    } finally { $checksumStream.Dispose() }
+    $outputs | ForEach-Object { Write-Host "Packaged: $_" }
+    Write-Host "Checksums: $checksumPath"
+} catch {
+    # Only remove files created by this invocation; previous releases remain in backup.
+    foreach ($created in $completed) { Remove-Item -LiteralPath $created -Force }
+    throw
+} finally { $packageLock.Dispose() }

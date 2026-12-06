@@ -4,7 +4,7 @@ English · [简体中文](README.zh.md)
 
 **zlarp integrates CNF-Larp and the community-enhanced Larp fork.** It is based on [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer for running an Xbox Series title natively on Windows using files you supply. The executable remains `larp.exe`, and existing `LARP_*` configuration names are retained.
 
-This repository supplies the compatibility layer and replacement shaders. It includes no proprietary game code, game assets, or proprietary SDK DLLs. You need your own game files. This project is not affiliated with or endorsed by the game's developer or publisher.
+This repository supplies the compatibility layer, replacement shaders and the Windows base package's runtime DLLs with a source hash manifest. It includes no proprietary game code or game assets. You need your own game files. This project is not affiliated with or endorsed by the game's developer or publisher.
 
 ## Integration status
 
@@ -65,12 +65,19 @@ Copy-Item .\target\release\larp.exe 'D:\Larp\bin\larp.exe' -Force
 Copy-Item .\target\shader-replace\* 'D:\Larp\bin\shader-replace\' -Recurse -Force
 ```
 
-Building the source does not create a complete runtime distribution or supply third-party SDK DLLs. Files such as `configure.cmd`, `series-s.cmd`, `series-x.cmd`, and `options.ini` belong to the external runtime package. This checkout provides additional [launcher templates](docs/launchers/README.md).
+The base package's runtime DLLs are maintained in `packaging/windows/runtime/` with a hash manifest. Create complete and update release ZIPs, including the [launchers](scripts/launchers/README.md), from this checkout:
+
+```powershell
+.\scripts\build\build.ps1
+.\scripts\release\package.ps1 -Version 1.2.0
+```
+
+Build and packaging are separate commands. The packager uses existing outputs and writes `dist/zlarp-v1.2.0-windows-nvidia-FULL.zip` and `-UPDATE.zip`; missing outputs produce an error asking you to build first. Names and embedded version details use the supplied version; both keep a stable `Larp/` installation root. See [script layout and packaging](scripts/README.md) for existing build outputs, runtime provenance and validation.
 
 ## First launch
 
 1. Prepare the complete runtime folder and deploy the zlarp executable and shaders as above.
-2. Run the runtime package's `configure.cmd` to select the game directory containing `game_scarlett_master.exe`. Alternatively, copy the [launcher templates](docs/launchers/README.md) into the runtime root and use `1-Select-Game-Folder.bat`.
+2. Run the runtime package's `configure.cmd` or `1-Select-Game-Folder.bat` to select the game directory containing `game_scarlett_master.exe`. When installing scripts manually, also copy `scripts/runtime/` to `Larp/scripts/runtime/`.
 3. For NVIDIA GPUs, check and configure the shader heap as described below. On a laptop or multi-GPU system, set `Larp\bin\larp.exe` to use the high-performance GPU in Windows graphics settings.
 4. Launch through the runtime's `series-s.cmd` / `series-x.cmd`, or a matching launcher template. These scripts set runtime, cache, data, and library paths. Series S is a useful starting point when VRAM is limited; Series X has a larger memory demand. These are starting profiles, not hardware compatibility guarantees.
 5. Allow the initial pipeline compilation to complete. Input is held during precompilation; wait until the compilation counter reaches 100% before testing controls.

@@ -165,41 +165,71 @@ impl ControlMeta {
 pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "move_up", aliases: &["moveup"], label: "Move forward", about: "Movement stick up.", default_text: "W" },
     ControlMeta { key: "move_down", aliases: &["movedown"], label: "Move backward", about: "Movement stick down.", default_text: "S" },
-    ControlMeta { key: "move_left", aliases: &["moveleft"], label: "Move left / Steer left", about: "Movement stick left.", default_text: "A" },
-    ControlMeta { key: "move_right", aliases: &["moveright"], label: "Move right / Steer right", about: "Movement stick right.", default_text: "D" },
-    ControlMeta { key: "sprint", aliases: &[], label: "Run", about: "Native on-foot run action for the selected controller preset.", default_text: "Shift" },
-    ControlMeta { key: "jump", aliases: &[], label: "Jump / Climb", about: "Native on-foot jump / climb action.", default_text: "Space" },
-    ControlMeta { key: "crouch", aliases: &[], label: "Rest / Crouch (context)", about: "Native rest action; the title decides its contextual behavior.", default_text: "Ctrl" },
-    ControlMeta { key: "enter_vehicle", aliases: &[], label: "Interact / Enter vehicle", about: "Native Y interaction, including entering vehicles.", default_text: "F" },
-    ControlMeta { key: "aim_key", aliases: &[], label: "Aim / Interact", about: "Native aim trigger for the selected preset.", default_text: "Mouse2, Z" },
-    ControlMeta { key: "shoot_key", aliases: &[], label: "Fire", about: "Native fire trigger for the selected preset.", default_text: "Mouse1, X" },
-    ControlMeta { key: "melee", aliases: &["reload"], label: "Melee / Context action", about: "Native melee button; aiming and other contexts may change its action.", default_text: "R" },
-    ControlMeta { key: "cover", aliases: &[], label: "Take cover", about: "Native on-foot cover action.", default_text: "Q, Mouse5" },
-    ControlMeta { key: "weapon_wheel", aliases: &[], label: "Equipment wheel", about: "Native equipment wheel.", default_text: "Tab, Mouse4" },
-    ControlMeta { key: "look_behind", aliases: &[], label: "Look behind", about: "Native look-behind stick click.", default_text: "C, Mouse3" },
+    ControlMeta { key: "move_left", aliases: &["moveleft"], label: "Move left", about: "Movement stick left.", default_text: "A" },
+    ControlMeta { key: "move_right", aliases: &["moveright"], label: "Move right", about: "Movement stick right.", default_text: "D" },
+    ControlMeta { key: "sprint", aliases: &[], label: "Run / Fast swim", about: "On-foot run; fast swim in water. Follows the selected native on-foot layout.", default_text: "Shift" },
+    ControlMeta { key: "jump", aliases: &[], label: "Jump / Climb / Block / Surface / Open parachute", about: "One native button: jump/climb on foot, block/dodge in melee, surface in water, open parachute in air.", default_text: "Space" },
+    ControlMeta { key: "crouch", aliases: &[], label: "Rest / Crouch while aiming", about: "Native rest button; crouch while aiming. Follows the selected on-foot layout.", default_text: "Ctrl" },
+    ControlMeta { key: "enter_vehicle", aliases: &[], label: "Interact / Enter / Quick weapon switch / Detach parachute", about: "Native Y: interact/enter, quick weapon switch while aiming, detach parachute.", default_text: "F" },
+    ControlMeta { key: "aim_key", aliases: &[], label: "Aim / Interact / Lock / Left parachute toggle", about: "Aim trigger: aim/interact, lock/strafe in melee or water, left parachute toggle.", default_text: "Mouse2, Z" },
+    ControlMeta { key: "shoot_key", aliases: &[], label: "Fire / Grab / Right parachute toggle", about: "Fire trigger: shoot, grab in melee, right parachute toggle.", default_text: "Mouse1, X" },
+    ControlMeta { key: "melee", aliases: &["reload"], label: "Melee / Punch / Kick", about: "Native melee button; follows the selected on-foot layout.", default_text: "R" },
+    ControlMeta { key: "cover", aliases: &[], label: "Take cover / Dive", about: "Native cover button; dive while swimming. Follows the selected on-foot layout.", default_text: "Q, Mouse5" },
+    ControlMeta { key: "weapon_wheel", aliases: &[], label: "Equipment / Holster while aiming", about: "Native equipment button; holster while aiming.", default_text: "Tab, Mouse4" },
+    ControlMeta { key: "look_behind", aliases: &[], label: "Look behind / Aim zoom / Throw trajectory", about: "Native look-behind stick click; zoom/throw trajectory while aiming.", default_text: "C, Mouse3" },
     ControlMeta { key: "look_up", aliases: &[], label: "Look up", about: "Camera stick up; mouse movement also controls the camera.", default_text: "I" },
-    ControlMeta { key: "look_down", aliases: &[], label: "Look down", about: "Camera stick down.", default_text: "K" },
-    ControlMeta { key: "look_left", aliases: &[], label: "Look left", about: "Camera stick left.", default_text: "J" },
-    ControlMeta { key: "look_right", aliases: &[], label: "Look right", about: "Camera stick right.", default_text: "L" },
-    ControlMeta { key: "right_stick_mouse", aliases: &["rightstickmouse"], label: "Mouse to analog stick", about: "Hold to use the mouse as an analog stick during minigames.", default_text: "Alt" },
-    ControlMeta { key: "dpad_up", aliases: &["dpadup"], label: "D-pad Up / App", about: "Native D-pad Up action or menu navigation.", default_text: "Up" },
-    ControlMeta { key: "dpad_down", aliases: &["dpaddown"], label: "D-pad Down / Quick navigation", about: "Native quick navigation or menu down.", default_text: "Down" },
-    ControlMeta { key: "dpad_left", aliases: &["dpadleft"], label: "D-pad Left / Radio", about: "Native radio menu or menu left.", default_text: "Left, WheelUp" },
-    ControlMeta { key: "dpad_right", aliases: &["dpadright", "interact"], label: "D-pad Right / Buddy menu", about: "Native buddy menu or menu right.", default_text: "Right, WheelDown" },
+    ControlMeta { key: "look_down", aliases: &[], label: "Look down", about: "Camera stick down; shared across gameplay contexts.", default_text: "K" },
+    ControlMeta { key: "look_left", aliases: &[], label: "Look left", about: "Camera stick left; shared across gameplay contexts.", default_text: "J" },
+    ControlMeta { key: "look_right", aliases: &[], label: "Look right", about: "Camera stick right; shared across gameplay contexts.", default_text: "L" },
+    ControlMeta { key: "dpad_up", aliases: &["dpadup"], label: "Phone / Scope zoom in / Menu up", about: "Native D-pad Up; the game supplies the contextual action.", default_text: "Up" },
+    ControlMeta { key: "dpad_down", aliases: &["dpaddown"], label: "Quick navigation / Scope zoom out / Menu down", about: "Native D-pad Down; the game supplies the contextual action.", default_text: "Down" },
+    ControlMeta { key: "dpad_left", aliases: &["dpadleft"], label: "Radio / Shoulder switch / Menu left", about: "Native D-pad Left; aircraft uses vehicle menu.", default_text: "Left, WheelUp" },
+    ControlMeta { key: "dpad_right", aliases: &["dpadright", "interact"], label: "Buddy menu / Detonate / Menu right", about: "Native D-pad Right; detonate while aiming.", default_text: "Right, WheelDown" },
     ControlMeta { key: "view", aliases: &["back", "select", "map"], label: "Map (View)", about: "Native View button opens the map.", default_text: "V" },
-    ControlMeta { key: "menu", aliases: &["start", "pause"], label: "Pause (Menu)", about: "Native pause / menu button.", default_text: "Esc" },
-    ControlMeta { key: "confirm", aliases: &[], label: "Menu confirm", about: "A in the game frontend only.", default_text: "Enter" },
-    ControlMeta { key: "cancel", aliases: &[], label: "Menu back", about: "B in the game frontend only.", default_text: "Backspace" },
-    ControlMeta { key: "accelerate", aliases: &[], label: "Vehicle accelerate", about: "RT in normal land / water keyboard driving.", default_text: "W" },
-    ControlMeta { key: "brake", aliases: &[], label: "Vehicle brake / Reverse", about: "LT in normal land / water keyboard driving.", default_text: "S" },
-    ControlMeta { key: "handbrake", aliases: &[], label: "Vehicle handbrake", about: "A in normal land driving; cinematic mode uses the native contextual button.", default_text: "Space" },
-    ControlMeta { key: "vehicle_fire", aliases: &[], label: "Vehicle fire", about: "RB in normal land / water driving.", default_text: "Mouse1" },
-    ControlMeta { key: "lean_forward", aliases: &[], label: "Vehicle lean forward", about: "Movement stick up while driving.", default_text: "Shift" },
-    ControlMeta { key: "lean_back", aliases: &[], label: "Vehicle lean backward", about: "Movement stick down while driving.", default_text: "Ctrl" },
-    ControlMeta { key: "aircraft_yaw_left", aliases: &["yaw_left", "yawleft"], label: "Aircraft yaw left", about: "X while piloting an aircraft.", default_text: "Q" },
-    ControlMeta { key: "aircraft_yaw_right", aliases: &["yaw_right", "yawright"], label: "Aircraft yaw right", about: "B while piloting an aircraft.", default_text: "E" },
-    ControlMeta { key: "aircraft_fire", aliases: &[], label: "Aircraft fire", about: "RB while piloting an aircraft.", default_text: "Mouse1" },
-    ControlMeta { key: "focus", aliases: &[], label: "Combined stick clicks", about: "Optional LS + RS shortcut; disabled by default.", default_text: "none" },
+    ControlMeta { key: "menu", aliases: &["start", "pause"], label: "Pause (Menu)", about: "Native Menu button pauses the game.", default_text: "Esc" },
+    ControlMeta { key: "confirm", aliases: &[], label: "Menu confirm (A)", about: "Frontend only; does not add a second on-foot A binding.", default_text: "Enter" },
+    ControlMeta { key: "cancel", aliases: &[], label: "Menu back (B)", about: "Frontend only; does not add a second on-foot B binding.", default_text: "Backspace" },
+    ControlMeta { key: "menu_action", aliases: &[], label: "Menu action", about: "Frontend only: native X; behavior is defined by the current menu.", default_text: "R" },
+    ControlMeta { key: "menu_alternate", aliases: &[], label: "Menu alternate action", about: "Frontend only: native Y; behavior is defined by the current menu.", default_text: "F" },
+    ControlMeta { key: "menu_previous", aliases: &[], label: "Previous tab", about: "Frontend only: native LB; behavior is defined by the current menu.", default_text: "Q" },
+    ControlMeta { key: "menu_next", aliases: &[], label: "Next tab", about: "Frontend only: native RB; behavior is defined by the current menu.", default_text: "E" },
+    ControlMeta { key: "menu_left_trigger", aliases: &[], label: "Menu left trigger", about: "Frontend only: native LT; behavior is defined by the current menu.", default_text: "Mouse2" },
+    ControlMeta { key: "menu_right_trigger", aliases: &[], label: "Menu right trigger", about: "Frontend only: native RT; behavior is defined by the current menu.", default_text: "Mouse1" },
+    ControlMeta { key: "menu_left_stick", aliases: &[], label: "Menu left stick click", about: "Frontend only: native LS; behavior is defined by the current menu.", default_text: "Shift" },
+    ControlMeta { key: "menu_right_stick", aliases: &[], label: "Menu right stick click", about: "Frontend only: native RS; behavior is defined by the current menu.", default_text: "C" },
+    ControlMeta { key: "menu_move_up", aliases: &[], label: "Menu stick up", about: "Frontend only: left stick up.", default_text: "W" },
+    ControlMeta { key: "menu_move_down", aliases: &[], label: "Menu stick down", about: "Frontend only: left stick down.", default_text: "S" },
+    ControlMeta { key: "menu_move_left", aliases: &[], label: "Menu stick left", about: "Frontend only: left stick left.", default_text: "A" },
+    ControlMeta { key: "menu_move_right", aliases: &[], label: "Menu stick right", about: "Frontend only: left stick right.", default_text: "D" },
+    ControlMeta { key: "accelerate", aliases: &[], label: "Accelerate / Pedal", about: "RT: land/water accelerate; bicycle pedal.", default_text: "W" },
+    ControlMeta { key: "brake", aliases: &[], label: "Brake / Reverse", about: "LT: land/water brake/reverse.", default_text: "S" },
+    ControlMeta { key: "steer_left", aliases: &[], label: "Steer left", about: "LS left in land/water vehicles.", default_text: "A" },
+    ControlMeta { key: "steer_right", aliases: &[], label: "Steer right", about: "LS right in land/water vehicles.", default_text: "D" },
+    ControlMeta { key: "lean_forward", aliases: &[], label: "Lean forward", about: "LS up in land/water vehicles.", default_text: "Shift" },
+    ControlMeta { key: "lean_back", aliases: &[], label: "Lean backward", about: "LS down in land/water vehicles.", default_text: "Ctrl" },
+    ControlMeta { key: "handbrake", aliases: &[], label: "Handbrake / Bicycle sprint", about: "A: native handbrake; bicycle sprint. Water behavior is supplied by the title.", default_text: "Space" },
+    ControlMeta { key: "vehicle_exit", aliases: &[], label: "Exit vehicle / Dismount", about: "Y in land/water vehicles.", default_text: "F" },
+    ControlMeta { key: "vehicle_fire", aliases: &[], label: "Vehicle fire", about: "RB in land/water vehicles.", default_text: "Mouse1" },
+    ControlMeta { key: "vehicle_melee", aliases: &[], label: "Vehicle melee / Cinematic auto drive", about: "X in land/water vehicles; cinematic auto drive uses this native contextual button.", default_text: "R" },
+    ControlMeta { key: "vehicle_lights", aliases: &[], label: "Lights / Dodge / Bicycle jump", about: "B in land/water vehicles; bicycle jump.", default_text: "H" },
+    ControlMeta { key: "vehicle_horn", aliases: &[], label: "Horn / Boost / Bicycle bell", about: "LS click in land/water vehicles.", default_text: "E" },
+    ControlMeta { key: "vehicle_equipment", aliases: &[], label: "Vehicle equipment", about: "LB in land/water vehicles.", default_text: "Tab, Mouse4" },
+    ControlMeta { key: "vehicle_look_behind", aliases: &[], label: "Vehicle look behind", about: "RS click in land/water vehicles.", default_text: "C, Mouse3" },
+    ControlMeta { key: "aircraft_accelerate", aliases: &[], label: "Aircraft accelerate", about: "RT while piloting.", default_text: "Shift" },
+    ControlMeta { key: "aircraft_brake", aliases: &[], label: "Aircraft decelerate", about: "LT while piloting.", default_text: "Ctrl" },
+    ControlMeta { key: "aircraft_pitch_forward", aliases: &[], label: "Aircraft pitch forward", about: "LS up while piloting.", default_text: "W" },
+    ControlMeta { key: "aircraft_pitch_back", aliases: &[], label: "Aircraft pitch backward", about: "LS down while piloting.", default_text: "S" },
+    ControlMeta { key: "aircraft_roll_left", aliases: &[], label: "Aircraft roll left", about: "LS left while piloting.", default_text: "A" },
+    ControlMeta { key: "aircraft_roll_right", aliases: &[], label: "Aircraft roll right", about: "LS right while piloting.", default_text: "D" },
+    ControlMeta { key: "aircraft_yaw_left", aliases: &["yaw_left", "yawleft"], label: "Aircraft yaw left", about: "X while piloting.", default_text: "Q" },
+    ControlMeta { key: "aircraft_yaw_right", aliases: &["yaw_right", "yawright"], label: "Aircraft yaw right", about: "B while piloting.", default_text: "E" },
+    ControlMeta { key: "aircraft_fire", aliases: &[], label: "Aircraft fire", about: "RB while piloting.", default_text: "Mouse1" },
+    ControlMeta { key: "aircraft_exit", aliases: &[], label: "Exit aircraft", about: "Y while piloting.", default_text: "F" },
+    ControlMeta { key: "aircraft_gear", aliases: &[], label: "Landing gear", about: "LS click while piloting.", default_text: "G" },
+    ControlMeta { key: "aircraft_equipment", aliases: &[], label: "Aircraft equipment", about: "LB while piloting.", default_text: "Tab, Mouse4" },
+    ControlMeta { key: "aircraft_look_behind", aliases: &[], label: "Aircraft look behind", about: "RS click while piloting.", default_text: "C, Mouse3" },
+    ControlMeta { key: "aircraft_action", aliases: &[], label: "Aircraft A (unlisted)", about: "Optional native A; supplied aircraft preview lists no behavior. Disabled by default.", default_text: "none" },
+    ControlMeta { key: "right_stick_mouse", aliases: &["rightstickmouse"], label: "Mouse to analog stick", about: "Hold during minigames to use mouse movement as the camera stick.", default_text: "Alt" },
 ];
 
 const MB_LEFT: u32 = 1 << 0;
@@ -244,28 +274,20 @@ pub(crate) fn set_controller_layout(index: usize) -> Result<PathBuf, String> {
 struct Bindings {
     layout: ControllerLayout,
     buttons: Vec<(u8, u32)>,
-    frontend_buttons: Vec<(u8, u32)>,
-    focus_vks: Vec<u8>,
+    frontend: ContextBindings,
+    land: ContextBindings,
+    aircraft: ContextBindings,
     left_trigger_vk: Vec<u8>,
     right_trigger_vk: Vec<u8>,
     move_up: Vec<u8>,
     move_down: Vec<u8>,
     move_left: Vec<u8>,
     move_right: Vec<u8>,
-    handbrake_vk: Vec<u8>,
-    aircraft_yaw_left_vk: Vec<u8>,
-    aircraft_yaw_right_vk: Vec<u8>,
     right_stick_mouse_vk: Vec<u8>,
     look_up: Vec<u8>,
     look_down: Vec<u8>,
     look_left: Vec<u8>,
     look_right: Vec<u8>,
-    accelerate: Vec<u8>,
-    brake: Vec<u8>,
-    vehicle_fire: Vec<u8>,
-    lean_forward: Vec<u8>,
-    lean_back: Vec<u8>,
-    aircraft_fire: Vec<u8>,
 }
 
 fn parse_vk(name: &str) -> Option<u8> {
@@ -424,7 +446,7 @@ fn parse_ini_text(text: &str) -> HashMap<String, String> {
         if let Some((k, v)) = t.split_once('=') {
             let key = k.trim().trim_start_matches('\u{FEFF}').to_ascii_lowercase();
             let val = v.trim().to_owned();
-            if !key.is_empty() && !val.is_empty() {
+            if !key.is_empty() {
                 custom.insert(key, val);
             }
         }
@@ -500,48 +522,86 @@ fn control_keys(entries: &HashMap<String, String>, key: &str, layout: Controller
     let raw = std::iter::once(meta.key).chain(meta.aliases.iter().copied()).chain(std::iter::once(trigger))
         .find_map(|k| entries.get(k)).map(String::as_str).unwrap_or(meta.default_text);
     if raw.trim().eq_ignore_ascii_case("none") || raw.trim().eq_ignore_ascii_case("unbound") { return Vec::new(); }
-    let parsed = parse_binding(raw);
-    if parsed.is_empty() { parse_binding(meta.default_text) } else { parsed }
+    parse_binding(raw)
+}
+
+/// A complete native input map for one context. No on-foot fallback is merged into it.
+struct ContextBindings {
+    buttons: Vec<(u8, u32)>,
+    triggers: [Vec<u8>; 2], // LT, RT
+    movement: [Vec<u8>; 4], // up, down, left, right
 }
 
 fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     let layout = ControllerLayout::from_entries(custom);
-    let keys = |key| control_keys(custom, key, layout);
-    let mut buttons = Vec::new();
-    for (key, bit) in [("menu", MENU), ("view", VIEW), ("enter_vehicle", Y),
-        ("dpad_up", UP), ("dpad_down", DOWN), ("dpad_left", LEFT), ("dpad_right", RIGHT)] {
-        buttons.extend(keys(key).into_iter().map(|vk| (vk, bit)));
-    }
+    let keys = |key: &str| control_keys(custom, key, layout);
+    let common = [("menu", MENU), ("view", VIEW), ("dpad_up", UP),
+        ("dpad_down", DOWN), ("dpad_left", LEFT), ("dpad_right", RIGHT)];
+    let buttons_for = |actions: &[(&str, u32)]| -> Vec<(u8, u32)> {
+        common.iter().chain(actions).flat_map(|&(key, bit)| keys(key).into_iter().map(move |vk| (vk, bit))).collect()
+    };
+    let mut on_foot = vec![("enter_vehicle", Y)];
     for key in ["sprint", "jump", "crouch", "look_behind", "weapon_wheel", "cover", "melee"] {
-        buttons.extend(keys(key).into_iter().map(|vk| (vk, layout.action(key))));
+        on_foot.push((key, layout.action(key)));
     }
-    let mut frontend_buttons = Vec::new();
-    for (key, bit) in [("confirm", A), ("cancel", B), ("menu", MENU), ("view", VIEW),
-        ("dpad_up", UP), ("dpad_down", DOWN), ("dpad_left", LEFT), ("dpad_right", RIGHT)] {
-        frontend_buttons.extend(keys(key).into_iter().map(|vk| (vk, bit)));
-    }
+    let frontend = ContextBindings {
+        buttons: buttons_for(&[("confirm", A), ("cancel", B), ("menu_action", X), ("menu_alternate", Y),
+            ("menu_previous", LEFT_SHOULDER), ("menu_next", RIGHT_SHOULDER),
+            ("menu_left_stick", LEFT_STICK), ("menu_right_stick", RIGHT_STICK)]),
+        triggers: [keys("menu_left_trigger"), keys("menu_right_trigger")],
+        movement: [keys("menu_move_up"), keys("menu_move_down"), keys("menu_move_left"), keys("menu_move_right")],
+    };
+    let land = ContextBindings {
+        buttons: buttons_for(&[("handbrake", A), ("vehicle_lights", B), ("vehicle_melee", X), ("vehicle_exit", Y),
+            ("vehicle_equipment", LEFT_SHOULDER), ("vehicle_fire", RIGHT_SHOULDER),
+            ("vehicle_horn", LEFT_STICK), ("vehicle_look_behind", RIGHT_STICK)]),
+        triggers: [keys("brake"), keys("accelerate")],
+        movement: [keys("lean_forward"), keys("lean_back"), keys("steer_left"), keys("steer_right")],
+    };
+    let aircraft = ContextBindings {
+        buttons: buttons_for(&[("aircraft_action", A), ("aircraft_yaw_right", B), ("aircraft_yaw_left", X), ("aircraft_exit", Y),
+            ("aircraft_equipment", LEFT_SHOULDER), ("aircraft_fire", RIGHT_SHOULDER),
+            ("aircraft_gear", LEFT_STICK), ("aircraft_look_behind", RIGHT_STICK)]),
+        triggers: [keys("aircraft_brake"), keys("aircraft_accelerate")],
+        movement: [keys("aircraft_pitch_forward"), keys("aircraft_pitch_back"), keys("aircraft_roll_left"), keys("aircraft_roll_right")],
+    };
     let (aim, shoot) = (keys("aim_key"), keys("shoot_key"));
     let (lt, rt) = if layout == ControllerLayout::LeftHanded { (shoot, aim) } else { (aim, shoot) };
-    Bindings { layout, buttons, frontend_buttons, focus_vks: keys("focus"), left_trigger_vk: lt, right_trigger_vk: rt,
-        move_up: keys("move_up"),
-        move_down: keys("move_down"),
-        move_left: keys("move_left"),
-        move_right: keys("move_right"),
-        handbrake_vk: keys("handbrake"),
-        aircraft_yaw_left_vk: keys("aircraft_yaw_left"),
-        aircraft_yaw_right_vk: keys("aircraft_yaw_right"),
+    Bindings { layout, buttons: buttons_for(&on_foot), frontend, land, aircraft,
+        left_trigger_vk: lt, right_trigger_vk: rt,
+        move_up: keys("move_up"), move_down: keys("move_down"), move_left: keys("move_left"), move_right: keys("move_right"),
         right_stick_mouse_vk: keys("right_stick_mouse"),
-        look_up: keys("look_up"),
-        look_down: keys("look_down"),
-        look_left: keys("look_left"),
-        look_right: keys("look_right"),
-        accelerate: keys("accelerate"),
-        brake: keys("brake"),
-        vehicle_fire: keys("vehicle_fire"),
-        lean_forward: keys("lean_forward"),
-        lean_back: keys("lean_back"),
-        aircraft_fire: keys("aircraft_fire"),
+        look_up: keys("look_up"), look_down: keys("look_down"), look_left: keys("look_left"), look_right: keys("look_right"),
     }
+}
+
+struct ActiveBindings<'a> {
+    buttons: &'a [(u8, u32)],
+    triggers: [&'a [u8]; 2],
+    movement: [&'a [u8]; 4],
+    movement_on_right: bool,
+}
+
+fn active_bindings(cfg: &Bindings, seat: crate::vehicle::Seat, frontend: bool) -> ActiveBindings<'_> {
+    use crate::vehicle::Seat;
+    let context = if frontend { Some(&cfg.frontend) } else {
+        match seat { Seat::Driver | Seat::BoatDriver => Some(&cfg.land),
+            Seat::AircraftPilot => Some(&cfg.aircraft), Seat::None | Seat::Passenger => None }
+    };
+    if let Some(c) = context {
+        ActiveBindings { buttons: &c.buttons, triggers: [&c.triggers[0], &c.triggers[1]],
+            movement: [&c.movement[0], &c.movement[1], &c.movement[2], &c.movement[3]], movement_on_right: false }
+    } else {
+        ActiveBindings { buttons: &cfg.buttons, triggers: [&cfg.left_trigger_vk, &cfg.right_trigger_vk],
+            movement: [&cfg.move_up, &cfg.move_down, &cfg.move_left, &cfg.move_right],
+            movement_on_right: cfg.layout == ControllerLayout::LeftHanded }
+    }
+}
+
+fn active_seat() -> crate::vehicle::Seat {
+    if !FORCE_ON_FOOT_MODE.load(Ordering::Relaxed) && crate::vehicle::keyboard_driving() {
+        crate::vehicle::seat()
+    } else { crate::vehicle::Seat::None }
 }
 
 /// Updates `key = value` inside an INI text in place while preserving comments,
@@ -973,66 +1033,47 @@ pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
 
 /// The keys mouse & keyboard binds to each gamepad control (`controls.ini`,
 /// or the defaults), first choice first: what the key-cap prompts show
-/// (`larp_game::prompts::use_bound_keys`). The right stick's directions are
-/// the mouse and are left out, so their prompts keep the stick's picture.
+/// (`larp_game::prompts::use_bound_keys`). Includes all 24 native channels
+/// and selects the same context as the actual input output.
 pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     let cfg = load_config();
-    bound_keys_of(&cfg)
+    bound_keys_in_context(&cfg, active_seat(), crate::vehicle::frontend_active())
 }
 
+#[cfg(test)]
 fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
+    bound_keys_in_context(cfg, crate::vehicle::Seat::None, false)
+}
+
+fn bound_keys_in_context(cfg: &Bindings, seat: crate::vehicle::Seat, frontend: bool) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     use larp_core::pad::PadControl as C;
-    let keys = |bit: u32| -> Vec<u8> {
-        let mut found = Vec::new();
-        for &(vk, bound) in &cfg.buttons {
-            if bound == bit && !found.contains(&vk) { found.push(vk); }
-        }
-        found
+    let active = active_bindings(cfg, seat, frontend);
+    let keys = |bit| {
+        let mut keys = Vec::new();
+        for &(vk, b) in active.buttons { if b == bit && !keys.contains(&vk) { keys.push(vk); } }
+        keys
     };
-    let left_handed = cfg.layout == ControllerLayout::LeftHanded;
-    let mut result = vec![
-        (C::Menu, keys(MENU)),
-        (C::View, keys(VIEW)),
-        (C::A, keys(A)),
-        (C::B, keys(B)),
-        (C::X, keys(X)),
-        (C::Y, keys(Y)),
-        (C::Up, keys(UP)),
-        (C::Down, keys(DOWN)),
-        (C::Left, keys(LEFT)),
-        (C::Right, keys(RIGHT)),
-        (C::LeftShoulder, keys(LEFT_SHOULDER)),
-        (C::RightShoulder, keys(RIGHT_SHOULDER)),
-        (C::LeftStick, keys(LEFT_STICK)),
-        (C::RightStick, keys(RIGHT_STICK)),
-        (C::LeftTrigger, cfg.left_trigger_vk.clone()),
-        (C::RightTrigger, cfg.right_trigger_vk.clone()),
-        (C::LeftStickUp, cfg.move_up.clone()),
-        (C::LeftStickDown, cfg.move_down.clone()),
-        (C::LeftStickLeft, cfg.move_left.clone()),
-        (C::LeftStickRight, cfg.move_right.clone()),
-        (C::RightStickUp, cfg.look_up.clone()),
-        (C::RightStickDown, cfg.look_down.clone()),
-        (C::RightStickLeft, cfg.look_left.clone()),
-        (C::RightStickRight, cfg.look_right.clone()),
-    ];
-    if left_handed {
-        for (control, _) in &mut result {
-            *control = match *control {
-                C::LeftStickUp => C::RightStickUp, C::LeftStickDown => C::RightStickDown,
-                C::LeftStickLeft => C::RightStickLeft, C::LeftStickRight => C::RightStickRight,
-                other => other,
-            };
-        }
-    }
+    let mut result: Vec<_> = [(C::Menu, MENU), (C::View, VIEW), (C::A, A), (C::B, B), (C::X, X), (C::Y, Y),
+        (C::Up, UP), (C::Down, DOWN), (C::Left, LEFT), (C::Right, RIGHT),
+        (C::LeftShoulder, LEFT_SHOULDER), (C::RightShoulder, RIGHT_SHOULDER),
+        (C::LeftStick, LEFT_STICK), (C::RightStick, RIGHT_STICK)].into_iter().map(|(c,b)| (c,keys(b))).collect();
+    result.extend([(C::LeftTrigger, active.triggers[0].to_vec()), (C::RightTrigger, active.triggers[1].to_vec())]);
+    let movement = if active.movement_on_right { [C::RightStickUp, C::RightStickDown, C::RightStickLeft, C::RightStickRight] }
+        else { [C::LeftStickUp, C::LeftStickDown, C::LeftStickLeft, C::LeftStickRight] };
+    let camera = if active.movement_on_right { [C::LeftStickUp, C::LeftStickDown, C::LeftStickLeft, C::LeftStickRight] }
+        else { [C::RightStickUp, C::RightStickDown, C::RightStickLeft, C::RightStickRight] };
+    result.extend(movement.into_iter().zip(active.movement.map(<[u8]>::to_vec)));
+    result.extend(camera.into_iter().zip([cfg.look_up.clone(), cfg.look_down.clone(), cfg.look_left.clone(), cfg.look_right.clone()]));
     result
 }
 
-/// Resolve the title's physical button against the current bindings on every request.
-/// Returning None leaves the stock controller sprite intact.
+/// Resolve sprites from the same context map as the actual keyboard/controller output.
+/// An unbound action leaves the stock controller sprite intact.
 pub fn live_icon_for(number: u32) -> Option<u32> {
-    if !mnk_enabled() || super::pad_last_active() { return None; }
-    icon_for_bindings_in_context(&load_config(), number, crate::vehicle::frontend_active())
+    if !mnk_enabled() || super::pad_last_active() {
+        return None;
+    }
+    icon_for_context(&load_config(), number, active_seat(), crate::vehicle::frontend_active())
 }
 
 #[cfg(test)]
@@ -1040,32 +1081,18 @@ fn icon_for_bindings(cfg: &Bindings, number: u32) -> Option<u32> {
     icon_for_bindings_in_context(cfg, number, false)
 }
 
+#[cfg(test)]
 fn icon_for_bindings_in_context(cfg: &Bindings, number: u32, frontend: bool) -> Option<u32> {
+    icon_for_context(cfg, number, crate::vehicle::Seat::None, frontend)
+}
+
+fn icon_for_context(cfg: &Bindings, number: u32, seat: crate::vehicle::Seat, frontend: bool) -> Option<u32> {
     let controls = larp_game::prompts::keycap_controls(number)?;
-    let mut bindings = bound_keys_of(cfg);
-    if frontend {
-        use larp_core::pad::PadControl as C;
-        if cfg.layout == ControllerLayout::LeftHanded {
-            for (control, _) in &mut bindings {
-                *control = match *control {
-                    C::RightStickUp => C::LeftStickUp, C::RightStickDown => C::LeftStickDown,
-                    C::RightStickLeft => C::LeftStickLeft, C::RightStickRight => C::LeftStickRight,
-                    other => other,
-                };
-            }
-        }
-        // Confirm/cancel are appended after on-foot actions in build_bindings.
-        for (control, bit) in [(C::A, A), (C::B, B)] {
-            if let Some((_, keys)) = bindings.iter_mut().find(|(c, _)| *c == control) {
-                *keys = cfg.frontend_buttons.iter().filter(|(_, b)| *b == bit).map(|(vk, _)| *vk).collect();
-            }
-        }
-    }
+    let bindings = bound_keys_in_context(cfg, seat, frontend);
     let keys: Option<Vec<u8>> = controls.iter().map(|control| {
         bindings.iter().find(|(c, _)| c == control)?.1.first().copied()
     }).collect();
-    let keys = keys?;
-    match keys.as_slice() {
+    match keys?.as_slice() {
         [vk] => larp_game::prompts::palette_icon_for_vk(*vk),
         [0x26, 0x28] => Some(larp_game::prompts::PALETTE_ICON_UP_DOWN),
         [0x25, 0x27] => Some(larp_game::prompts::PALETTE_ICON_LEFT_RIGHT),
@@ -1686,11 +1713,6 @@ fn bound_vk_held(keys: &[KeyState], mb: u32, vk: u8) -> bool {
     }
 }
 
-/// Whether `vk` names a mouse button (Mouse1..Mouse5), not a keyboard key.
-fn is_mouse_vk(vk: u8) -> bool {
-    matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06)
-}
-
 /// `F5` temporarily overrides `keyboard_driving` back to on-foot bindings
 /// (useful in scripted vehicle seats where the game expects normal prompts).
 static FORCE_ON_FOOT_MODE: AtomicBool = AtomicBool::new(false);
@@ -1704,36 +1726,30 @@ fn pair_held(keys: &[KeyState], mb: u32, pair: &[u8]) -> bool {
     pair.iter().any(|&vk| bound_vk_held(keys, mb, vk))
 }
 
-fn eval_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, seat: crate::vehicle::Seat,
-    cinematic: bool, _direct_active: bool, radial_wheel_active: bool) -> u32 {
-    use crate::vehicle::Seat;
-    let seat = if radial_wheel_active { Seat::None } else { seat };
-    let mut overrides: Vec<(&[u8], u32)> = Vec::new();
-    if matches!(seat, Seat::Driver | Seat::BoatDriver) && !cinematic {
-        overrides.extend([(&cfg.lean_forward[..], 0), (&cfg.lean_back[..], 0),
-            (&cfg.accelerate[..], 0), (&cfg.brake[..], 0), (&cfg.vehicle_fire[..], RIGHT_SHOULDER)]);
-        if seat == Seat::Driver { overrides.push((&cfg.handbrake_vk, A)); }
-    }
-    if seat == Seat::AircraftPilot {
-        overrides.extend([(&cfg.aircraft_yaw_left_vk[..], X), (&cfg.aircraft_yaw_right_vk[..], B),
-            (&cfg.aircraft_fire[..], RIGHT_SHOULDER)]);
-    }
-    let mut buttons = cfg.buttons.iter().filter(|(vk, _)|
-        !overrides.iter().any(|(pair, _)| pair.contains(vk)) && bound_vk_held(keys, mb, *vk))
-        .fold(0, |all, (_, bit)| all | bit);
-    for (pair, bit) in overrides { if pair_held(keys, mb, pair) { buttons |= bit; } }
-    if pair_held(keys, mb, &cfg.focus_vks) { buttons |= LEFT_STICK | RIGHT_STICK; }
-    buttons
+fn buttons_from(active: &ActiveBindings<'_>, keys: &[KeyState], mb: u32) -> u32 {
+    active.buttons.iter().filter(|(vk, _)| bound_vk_held(keys, mb, *vk)).fold(0, |all, (_, bit)| all | bit)
 }
 
-fn apply_driving_overrides(cfg: &Bindings, keys: &[KeyState], mb: u32, radial_wheel_active: bool,
-    cinematic: bool, _buttons: &mut u32, left_trigger: &mut f32, right_trigger: &mut f32, left_y: &mut f32) {
+#[cfg(test)]
+fn eval_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, seat: crate::vehicle::Seat,
+    _cinematic: bool, _direct_active: bool, radial: bool) -> u32 {
+    keyboard_pad(cfg, keys, mb, seat, false, radial).buttons
+}
+
+/// Pure keyboard/mouse-button output, shared by runtime and regression tests.
+/// Cinematic mode and wheels do not merge extra bindings into native buttons.
+fn keyboard_pad(cfg: &Bindings, keys: &[KeyState], mb: u32, seat: crate::vehicle::Seat,
+    frontend: bool, radial: bool) -> PadState {
+    let active = active_bindings(cfg, seat, frontend);
     let on = |pair: &[u8]| f32::from(pair_held(keys, mb, pair));
-    if !cinematic {
-        *left_trigger = on(&cfg.brake);
-        *right_trigger = on(&cfg.accelerate);
-    }
-    *left_y = if radial_wheel_active { 0.0 } else { on(&cfg.lean_forward) - on(&cfg.lean_back) };
+    let buttons = buttons_from(&active, keys, mb);
+    let movement = if radial && !frontend && matches!(seat, crate::vehicle::Seat::Driver | crate::vehicle::Seat::BoatDriver | crate::vehicle::Seat::AircraftPilot) {
+        (0.0, 0.0)
+    } else { (on(active.movement[3]) - on(active.movement[2]), on(active.movement[0]) - on(active.movement[1])) };
+    let camera = normalize_unit_circle(on(&cfg.look_right) - on(&cfg.look_left), on(&cfg.look_up) - on(&cfg.look_down));
+    let (left, right) = if active.movement_on_right { (camera, movement) } else { (movement, camera) };
+    PadState { buttons, left_trigger: on(active.triggers[0]), right_trigger: on(active.triggers[1]),
+        left_x: left.0, left_y: left.1, right_x: right.0, right_y: right.1 }
 }
 
 /// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
@@ -1756,7 +1772,6 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let mut held = keys.to_vec();
     if let Some(step) = wheel { held.push(KeyState { virtual_key: if step > 0 { 0x0A } else { 0x0B }, ..KeyState::default() }); }
     let keys = held.as_slice();
-    let on = |pair: &[u8]| f32::from(pair_held(keys, mb, pair));
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
     // steers the 360-degree analog right stick directly with the mouse.
@@ -1770,38 +1785,10 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         crate::mousehook::clear_motion();
     }
 
-    let seat = if !FORCE_ON_FOOT_MODE.load(Ordering::Relaxed) && crate::vehicle::keyboard_driving()
-    {
-        crate::vehicle::seat()
-    } else {
-        crate::vehicle::Seat::None
-    };
-    let driving = matches!(
-        seat,
-        crate::vehicle::Seat::Driver | crate::vehicle::Seat::BoatDriver
-    );
-    let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
+    let seat = active_seat();
     let frontend = crate::vehicle::frontend_active();
-    let mut buttons = if frontend {
-        cfg.frontend_buttons.iter().filter(|(vk, _)| bound_vk_held(keys, mb, *vk)).fold(0, |bits, (_, bit)| bits | bit)
-    } else { eval_buttons(&cfg, keys, mb, seat, cinematic, direct_active, wheel_open) };
-    let left_handed = cfg.layout == ControllerLayout::LeftHanded && seat == crate::vehicle::Seat::None && !frontend;
-    let mut left_trigger = on(&cfg.left_trigger_vk);
-    let mut right_trigger = on(&cfg.right_trigger_vk);
-    let mut left_y = on(&cfg.move_up) - on(&cfg.move_down);
-    if driving {
-        apply_driving_overrides(
-            &cfg,
-            keys,
-            mb,
-            wheel_open,
-            cinematic,
-            &mut buttons,
-            &mut left_trigger,
-            &mut right_trigger,
-            &mut left_y,
-        );
-    }
+    let mut pad = keyboard_pad(&cfg, keys, mb, seat, frontend, wheel_open);
+    let left_handed = active_bindings(&cfg, seat, frontend).movement_on_right;
 
     // The world map's clicks (`crate::mapmouse`): short presses of A, B, X,
     // LB, RB and the triggers.
@@ -1814,14 +1801,14 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         (map.right_shoulder, RIGHT_SHOULDER),
     ] {
         if pressed {
-            buttons |= bit;
+            pad.buttons |= bit;
         }
     }
     if map.left_trigger {
-        left_trigger = 1.0;
+        pad.left_trigger = 1.0;
     }
     if map.right_trigger {
-        right_trigger = 1.0;
+        pad.right_trigger = 1.0;
     }
 
     let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
@@ -1830,28 +1817,31 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // With the direct camera (LARP_MOUSE_CAMERA=direct) live, the mouse turns the camera
     // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
     // holding `right_stick_mouse` (Alt) for minigames it stays here.
-    let (mut rx, mut ry) = if !rs_mouse_held && crate::mousehook::camera_live() {
+    let (rx, ry) = if !rs_mouse_held && crate::mousehook::camera_live() {
         (0.0, 0.0)
     } else {
         smooth_mouse_stick(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed))
     };
 
-    // Keyboard arrow-style fallback for right stick (I/J/K/L) normalized to unit circle
-    // so diagonal minigame sweeps stay circular instead of sqrt(2) corners.
-    if rx == 0.0 && ry == 0.0 {
-        (rx, ry) = normalize_unit_circle(on(&cfg.look_right) - on(&cfg.look_left), on(&cfg.look_up) - on(&cfg.look_down));
+    // Mouse motion takes priority over the configured camera keys for this sample.
+    // With no mouse motion, keyboard_pad already supplies the camera directions.
+    if rx != 0.0 || ry != 0.0 {
+        if left_handed { pad.left_x = rx; pad.left_y = ry; }
+        else { pad.right_x = rx; pad.right_y = ry; }
     }
-
-    let movement = (on(&cfg.move_right) - on(&cfg.move_left), left_y);
-    let (left, right) = if left_handed { ((rx, ry), movement) } else { (movement, (rx, ry)) };
-    PadState { buttons, left_trigger, right_trigger,
-        left_x: left.0, left_y: left.1, right_x: right.0, right_y: right.1 }
-
+    pad
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_vehicle_fire_has_no_hidden_on_foot_cover_key() {
+        let cfg = build_bindings(&parse_ini_text("cover=G, H\nvehicle_fire=Mouse1, Mouse4\n"));
+        assert_eq!(eval_buttons(&cfg, &[ks(b'G')], 0, crate::vehicle::Seat::Driver, false, false, false) & RIGHT_SHOULDER, 0);
+        assert_ne!(eval_buttons(&cfg, &[], MB_LEFT, crate::vehicle::Seat::Driver, false, false, false) & RIGHT_SHOULDER, 0);
+    }
 
     #[test]
     fn regression_behavior_has_at_most_two_distinct_keys() {
@@ -1989,7 +1979,7 @@ mod tests {
         // while mouse & keyboard reads these.
         assert_eq!(keys_of(&bound, C::Y), vec![b'F']);
         assert_eq!(keys_of(&bound, C::X), vec![0x20]);
-        assert_eq!(keys_of(&bound, C::A), vec![0x10, 0x0D]);
+        assert_eq!(keys_of(&bound, C::A), vec![0x10]);
         assert_eq!(keys_of(&bound, C::Right), vec![b'E', 0x27]);
         assert_eq!(keys_of(&bound, C::LeftStick), vec![0x11]);
         assert_eq!(keys_of(&bound, C::RightStick), vec![b'C', 0x04]);
@@ -1997,8 +1987,8 @@ mod tests {
         assert_eq!(keys_of(&bound, C::RightTrigger), vec![0x01, b'X']);
         assert_eq!(keys_of(&bound, C::LeftTrigger), vec![0x02, b'Z']);
         assert_eq!(keys_of(&bound, C::LeftStickUp), vec![b'W']);
-        // The mouse is the right stick: no keys, so its prompts stay a stick.
-        assert!(keys_of(&bound, C::RightStickUp).is_empty());
+        // Camera directions include the explicitly configured keyboard alternative.
+        assert_eq!(keys_of(&bound, C::RightStickUp), vec![b'I']);
     }
 
     #[test]
@@ -2058,22 +2048,9 @@ mod tests {
     }
 
     #[test]
-    fn focus_presses_ls_and_rs_and_allows_shared_mouse_binding() {
-        use crate::vehicle::Seat;
-        // Default: CapsLock presses LS + RS, while Mouse4 keeps default LB.
-        let def = build_bindings(&parse_ini_text("focus=CapsLock\n"));
-        assert_eq!(eval_buttons(&def, &[ks(0x14)], 0, Seat::None, false, false, false), LEFT_STICK | RIGHT_STICK);
-        assert_eq!(eval_buttons(&def, &[], MB_X1, Seat::None, false, false, false), LEFT_SHOULDER);
-
-        // Different behaviors may share Mouse4; both actions must remain visible and active.
-        let map = parse_ini_text("focus = Mouse4\n");
-        let b = build_bindings(&map);
-        assert_eq!(eval_buttons(&b, &[], MB_X1, Seat::None, false, false, false), LEFT_STICK | RIGHT_STICK | LEFT_SHOULDER);
-        assert_eq!(eval_buttons(&b, &[], MB_X2, Seat::None, false, false, false), RIGHT_SHOULDER);
-        assert_eq!(parse_vk("Mouse4"), Some(0x05));
-        assert_eq!(parse_vk("Mouse5"), Some(0x06));
-        assert_eq!(vk_name(0x05), "Mouse4");
-        assert_eq!(vk_name(0x06), "Mouse5");
+    fn legacy_combined_focus_does_not_add_hidden_stick_clicks() {
+        let cfg = build_bindings(&parse_ini_text("focus=CapsLock\n"));
+        assert_eq!(keyboard_pad(&cfg, &[ks(0x14)], 0, crate::vehicle::Seat::None, false, false), PadState::default());
     }
 
     #[test]
@@ -2118,134 +2095,71 @@ mod tests {
 
     #[test]
     fn keyboard_driving_reads_triggers_bound_to_mouse_buttons() {
-        // `rt = Mouse4` / `lt = Mouse5`: the host's key poll has no mouse
-        // buttons, so the driving triggers must read them from `mb`.
-        let b = build_bindings(&parse_ini_text("accelerate = Mouse4\nbrake = Mouse5\n"));
-        let (mut buttons, mut lt, mut rt, mut ly) = (0u32, 0.0, 0.0, 0.0);
-        apply_driving_overrides(
-            &b,
-            &[],
-            MB_X1,
-            false,
-            false,
-            &mut buttons,
-            &mut lt,
-            &mut rt,
-            &mut ly,
-        );
-        assert_eq!((lt, rt), (0.0, 1.0), "Mouse4 is gas");
-        apply_driving_overrides(
-            &b,
-            &[],
-            MB_X2,
-            false,
-            false,
-            &mut buttons,
-            &mut lt,
-            &mut rt,
-            &mut ly,
-        );
-        assert_eq!((lt, rt), (1.0, 0.0), "Mouse5 is brake");
+        let cfg = build_bindings(&parse_ini_text("accelerate=Mouse4\nbrake=Mouse5\nvehicle_equipment=none\n"));
+        for (mb, expected) in [(MB_X1, (0.0, 1.0)), (MB_X2, (1.0, 0.0)), (MB_X1 | MB_X2, (1.0, 1.0))] {
+            let pad = keyboard_pad(&cfg, &[], mb, crate::vehicle::Seat::Driver, false, false);
+            assert_eq!((pad.left_trigger, pad.right_trigger), expected);
+            assert_eq!(pad.buttons, 0);
+        }
     }
 
     #[test]
-    fn driving_space_maps_to_a_handbrake_without_on_foot_binding() {
-        let cfg = default_bindings();
-        let buttons = eval_buttons(&cfg, &[ks(0x20)], 0, crate::vehicle::Seat::Driver, false, false, false);
-        assert_ne!(buttons & A, 0, "Space should press A handbrake while driving");
-        assert_eq!(buttons & X, 0, "Space must not also trigger on-foot X binding");
-    }
-
-    #[test]
-    fn driving_rmb_does_not_strobe_lb_while_lmb_fires_rb() {
-        let cfg = default_bindings();
-        let (mut buttons, mut lt, mut rt, mut ly) = (0u32, 1.0, 0.0, 0.0);
-        apply_driving_overrides(&cfg, &[], MB_RIGHT, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-        assert_eq!(buttons & LEFT_SHOULDER, 0, "RMB must not press LB while driving");
-        assert_eq!(lt, 0.0, "RMB must not apply brake trigger in keyboard driving");
-
-        buttons = eval_buttons(&cfg, &[], MB_LEFT, crate::vehicle::Seat::Driver, false, false, false);
-        apply_driving_overrides(&cfg, &[], MB_LEFT, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-        assert_ne!(buttons & RIGHT_SHOULDER, 0, "LMB should press RB while driving");
-
-        let mut wheel_buttons = 0u32;
-        apply_driving_overrides(&cfg, &[], MB_LEFT, true, false, &mut wheel_buttons, &mut lt, &mut rt, &mut ly);
-        assert_eq!(
-            wheel_buttons & RIGHT_SHOULDER,
-            0,
-            "LMB must not press RB while the radial wheel is open"
-        );
-
-        // In Cinematic Camera, RMB / LMB stay LT / RT for Auto Drive speed controls.
-        let (mut cin_buttons, mut cin_lt, mut cin_rt, mut cin_ly) = (0u32, 1.0, 1.0, 0.0);
-        apply_driving_overrides(&cfg, &[], MB_LEFT | MB_RIGHT, false, true, &mut cin_buttons, &mut cin_lt, &mut cin_rt, &mut cin_ly);
-        assert_eq!((cin_buttons, cin_lt, cin_rt), (0, 1.0, 1.0));
-    }
-
-    #[test]
-    fn driving_preserves_gas_brake_and_motorcycle_lean() {
+    fn vehicle_maps_replace_every_on_foot_channel() {
         use crate::vehicle::Seat;
-        let cfg = default_bindings();
-        let keys = [ks(b'W'), ks(0xA0)];
-        let mut buttons = eval_buttons(&cfg, &keys, 0, Seat::Driver, false, false, false);
-        let (mut lt, mut rt, mut ly) = (0.0, 0.0, 0.0);
-        apply_driving_overrides(&cfg, &keys, 0, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-        assert_eq!((lt, rt, ly), (0.0, 1.0, 1.0));
-        assert_eq!(buttons & A, 0, "Shift lean should suppress on-foot A binding");
+        let cfg = build_bindings(&parse_ini_text("controller_layout=classic\nvehicle_melee=G\n"));
+        assert_eq!(keyboard_pad(&cfg, &[ks(0x20)], 0, Seat::None, false, false).buttons, X);
+        for seat in [Seat::Driver, Seat::BoatDriver] {
+            assert_eq!(keyboard_pad(&cfg, &[ks(0x20)], 0, seat, false, false).buttons, A);
+            assert_eq!(keyboard_pad(&cfg, &[ks(b'G')], 0, seat, false, false).buttons, X);
+            let pad = keyboard_pad(&cfg, &[ks(b'W'), ks(0xA0)], MB_LEFT | MB_RIGHT, seat, false, false);
+            assert_eq!((pad.buttons, pad.left_trigger, pad.right_trigger, pad.left_y), (RIGHT_SHOULDER, 0.0, 1.0, 1.0));
+        }
+        let cfg = build_bindings(&parse_ini_text("aircraft_yaw_left=none\naircraft_yaw_right=none\n"));
+        for vk in [b'Q', b'E', 0x20] {
+            assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, Seat::AircraftPilot, false, false).buttons, 0);
+        }
+        let pad = keyboard_pad(&cfg, &[ks(0x10), ks(b'W'), ks(b'A'), ks(b'Q'), ks(b'G')], MB_LEFT, Seat::AircraftPilot, false, false);
+        assert_eq!((pad.buttons, pad.right_trigger, pad.left_x, pad.left_y), (RIGHT_SHOULDER | LEFT_STICK, 1.0, -1.0, 1.0));
     }
 
     #[test]
-    fn driving_handbrake_sends_a_normally_and_yields_to_x_in_cinematic_mode() {
+    fn frontend_has_priority_over_vehicle_and_on_foot_bindings() {
         use crate::vehicle::Seat;
-        let mut cfg = default_bindings();
-        cfg.buttons.push((b'G', X));
-        let space = [ks(0x20)];
-        // On foot: Space remains X.
-        assert_eq!(eval_buttons(&cfg, &space, 0, Seat::None, false, false, false), X);
-        // Normal driving: Space becomes A (Handbrake) and suppresses X.
-        assert_eq!(eval_buttons(&cfg, &space, 0, Seat::Driver, false, false, false), A);
-        // Normal driving with secondary X key held simultaneously: keeps both A and X.
-        let space_and_g = [ks(0x20), ks(b'G')];
-        assert_eq!(eval_buttons(&cfg, &space_and_g, 0, Seat::Driver, false, false, false), A | X);
-        // Cinematic camera in vehicle: Space yields back to X (Enable Auto Drive).
-        assert_eq!(eval_buttons(&cfg, &space, 0, Seat::Driver, true, false, false), X);
-        // Boats keep Space as X (boat-to-boat jump), never remapping to A handbrake.
-        assert_eq!(eval_buttons(&cfg, &space, 0, Seat::BoatDriver, false, false, false), X);
-        // Mouse4 bound to handbrake: stays LB on foot, pulls pure handbrake (A) while driving.
-        let mut mb_cfg = default_bindings();
-        mb_cfg.handbrake_vk = vec![0x05];
-        assert_eq!(eval_buttons(&mb_cfg, &[], MB_X1, Seat::None, false, false, false), LEFT_SHOULDER);
-        assert_eq!(eval_buttons(&mb_cfg, &[], MB_X1, Seat::Driver, false, false, false), A);
-        assert_eq!(eval_buttons(&mb_cfg, &[], MB_X1, Seat::BoatDriver, false, false, false), LEFT_SHOULDER);
+        let cfg = build_bindings(&parse_ini_text("jump=G,H\nconfirm=J,K\n"));
+        for seat in [Seat::None, Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
+            for vk in [b'G', b'H', 0x20] {
+                assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, seat, true, false).buttons, 0);
+            }
+            assert_eq!(keyboard_pad(&cfg, &[ks(b'J')], 0, seat, true, false).buttons, A);
+            assert_eq!(keyboard_pad(&cfg, &[ks(b'K')], 0, seat, true, false).buttons, A);
+            let bound = bound_keys_in_context(&cfg, seat, true);
+            assert_eq!(keys_of(&bound, larp_core::pad::PadControl::A), vec![b'J', b'K']);
+        }
     }
 
     #[test]
-    fn aircraft_pilot_uses_explicit_yaw_and_fire_bindings() {
+    fn shared_keys_activate_both_actions_without_stealing_or_fallbacks() {
+        let cfg = build_bindings(&parse_ini_text("jump=G,H\nmelee=G,H\na=A\nx=B\n"));
+        for vk in [b'G', b'H'] {
+            assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, crate::vehicle::Seat::None, false, false).buttons, A | X);
+        }
+        for vk in [0x20, b'R', b'A', b'B', 0x0D] {
+            assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, crate::vehicle::Seat::None, false, false).buttons, 0);
+        }
+    }
+
+    #[test]
+    fn native_prompts_follow_vehicle_context_and_left_handed_axes() {
+        use larp_core::pad::PadControl as C;
         use crate::vehicle::Seat;
-        let cfg = default_bindings();
-        // Q -> X (Yaw Left), suppressing on-foot RB shoot.
-        assert_eq!(eval_buttons(&cfg, &[ks(b'Q')], 0, Seat::AircraftPilot, false, false, false), X);
-        // E -> B (Yaw Right), suppressing on-foot D-Pad Right (Right Arrow still works).
-        assert_eq!(eval_buttons(&cfg, &[ks(b'E')], 0, Seat::AircraftPilot, false, false, false), B);
-        assert_eq!(eval_buttons(&cfg, &[ks(0x27)], 0, Seat::AircraftPilot, false, false, false), RIGHT);
-        // Space retains its configured X binding; aircraft fire has no hidden Space fallback.
-        assert_eq!(
-            eval_buttons(&cfg, &[ks(0x20)], 0, Seat::AircraftPilot, false, false, false),
-            X
-        );
-        // Unbound aircraft yaw restores raw on-foot keys.
-        let map = parse_ini_text("aircraft_yaw_left = none\naircraft_yaw_right = none\n");
-        let off = build_bindings(&map);
-        assert_eq!(eval_buttons(&off, &[ks(b'Q')], 0, Seat::AircraftPilot, false, false, false), RIGHT_SHOULDER);
-        assert_eq!(eval_buttons(&off, &[ks(b'E')], 0, Seat::AircraftPilot, false, false, false), 0);
-        assert_eq!(eval_buttons(&off, &[ks(0x20)], 0, Seat::AircraftPilot, false, false, false), A);
-        // Mouse4/Mouse5 yaw suppresses default LB/RB while piloting only.
-        let map_mb = parse_ini_text("aircraft_yaw_left = Mouse4\naircraft_yaw_right = Mouse5\n");
-        let mb = build_bindings(&map_mb);
-        assert_eq!(eval_buttons(&mb, &[], MB_X1, Seat::AircraftPilot, false, false, false), X);
-        assert_eq!(eval_buttons(&mb, &[], MB_X2, Seat::AircraftPilot, false, false, false), B);
-        assert_eq!(eval_buttons(&mb, &[], MB_X1, Seat::None, false, false, false), LEFT_SHOULDER);
-        assert_eq!(eval_buttons(&mb, &[], MB_X2, Seat::None, false, false, false), RIGHT_SHOULDER);
+        let cfg = build_bindings(&parse_ini_text("controller_layout=left_handed\nvehicle_fire=G,H\naircraft_fire=J,K\n"));
+        assert_eq!(keys_of(&bound_keys_in_context(&cfg, Seat::Driver, false), C::RightShoulder), vec![b'G', b'H']);
+        assert_eq!(keys_of(&bound_keys_in_context(&cfg, Seat::AircraftPilot, false), C::RightShoulder), vec![b'J', b'K']);
+        let bound = bound_keys_in_context(&cfg, Seat::None, false);
+        assert_eq!(keys_of(&bound, C::RightStickUp), vec![b'W']);
+        assert_eq!(keys_of(&bound, C::LeftStickUp), vec![b'I']);
+        let pad = keyboard_pad(&cfg, &[ks(b'W'), ks(b'I')], MB_LEFT, Seat::None, false, false);
+        assert_eq!((pad.left_y, pad.right_y, pad.left_trigger, pad.right_trigger), (1.0, 1.0, 1.0, 0.0));
     }
 
     #[test]
@@ -2263,15 +2177,6 @@ mod tests {
         assert!((dx.hypot(dy) - 1.0).abs() < 1e-5);
     }
     #[test]
-    fn regression_input_side_buttons_drive_triggers() {
-        let cfg = build_bindings(&parse_ini_text("accelerate = Mouse4\nbrake = Mouse5\n"));
-        let (mut buttons, mut lt, mut rt, mut y) = (0, 0.0, 0.0, 0.0);
-        apply_driving_overrides(&cfg, &[], MB_X1 | MB_X2, false, false,
-            &mut buttons, &mut lt, &mut rt, &mut y);
-        assert_eq!((lt, rt), (1.0, 1.0));
-    }
-
-    #[test]
     fn regression_input_jump_and_melee_coexist() {
         let cfg = build_bindings(&parse_ini_text("jump = SPACE\nmelee = Mouse4\nweapon_wheel=none\n"));
         assert!(cfg.buttons.contains(&(0x20, A)));
@@ -2281,11 +2186,8 @@ mod tests {
     #[test]
     fn regression_input_wheel_neutralizes_vehicle_lean() {
         let cfg = build_bindings(&HashMap::new());
-        let (mut buttons, mut lt, mut rt, mut y) = (0, 0.0, 0.0, 0.0);
-        apply_driving_overrides(&cfg, &[ks(0x10), ks(b'W')], 0, true, false,
-            &mut buttons, &mut lt, &mut rt, &mut y);
-        assert_eq!(y, 0.0);
-        assert_eq!(rt, 1.0);
+        let pad = keyboard_pad(&cfg, &[ks(0x10), ks(b'W')], 0, crate::vehicle::Seat::Driver, false, true);
+        assert_eq!((pad.left_y, pad.right_trigger), (0.0, 1.0));
     }
 
     #[test]
@@ -2329,16 +2231,86 @@ mod tests {
     }
 
     #[test]
-    fn regression_input_wheel_preserves_normal_buttons_for_all_vehicle_seats() {
+    fn regression_input_wheel_preserves_context_bindings_without_hidden_keys() {
         use crate::vehicle::Seat;
-        let cfg = build_bindings(&parse_ini_text(""));
+        let cfg = build_bindings(&parse_ini_text("cover=G,H\nvehicle_fire=Mouse1,Mouse5\naircraft_fire=Mouse1,Mouse5\n"));
         for seat in [Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
-            for (vk, expected) in [(0x10, super::super::LEFT_STICK), (0x11, super::super::B),
-                (0x20, super::super::A), (b'Q', super::super::RIGHT_SHOULDER), (b'E', super::super::RIGHT)] {
-                let keys = [ks(vk)];
-                assert_ne!(eval_buttons(&cfg, &keys, 0, seat, false, false, true) & expected, 0,
-                    "wheel must preserve normal {vk} in {seat:?}");
+            for radial in [false, true] {
+                for vk in [b'G', b'H', b'Q', 0x20] {
+                    assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, seat, false, radial).buttons & RIGHT_SHOULDER, 0);
+                }
+                for mb in [MB_LEFT, MB_X2] {
+                    assert_ne!(keyboard_pad(&cfg, &[], mb, seat, false, radial).buttons & RIGHT_SHOULDER, 0);
+                }
             }
+        }
+    }
+
+    #[test]
+    fn every_context_limits_all_24_native_channels_to_two_alternatives() {
+        use crate::vehicle::Seat;
+        for layout in ["default", "classic", "left_handed"] {
+            let mut entries = parse_ini_text(&format!("controller_layout={layout}\nfocus=K\na=K\nlt=K\n"));
+            for control in CONTROLS { entries.insert(control.key.to_owned(), "G,G,H,J".to_owned()); }
+            let cfg = build_bindings(&entries);
+            for seat in [Seat::None, Seat::Passenger, Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
+                for frontend in [false, true] {
+                    let bound = bound_keys_in_context(&cfg, seat, frontend);
+                    assert_eq!(bound.len(), 24);
+                    let mut seen = Vec::new();
+                    for (channel, keys) in bound {
+                        assert!(!seen.contains(&channel), "duplicate native channel: {channel:?}");
+                        seen.push(channel);
+                        assert_eq!(keys, vec![b'G', b'H'], "{layout}, {seat:?}, {frontend}, {channel:?}");
+                    }
+                    // Neither the third alternative nor a legacy alias may produce input.
+                    for radial in [false, true] {
+                        assert_eq!(keyboard_pad(&cfg, &[ks(b'J'), ks(b'K')], 0, seat, frontend, radial), PadState::default());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clearing_all_actions_is_neutral_even_with_legacy_keys_and_all_buttons_held() {
+        use crate::vehicle::Seat;
+        for layout in ["default", "classic", "left_handed"] {
+            // Empty and invalid canonical values must also suppress aliases/defaults.
+            for value in ["none", "", "not-a-key"] {
+                let mut text = format!("controller_layout={layout}\nfocus=CapsLock\na=G\nb=G\nx=G\ny=G\nlt=G\nrt=G\nlb=G\nrb=G\nls=G\nrs=G\nreload=G\npause=G\nmap=G\ninteract=G\n");
+                for control in CONTROLS { text.push_str(&format!("{}={value}\n", control.key)); }
+                let cfg = build_bindings(&parse_ini_text(&text));
+                let held: Vec<_> = (1..=255).map(ks).collect();
+                for seat in [Seat::None, Seat::Passenger, Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
+                    for frontend in [false, true] {
+                        assert!(bound_keys_in_context(&cfg, seat, frontend).iter().all(|(_, keys)| keys.is_empty()));
+                        for radial in [false, true] {
+                            assert_eq!(keyboard_pad(&cfg, &held, MB_LEFT | MB_RIGHT | MB_MIDDLE | MB_X1 | MB_X2,
+                                seat, frontend, radial), PadState::default(), "{layout}, {seat:?}, {value}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn binding_slots_replace_clear_and_coalesce_without_a_third_binding() {
+        assert_eq!(replace_binding_slot([Some(b'G'), Some(b'H')], 0, Some(b'J')), vec![b'J', b'H']);
+        assert_eq!(replace_binding_slot([Some(b'G'), Some(b'H')], 1, Some(b'G')), vec![b'G']);
+        assert_eq!(replace_binding_slot([Some(b'G'), Some(b'H')], 0, None), vec![b'H']);
+        assert!(replace_binding_slot([Some(b'G'), None], 0, None).is_empty());
+        assert_eq!(replace_binding_slot([Some(0x10), None], 1, Some(0xA1)), vec![0x10]);
+    }
+
+    #[test]
+    fn documented_example_matches_reset_defaults_and_contains_every_action_once() {
+        let example = include_str!("../../../../../docs/controls.example.ini");
+        let parsed = parse_ini_text(example);
+        assert_eq!(parsed, parse_ini_text(&default_controls_ini_text()));
+        for control in CONTROLS {
+            assert_eq!(example.lines().filter(|line| line.split_once('=').is_some_and(|(k, _)| k.trim() == control.key)).count(), 1);
         }
     }
 

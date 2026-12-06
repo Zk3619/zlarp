@@ -17,7 +17,7 @@
 
 ## 2. Environment Variables (`LARP_*`)
 
-Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe run`):
+Set these in `Larp\scripts\runtime\launch.ps1` (or in your shell before running `larp.exe run`):
 
 ### Input, Mouse & DualSense
 | Variable | Values | Default | Description |

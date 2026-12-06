@@ -109,6 +109,10 @@ impl Opt {
     fn display_text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
+            None if matches!(self.def.key, "frame_rate" | "sync_interval") => {
+                let value = if self.def.key == "frame_rate" { "menu.choice.unlimited" } else { "menu.choice.off" };
+                format!("{} ({})", larp_core::i18n::text("menu.value.default"), larp_core::i18n::text(value))
+            }
             None if let Some(ours) = self.def.target.layer_default() => {
                 let default_word = larp_core::i18n::text("menu.value.default");
                 let ours_label = match self.def.target {
@@ -125,7 +129,7 @@ impl Opt {
             None => {
                 let title_word = larp_core::i18n::text("menu.value.title");
                 match self.title {
-                    Some(v) => format!("{title_word} ({})", self.number(v)),
+                    Some(v) => format!("{title_word} ({})", display_choice(self.def.target, &self.number(v))),
                     None => title_word.to_owned(),
                 }
             }
@@ -193,6 +197,10 @@ fn effective_block_value(
 ) -> Option<f64> {
     if explicit.is_some() {
         return explicit;
+    }
+    // Remove both the title's saved cap and its refresh-derived cap by default.
+    if matches!(key, "frame_rate" | "sync_interval") {
+        return Some(0.0);
     }
     if key == "taa" && external_upscaler_active && !keep_taa {
         return Some(0.0);
@@ -269,12 +277,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     };
     let value = match s.target {
         Target::UpscalerScale => parse_upscaler_scale(s, &text),
-        Target::Field { .. } => text
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|r| (1..=1000).contains(r))
-            .map(f64::from),
+        Target::Field { .. } => s.choices.iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value)
+            .or_else(|| text.trim().parse::<u32>().ok()
+                .filter(|r| *r <= 1000).map(f64::from)),
         // One of the option's own values, by its text, or its number; off
         // also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
@@ -383,11 +390,12 @@ fn ours(target: Target, value: Option<f64>) {
 }
 
 fn display_choice(target: Target, text: &str) -> String {
-    if target == Target::Language {
+    if target == Target::Language && text != "auto" {
         return larp_core::i18n::language_name(text).unwrap_or(text).to_owned();
     }
     let key = match text {
         "off" => Some("menu.choice.off"),
+        "unlimited" => Some("menu.choice.unlimited"),
         "on" => Some("menu.choice.on"),
         "low" => Some("menu.choice.low"),
         "medium" => Some("menu.choice.medium"),
@@ -912,7 +920,11 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match effective_block_value(o.def.key, o.written(), external_upscaler, keep_taa) {
+        let effective = effective_block_value(o.def.key, o.written(), external_upscaler, keep_taa);
+        if o.def.key == "sync_interval" {
+            larp_gpu::set_sync_interval(effective.unwrap_or(was) as u32);
+        }
+        match effective {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
@@ -1150,6 +1162,17 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_display_timing_is_uncapped_and_explicit_limits_win() {
+        for key in ["frame_rate", "sync_interval"] {
+            assert_eq!(effective_block_value(key, None, false, false), Some(0.0));
+            assert_eq!(effective_block_value(key, Some(2.0), false, false), Some(2.0));
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let choice = parse(def, "0").flatten().expect("off/unlimited choice");
+            assert_eq!(def.choices[choice].value, 0.0);
+        }
+    }
 
     fn scale_from_env(value: &str) -> Option<(String, f64)> {
         let def = SETTINGS.iter().find(|s| s.target == Target::UpscalerScale).unwrap();

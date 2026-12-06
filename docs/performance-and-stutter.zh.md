@@ -112,7 +112,7 @@
 
 8 ms 可以作为针对首次 PSO 等待的对照试验，但现有实现**不是整帧 8 ms 上限**：符合条件的首次请求在游戏线程间共享等待额度，超时可能跳过绘制；同一管线后续请求恢复正常等待，甚至可能发生在同一帧。计算管线与已识别的持久结果／烘焙管线不适用。文件读取、游戏任务、GPU 等待和所有驱动创建不会因此受限，单纯超时也不能提供画面正确的替代 PSO。微软的[管线状态缓存示例](https://learn.microsoft.com/en-us/samples/microsoft/directx-graphics-samples/d3d12-pipeline-state-cache-sample-win32/)使用预备的通用着色器，在专用 PSO 异步编译期间承担绘制；zlarp 目前没有实现这种替代路径。等待预算继续默认关闭。
 
-[运行包启动脚本](launchers/launch.ps1) 新增显式参数，在清理继承的 `LARP_*` 变量之后应用。以下命令均使用 **`bin/larp.exe` 正式版**，不加 `-Diagnostics`：
+[运行包启动脚本](../scripts/runtime/launch.ps1) 新增显式参数，在清理继承的 `LARP_*` 变量之后应用。以下命令均使用 **`bin/larp.exe` 正式版**，不加 `-Diagnostics`：
 
 ```cmd
 rem 正式版基线：停顿 1 秒后报告，3 秒后抓取线程栈。
@@ -191,7 +191,7 @@ cargo build --release -p larp
 
    诊断会带来额外开销；基线和调优结果必须使用同一种构建及诊断开关。普通 release 构建即使设置 `LARP_LOG`，也不会输出 debug 级别报告；持续数秒的管线等待摘要现已提升为 info 级别。
 
-   对配套 Series X/S 运行包，[启动脚本模板](launchers/launch.ps1) 新增 `-Diagnostics` 和 `-ValidateOnly`。将模板放入 `bin`，正式版保留为 `larp.exe`，诊断版复制为 `larp-diagnostics.exe`。执行 `series-x.cmd -Diagnostics` 会选择诊断版，并在清理继承变量**之后**设置针对 GPU / 流送的过滤器。日志使用唯一文件名，并保存设置和二进制哈希；`-ValidateOnly` 仅检查选择结果，不启动游戏。普通 `series-x.cmd` 使用正式版。缩小后的过滤器避免首轮捕获中大量音频逐流 debug 输出。
+   对配套 Series X/S 运行包，[启动脚本模板](../scripts/runtime/launch.ps1) 新增 `-Diagnostics` 和 `-ValidateOnly`。将模板放入 `Larp/scripts/runtime/` 并更新根部启动入口，正式版保留为 `bin/larp.exe`，诊断版复制为 `bin/larp-diagnostics.exe`。执行 `series-x.cmd -Diagnostics` 会选择诊断版，并在清理继承变量**之后**设置针对 GPU / 流送的过滤器。日志使用唯一文件名，并保存设置和二进制哈希；`-ValidateOnly` 仅检查选择结果，不启动游戏。普通 `series-x.cmd` 使用正式版。缩小后的过滤器避免首轮捕获中大量音频逐流 debug 输出。
 4. 根据卡顿发生时间，核对通常约每五秒输出的活动报告：
    - `dstorage waits`：排队和 Submit 到状态完成的中位数 / p99 / 最差等待、等待 / 运行请求数、暂存空间不足和补位次数。工作线程仍有余力但暂存压力高、等待长，提示调度或容量可能受限；计数本身不能直接证明原因。
    - `dstorage time per request`：读取、inflate、BCPack 解包、写入和缓存阶段。这里累计多个线程的工作时间，不等于帧时间。

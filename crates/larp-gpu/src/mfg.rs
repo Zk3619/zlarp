@@ -650,28 +650,19 @@ pub(crate) fn status_note_with(
     if !enabled && !external {
         return None;
     }
-    if external {
-        return Some("MFG Unlocker: external DLL active.".to_owned());
-    }
-    match arch {
-        Arch::Ada => {
-            if gate_patched && !gate_missing {
-                Some("Built-in MFG Unlocker active (Ada gate patched, up to 6x).".to_owned())
-            } else if gate_missing {
-                Some(
-                    "MFG Unlocker: DLSS-G provider gate missing or validation failed; held at 2x (use a compatible DLSS-G 310.7+ provider)."
-                        .to_owned(),
-                )
-            } else {
-                Some("MFG Unlocker: awaiting a verified Ada provider; held at 2x.".to_owned())
-            }
+    let key = if external {
+        "status.mfg_external"
+    } else {
+        match arch {
+            Arch::Ada if gate_missing => "status.mfg_gate_missing",
+            Arch::Ada if gate_patched => "status.mfg_ada_active",
+            Arch::Ada => "status.mfg_ada_pending",
+            Arch::Blackwell => "status.mfg_blackwell",
+            Arch::AmpereTuring => "status.mfg_legacy",
+            Arch::Other => "status.mfg_active",
         }
-        Arch::Blackwell => Some("Built-in MFG Unlocker active (Blackwell native, up to 6x).".to_owned()),
-        Arch::AmpereTuring => {
-            Some("Built-in MFG Unlocker active (RTX 30/20 requires external mfg\\winmm.dll for DLSS-G).".to_owned())
-        }
-        Arch::Other => Some("Built-in MFG Unlocker active.".to_owned()),
-    }
+    };
+    Some(larp_core::i18n::text(key).to_owned())
 }
 
 /// Optional status note for the overlay menu explaining Ada 2x hold or active unlocker state.
@@ -885,10 +876,10 @@ mod tests {
         assert_eq!(status_note_with(Arch::Blackwell, false, false, false, false), None);
         assert_eq!(
             status_note_with(Arch::Ada, true, false, false, true).as_deref(),
-            Some("MFG Unlocker: DLSS-G provider gate missing or validation failed; held at 2x (use a compatible DLSS-G 310.7+ provider).")
+            Some(larp_core::i18n::text("status.mfg_gate_missing"))
         );
-        assert!(status_note_with(Arch::Ada, true, false, false, false).unwrap().contains("held at 2x"));
-        assert!(status_note_with(Arch::Ada, true, false, true, true).unwrap().contains("held at 2x"));
+        assert!(status_note_with(Arch::Ada, true, false, false, false).unwrap() == larp_core::i18n::text("status.mfg_ada_pending"));
+        assert!(status_note_with(Arch::Ada, true, false, true, true).unwrap() == larp_core::i18n::text("status.mfg_gate_missing"));
         assert!(status_note_with(Arch::Ada, true, false, true, false).is_some());
         assert!(status_note_with(Arch::Blackwell, true, false, false, false).is_some());
         assert!(status_note_with(Arch::AmpereTuring, false, true, false, false).is_some());

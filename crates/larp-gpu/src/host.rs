@@ -12814,14 +12814,41 @@ fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
     if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
 }
 
-/// The flags of a present at interval 0 ([`TEARING`]).
-pub(crate) fn present_flags() -> DXGI_PRESENT {
-    // ALLOW_TEARING is illegal in exclusive fullscreen, including when
-    // larp's generated frames are presented by the pacer thread.
-    if TEARING.load(Ordering::Relaxed) && !EXCLUSIVE.load(Ordering::Acquire) {
-        DXGI_PRESENT_ALLOW_TEARING
-    } else {
-        DXGI_PRESENT(0)
+static SYNC_INTERVAL: AtomicU32 = AtomicU32::new(0);
+
+/// Vertical refresh intervals per present; zero disables vertical sync.
+pub fn set_sync_interval(interval: u32) {
+    SYNC_INTERVAL.store(interval.min(4), Ordering::Relaxed);
+}
+
+fn presentation_parameters(interval: u32, capable: bool, exclusive: bool) -> (u32, DXGI_PRESENT) {
+    let flags = if interval == 0 && capable && !exclusive { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
+    (interval, flags)
+}
+
+/// Read the interval once so a simultaneous menu edit cannot pair a nonzero
+/// interval with ALLOW_TEARING. Used by both normal and generated frames.
+pub(crate) fn present_parameters() -> (u32, DXGI_PRESENT) {
+    let interval = SYNC_INTERVAL.load(Ordering::Relaxed);
+    presentation_parameters(interval, TEARING.load(Ordering::Relaxed), EXCLUSIVE.load(Ordering::Acquire))
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[test]
+    fn tearing_is_only_legal_without_vsync_outside_exclusive() {
+        assert_eq!(presentation_parameters(0, true, false), (0, DXGI_PRESENT_ALLOW_TEARING));
+        assert_eq!(presentation_parameters(0, false, false), (0, DXGI_PRESENT(0)));
+        assert_eq!(presentation_parameters(0, true, true), (0, DXGI_PRESENT(0)));
+        for interval in 1..=4 {
+            for capable in [false, true] {
+                for exclusive in [false, true] {
+                    assert_eq!(presentation_parameters(interval, capable, exclusive), (interval, DXGI_PRESENT(0)));
+                }
+            }
+        }
     }
 }
 
@@ -13691,7 +13718,8 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
-                presented(p.swap_chain.Present(0, present_flags()));
+                let (interval, flags) = present_parameters();
+                presented(p.swap_chain.Present(interval, flags));
                 if streamline {
                     crate::slfg::after_present();
                 }
@@ -14240,7 +14268,7 @@ impl Host {
             };
             if asked.is_ok() && options.GPUUploadHeapSupported.as_bool() {
                 tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
-                crate::nvapi::note_status("D3D12 GPU_UPLOAD already active (CVV not needed)");
+                crate::nvapi::note_status(crate::nvapi::ProbeStatus::GpuUpload);
                 Some(Kind::GpuUpload)
             } else if self.is_discrete_nvidia()
                 && let Some(total) = crate::nvapi::cpu_visible_vidmem(&self.device)
@@ -14253,7 +14281,7 @@ impl Host {
                         cvv_mib = mib,
                         "card memory the CPU maps"
                     );
-                    crate::nvapi::note_status(format!("active: NVAPI CVV ({mib} MiB BAR1)"));
+                    crate::nvapi::note_status(crate::nvapi::ProbeStatus::Cvv(mib));
                     Some(Kind::Cvv)
                 } else {
                     let mib = total >> 20;
@@ -14262,12 +14290,12 @@ impl Host {
                         cvv_mib = mib,
                         "card memory the CPU maps (NVAPI CVV is not larger than 256 MiB)"
                     );
-                    crate::nvapi::note_status(format!("inactive: BAR1 only {mib} MiB (needs > 256 MiB)"));
+                    crate::nvapi::note_status(crate::nvapi::ProbeStatus::SmallBar(mib));
                     None
                 }
             } else {
                 tracing::info!(supported = false, "card memory the CPU maps");
-                crate::nvapi::note_status("off or unavailable");
+                crate::nvapi::note_status(crate::nvapi::ProbeStatus::Unavailable);
                 None
             }
         }))?;

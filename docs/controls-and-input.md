@@ -28,49 +28,32 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 
 Set **F10 → Controls → Controller layout** (or `controller_layout=default|classic|left_handed`) to match the game’s native **on-foot** controller preset. This is an explicit setting, not automatic detection. Shift stays sprint, Space stays jump and Ctrl stays crouch. Classic sends A/X/LS for these actions; Default sends LS/A/B; Left-handed sends RS/A/B and exchanges movement/camera sticks plus aim/fire triggers. Menu confirmation remains Enter/Backspace.
 
-### Default PC Keyboard & Mouse Bindings
+### Ordered Action Bindings
 
-| Action | Default Key / Mouse Button | Xbox Equivalent |
-|---|---|---|
-| **Move / Steer** | `W` `A` `S` `D` | Left Stick |
-| **Camera Look / Aim** | **Mouse Movement** *(or `I` `J` `K` `L`)* | Right Stick |
-| **Shoot / Accelerate (Gas)** | **Left Mouse Button** *(or `X`)* | Right Trigger (`RT`) |
-| **Aim / Brake / Reverse** | **Right Mouse Button** *(or `Z`)* | Left Trigger (`LT`) |
-| **Sprint** | `Left Shift` | Left Stick Click (`L3`) |
-| **Confirm / Accept** | `Enter` | `A` |
-| **Jump** | `Space` | `A` |
-| **Reload (contextual)** | `R` | `X` |
-| **Cancel / Back** | `Backspace` | `B` |
-| **Enter / Exit Vehicle** | `F` | `Y` |
-| **Interact / Context** | `E` | D-Pad Right |
-| **Weapon Wheel** | `Tab` / **Mouse Side Button 4** | Left Bumper (`LB`) |
-| **Take Cover** | `Q` / **Mouse Side Button 5** | Right Bumper (`RB`) |
-| **Cycle Weapons / D-Pad Left-Right** | **Mouse Scroll Wheel** | D-Pad Left / Right |
-| **Crouch / Stealth** | `Left Ctrl` | `B` |
-| **Look Behind** | `C` / **Middle Mouse Click** | Right Stick Click (`R3`) |
-| **Phone / D-Pad** | `1` `2` `3` `4` *(or Arrow Keys)* | D-Pad Up / Down / Left / Right |
-| **Camera Mode / View** | `V` | View / Select |
-| **Pause / Map** | `Esc` / `P` / `M` | Menu / Start |
-| **Larp Settings Menu** | **`F10`** | — |
-| **Larp Performance Overlay** | **`F9`** | — |
-| **Borderless Window Toggle** | **`Alt + Enter`** | — |
+The complete [native controller behavior inventory and PC mapping](native-controller-controls.zh-CN.md) covers all 24 native channels, three on-foot presets and the eight supplied contextual previews. F10 lists actions in this order: on-foot/contextual actions, shared navigation and frontend menus, land/water/bicycle, aircraft, additional shortcuts. Both menu styles expose the same action catalogue.
+
+Each action accepts **up to two alternative keys**, including movement and triggers. Actions may share a key; duplicate alternatives within an action collapse to one. Rebinding replaces that slot, and clearing both slots leaves the action unbound. Enter/Backspace are frontend confirmation/back only. There are no extra 1–4, P/M, side-button, cinematic or vehicle firing fallbacks.
+
+Default on-foot keys are WASD movement, mouse/IJKL camera, Shift run/fast swim, Space jump/climb/block/surface/open parachute, Ctrl rest/crouch while aiming, F interact/enter, R melee, Q/Mouse5 cover/dive, Tab/Mouse4 equipment, C/Mouse3 look behind, Mouse2/Z aim and Mouse1/X fire. The game's context determines the behavior of each native button; the inventory documents those meanings without inventing separate game actions.
 
 ### Vehicle Controls
-- **Keyboard driving** is enabled by default on verified build 1.0.2.1. Land vehicles and boats use `W` / `S` for gas and brake/reverse, and `Shift` / `Ctrl` to lean. Land vehicles use `Space` for handbrake (`A`); boats keep the configured on-foot jump button (Classic X; Default/Left-handed A). Outside a radial wheel, LMB fires `RB` and RMB does not force `LB`. In Cinematic Camera, mouse buttons retain `LT` / `RT` and `Space` retains that jump button. Aircraft use `Q` / `E` for yaw (`X` / `B`), with `Space` as the `RB` firing fallback when Q takes the default firing key.
-- Set `keyboard_driving = 0` in `controls.ini` or `LARP_KEYBOARD_DRIVING=0` to disable it. An explicit INI setting takes priority. Both F10 menu styles can change it immediately; `F5` temporarily restores on-foot bindings. Existing explicit `0` settings are preserved. Unsupported builds show unavailable rather than promising a restart will enable the feature.
-- **No vehicle camera auto-center** (`vehicle_auto_center = 0`, or `LARP_VEHICLE_AUTO_CENTER=0`): in a vehicle the camera stays where you left it.
 
-Both need build 1.0.2.1 (checked at start). The radial-wheel context fix also requires the direct-camera hook; while a wheel is open, ordinary button actions return and vehicle lean is neutralized. See the [input integration record](input-integration-2026-12-06.md) for sources, validation and remaining hardware checks.
+With keyboard driving enabled, land/water vehicles and bicycles use W/S for RT/LT, A/D for steering, Shift/Ctrl for the movement stick's up/down, Space for A (handbrake/bicycle sprint), H for B (lights/dodge/bicycle jump), R for X, F for Y, E for horn/boost/bell, LMB for RB firing, Tab/Mouse4 for LB equipment and C/Mouse3 for looking behind. Aircraft have their own rows: Shift/Ctrl acceleration/deceleration, WASD pitch/roll, Q/E yaw, G landing gear, LMB fire, F exit, Tab/Mouse4 equipment and C/Mouse3 look behind. Aircraft A is explicitly unbound because its preview lists no behavior.
 
-Vehicle actions across non-classic native presets, and contextual reload while aiming, still need in-game acceptance. The layout selector is based on the supplied on-foot controller diagrams.
+These maps replace the complete on-foot map. Cinematic mode and radial wheels keep the selected context's button/trigger bindings; vehicle movement-stick input is neutral while a radial wheel is open. The common navigation and camera rows remain available. Prompt labels come from the same active map as actual input.
+
+Vehicle and frontend detection require verified build 1.0.2.1. Passenger/scripted seats use the on-foot map. F5 temporarily selects the on-foot map; keyboard_driving=0 disables vehicle map selection. The layout selector applies to on-foot presets; the supplied vehicle previews define fixed vehicle channels. Live acceptance of game-specific behavior remains necessary.
+
+Vehicle camera auto-centering can be disabled with vehicle_auto_center=0 or LARP_VEHICLE_AUTO_CENTER=0. An explicit INI value takes priority over the environment setting.
 
 ### Customizing Keybinds & Sensitivity (`controls.ini`)
-`controls.ini` is **optional** (defaults work automatically without creating it). To customize bindings or sensitivity:
-1. Copy [`docs/controls.example.ini`](controls.example.ini) into your main **`Larp\`** folder and rename it to **`controls.ini`** (next to `options.ini`).
-2. Edit any key or sensitivity value and restart the game.
+
+The file is optional. Copy [controls.example.ini](controls.example.ini) beside options.ini as controls.ini and restart for external edits. In F10 → Controls, choose an action, select primary/secondary with Left/Right, press Enter and then the desired key; during capture, Delete clears the selected slot and Esc cancels. Live edits save immediately. Both reset commands use the documented catalogue defaults while retaining the selected native layout and keyboard-driving preference.
+
+Comma-separated values are alternatives, not combinations: `vehicle_fire = Mouse1, Mouse4`. At most the first two distinct valid keys are used. Setting `vehicle_fire = none` clears it even if legacy settings remain. Canonical action names take precedence over older aliases; see the inventory's migration notes. Mouse movement and the world map's pointer gestures remain direct mouse interactions, separate from the two keyboard/button slots.
 
 ### Showing PC Key-Cap Button Prompts In-Game
-With `LARP_PROMPTS=auto` (the default), the recognised icon movie keeps its native controller shapes and adds a keyboard palette. Each supported icon request uses the current bindings and input activity. Disabling keyboard/mouse in F10, or returning to controller input, selects the native icon again; the hook restores the caller’s original icon number after each call. A prompt already on screen may wait for the game’s next redraw. PlayStation native symbols are selected when a PlayStation controller is detected at startup. Animated prompts outside this movie remain native. To explicitly enable the keyboard palette, set in `Larp\bin\launch.ps1`:
+With `LARP_PROMPTS=auto` (the default), the recognised icon movie keeps its native controller shapes and adds a keyboard palette. Each supported icon request uses the current bindings and input activity. Disabling keyboard/mouse in F10, or returning to controller input, selects the native icon again; the hook restores the caller’s original icon number after each call. A prompt already on screen may wait for the game’s next redraw. PlayStation native symbols are selected when a PlayStation controller is detected at startup. Animated prompts outside this movie remain native. To explicitly enable the keyboard palette, set in `Larp\scripts\runtime\launch.ps1`:
 ```powershell
 $env:LARP_PROMPTS = 'keys'
 ```
@@ -85,7 +68,7 @@ Enhanced `larp.exe` includes **native HID support** over **both USB and Bluetoot
 2. Connect your DualSense or DualShock 4 via USB or Bluetooth and launch `series-s.cmd` or `series-x.cmd`.
 3. **PlayStation Prompts** (`Cross`, `Circle`, `Square`, `Triangle`, `L1`–`R2`, `Touchpad`) activate **automatically** when `LARP_PROMPTS=auto` detects a PlayStation controller.
 4. **Adaptive Triggers** (`LARP_DS_TRIGGERS=1`) are enabled by default in `launch.ps1`.
-5. **Optional Customization** (in `Larp\bin\launch.ps1`):
+5. **Optional Customization** (in `Larp\scripts\runtime\launch.ps1`):
    - `$env:LARP_DS_LIGHTBAR = 'FF0080'` (hex RGB color, or `'off'` to turn off the LED bar)
    - `$env:LARP_DS_TRIGGER_RUMBLE = '1'` (mirrors game rumble motors onto adaptive triggers)
    - `$env:LARP_PROMPTS = 'xbox'` (if you prefer Xbox ABXY icons on a PlayStation pad)
