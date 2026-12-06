@@ -146,3 +146,5 @@ Larp does not require an external launcher, but if you want to build and launch 
    }
    ```
 4. Note that when launching outside `Larp\bin\`, you must also point `LARP_SHADER_REPLACE`, `LARP_DLSS_PATH`, and `LARP_FSR_PATH` to the folders from the Larp runtime package.
+
+When no stream budget is explicitly configured, cards below 10 GiB dedicated VRAM automatically use one third of the smaller physical VRAM/process budget, aligned to 64 KiB. An 8 GiB card with sufficient process budget therefore gets about 2731 MiB; a configured 2500 MiB remains an explicit choice.

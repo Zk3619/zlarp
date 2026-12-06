@@ -67,6 +67,8 @@ fn mfg_candidates() -> Vec<PathBuf> {
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("larp").join("mfg"));
         dirs.push(local.join("darner").join("mfg"));
+        dirs.push(local.join("larp").join("mfg-unlocker"));
+        dirs.push(local.join("darner").join("mfg-unlocker"));
     }
     dirs.into_iter()
         .flat_map(|dir| [dir.join("winmm.dll"), dir.join("MFGUnlocker.dll")])
@@ -179,6 +181,11 @@ pub fn load_mfg() {
         tracing::warn!("{}", fg_warning(missing, streamline.as_ref().err(), &searched));
     }
     let Some(dll) = dll else { return };
+    if streamline.is_err() && !backend_named {
+        tracing::warn!(path = %dll.display(),
+            "MFG Unlocker DLL not loaded because Streamline runtime is missing (avoids 0xBAD00001 on NGX)");
+        return;
+    }
     match load_library(&dll) {
         Ok(()) => {
             if choice.streamline
@@ -191,6 +198,9 @@ pub fn load_mfg() {
                 );
             }
             larp_hle::mfg::set_external_loaded(true);
+            if matches!(larp_hle::mfg::arch(), larp_hle::mfg::Arch::AmpereTuring) {
+                tracing::warn!("external MFG Unlocker: RTX 20/30 NGX detours may break DLSS upscaling (0xBAD00004); disable the unlocker for native DLSS upscaling");
+            }
             tracing::info!(path = %dll.display(), "MFG Unlocker loaded (Backspace opens its menu)");
             eprintln!("{}", larp_core::i18n::format("mods.mfg.loaded", &[&dll.display()]));
         }
@@ -264,13 +274,13 @@ pub fn load_mods() {
     }
 }
 
-/// Loads `winmm.dll` (a proxy beside `larp.exe`, else Windows' own), MFG
-/// Unlocker and `mods\`, in that order. `host` (from `host_name::apply`,
+/// Loads MFG Unlocker, `winmm.dll` (a proxy beside `larp.exe`, else Windows' own),
+/// and `mods\`, in that order. `host` (from `host_name::apply`,
 /// called before anything else that can load a mod) is dropped, and the main
 /// module's real name back, when they are loaded.
 pub fn load_all(host: crate::host_name::Guard) {
-    load_winmm(host.shown_as());
     load_mfg();
+    load_winmm(host.shown_as());
     load_mods();
     drop(host);
 }

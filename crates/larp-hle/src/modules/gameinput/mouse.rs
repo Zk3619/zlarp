@@ -7,6 +7,8 @@
 //! - Natural PC GTA keybinds + customizable `controls.ini` beside `larp`
 //! - Auto cursor capture on window click (when in `mnk` mode or no controller used),
 //!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
+//! - While captured, the OS cursor is centre-locked (`ClipCursor` 1×1) so relative
+//!   Raw Input look does not stall at the window edges (#1063)
 //! - On the world map the mouse is let go and drives the map (`crate::mapmouse`:
 //!   click = waypoint, drag = pan, wheel = zoom); it is taken back when the map closes
 
@@ -454,6 +456,38 @@ fn parse_ini_text(text: &str) -> HashMap<String, String> {
     custom
 }
 
+/// The text of the `controls.ini` at `path`, or none when it cannot be read:
+/// UTF-16 by its byte order mark (LE or BE), else UTF-8 with any byte that
+/// is not (a code page's accented letter in a comment) replaced. The keys
+/// and values are ASCII, so no binding is lost to the encoding.
+#[cfg(test)]
+fn read_controls(path: &Path) -> Option<String> {
+    editable_controls(path).ok().flatten()
+}
+
+fn editable_controls(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(decode_controls(&bytes))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A `controls.ini`'s bytes as text, as [`read_controls`] decodes them.
+pub(crate) fn decode_controls(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
+        let words = rest.chunks_exact(2).map(|c| word([c[0], c[1]]));
+        char::decode_utf16(words)
+            .map(|c| c.unwrap_or('\u{FFFD}'))
+            .collect()
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 fn key_held(keys: &[KeyState], vk: u8) -> bool {
     // `gameinput::host::keys()` intentionally omits generic VK_SHIFT/CONTROL/MENU
     // (0x10..=0x12) and reports left/right virtual keys (0xA0..=0xA5) instead.
@@ -468,6 +502,7 @@ fn key_held(keys: &[KeyState], vk: u8) -> bool {
 struct LiveStore {
     path: PathBuf,
     raw_text: String,
+    read_error: Option<String>,
     entries: HashMap<String, String>,
     bindings: Arc<Bindings>,
     sens: f32,
@@ -702,6 +737,7 @@ fn store() -> &'static Mutex<LiveStore> {
         let mut custom: HashMap<String, String> = HashMap::new();
         let mut raw_text = String::new();
         let mut loaded_path: Option<PathBuf> = None;
+        let mut read_error = None;
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(explicit) = std::env::var("LARP_CONTROLS_INI") {
             let trimmed = explicit.trim();
@@ -724,16 +760,21 @@ fn store() -> &'static Mutex<LiveStore> {
         let mut tried: Vec<String> = Vec::new();
         for path in &candidates {
             tried.push(path.display().to_string());
-            if let Ok(text) = std::fs::read_to_string(path) {
-                custom = parse_ini_text(&text);
-                raw_text = text;
-                loaded_path = Some(path.clone());
-                tracing::info!(
-                    path = %path.display(),
-                    entries = custom.len(),
-                    "loaded custom controls.ini"
-                );
-                break;
+            match editable_controls(path) {
+                Ok(Some(text)) => {
+                    custom = parse_ini_text(&text);
+                    raw_text = text;
+                    loaded_path = Some(path.clone());
+                    tracing::info!(path = %path.display(), entries = custom.len(), "loaded custom controls.ini");
+                    break;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    loaded_path = Some(path.clone());
+                    read_error = Some(format!("{}: {e}", path.display()));
+                    tracing::warn!(path = %path.display(), %e, "controls.ini not read; edits disabled to preserve existing file");
+                    break;
+                }
             }
         }
         if custom.is_empty() {
@@ -787,6 +828,7 @@ fn store() -> &'static Mutex<LiveStore> {
         let live = LiveStore {
             path: loaded_path.unwrap_or_else(default_controls_save_path),
             raw_text,
+            read_error,
             entries: custom,
             bindings,
             sens,
@@ -831,6 +873,7 @@ fn mutate_and_save(f: impl FnOnce(&mut LiveStore)) -> Result<PathBuf, String> {
     let _save = SAVE.lock().unwrap_or_else(|e| e.into_inner());
     let (path, text) = {
         let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(error) = &guard.read_error { return Err(error.clone()); }
         f(&mut guard);
         guard.bindings = Arc::new(build_bindings(&guard.entries));
         sync_atomics(&guard);
@@ -1239,29 +1282,30 @@ pub fn register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) {
     }
 }
 
+/// Pins the OS cursor to a 1×1 clip at the client centre while captured.
+/// Full-client `ClipCursor` lets the pointer ride the edges and stalls relative
+/// Raw Input deltas; centre-lock matches Darner/FPS relative-mouse behaviour (#1063).
 #[cfg(windows)]
 pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
-    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClientRect, KillTimer, SetTimer};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClientRect, KillTimer, SetTimer, SetCursorPos};
     // Camera capture only controls confinement and relative input. The window
     // lifecycle owns system cursor visibility, including while the map is open.
     unsafe {
         if capture {
             INPUT_WINDOW.store(hwnd as usize, Ordering::Relaxed);
             let mut rc = RECT::default();
-            let mut tl = windows_sys::Win32::Foundation::POINT::default();
-            let mut br = windows_sys::Win32::Foundation::POINT::default();
+            let mut center = POINT::default();
             if !input_focused() || GetClientRect(hwnd, &mut rc) == 0 || rc.right <= rc.left || rc.bottom <= rc.top {
                 set_capture(hwnd, false);
                 return;
             }
-            tl.x = rc.left;
-            tl.y = rc.top;
-            br.x = rc.right;
-            br.y = rc.bottom;
-            if ClientToScreen(hwnd, &mut tl) == 0 || ClientToScreen(hwnd, &mut br) == 0
-                || ClipCursor(&RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }) == 0 {
+            center.x = rc.left + (rc.right - rc.left) / 2;
+            center.y = rc.top + (rc.bottom - rc.top) / 2;
+            if ClientToScreen(hwnd, &mut center) == 0
+                || SetCursorPos(center.x, center.y) == 0
+                || ClipCursor(&RECT { left: center.x, top: center.y, right: center.x + 1, bottom: center.y + 1 }) == 0 {
                 set_capture(hwnd, false);
                 return;
             }
@@ -1359,7 +1403,7 @@ pub fn handle_window_message(
         return true;
     }
     if CAPTURED.load(Ordering::Relaxed)
-        && matches!(message, wm::WM_WINDOWPOSCHANGED | wm::WM_SIZE | wm::WM_DPICHANGED | wm::WM_MOUSEMOVE) {
+        && matches!(message, wm::WM_WINDOWPOSCHANGED | wm::WM_MOVE | wm::WM_SIZE | wm::WM_DPICHANGED | wm::WM_MOUSEMOVE) {
         set_capture(hwnd, true);
     }
 
@@ -1841,6 +1885,54 @@ mod tests {
         let cfg = build_bindings(&parse_ini_text("cover=G, H\nvehicle_fire=Mouse1, Mouse4\n"));
         assert_eq!(eval_buttons(&cfg, &[ks(b'G')], 0, crate::vehicle::Seat::Driver, false, false, false) & RIGHT_SHOULDER, 0);
         assert_ne!(eval_buttons(&cfg, &[], MB_LEFT, crate::vehicle::Seat::Driver, false, false, false) & RIGHT_SHOULDER, 0);
+    }
+
+    /// A controls.ini in UTF-16 (PowerShell 5's `>` and `Out-File`, Notepad's
+    /// "Unicode") or in a code page (an accented comment saved as ANSI) is
+    /// read, not skipped as if there were none.
+    #[test]
+    fn a_controls_ini_that_is_not_utf8_is_read() {
+        let dir = std::env::temp_dir().join(format!("larp-controls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let text = "jump = E\r\nsensitivity = 2\r\n";
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xFE, 0xFF];
+        be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        let ansi = b"; touche \xE9\r\njump = E\r\nsensitivity = 2\r\n".to_vec();
+        for (name, bytes) in [("le.ini", le), ("be.ini", be), ("ansi.ini", ansi)] {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).expect("the file written");
+            let map = parse_ini_text(&read_controls(&path).unwrap_or_default());
+            let value = |key: &str| map.get(key).cloned();
+            assert_eq!(value("jump").as_deref(), Some("E"), "{name}");
+            assert_eq!(value("sensitivity").as_deref(), Some("2"), "{name}");
+        }
+        assert_eq!(read_controls(&dir.join("missing.ini")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editing_utf16_controls_preserves_other_bindings_and_comments() {
+        let dir = std::env::temp_dir().join(format!("zlarp-controls-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("controls.ini");
+        let text = "; custom bindings\r\njump = E\r\nsensitivity = 2\r\nunknown_custom_key = keep\r\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&path, bytes).unwrap();
+        let original = editable_controls(&path).unwrap().unwrap();
+        let edited = upsert_ini_key(&original, "sensitivity", &["mouse_sensitivity"], "3");
+        save_atomic(&path, &edited).unwrap();
+        let saved = editable_controls(&path).unwrap().unwrap();
+        let entries = parse_ini_text(&saved);
+        assert_eq!(entries["jump"], "E");
+        assert_eq!(entries["sensitivity"], "3");
+        assert_eq!(entries["unknown_custom_key"], "keep");
+        assert!(saved.contains("; custom bindings"));
+        // A path that exists but cannot be read as a file is never treated as missing.
+        assert!(editable_controls(&dir).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
