@@ -42,14 +42,14 @@
 
 ## 验证与边界
 
-以下均在 Windows 执行，设置 `CARGO_INCREMENTAL=0`，以 `--locked` 固定依赖：
+以下均在包含并行输入改动的 Windows 工作区执行，设置 `CARGO_INCREMENTAL=0`，以 `--locked` 固定依赖。没有另建纯提交树执行同一套检查，因此这些结果不等同于排除并行改动后的提交树验证：
 
 - `cargo test --workspace --lib --bins --locked`：**507 通过、0 失败、20 忽略**，11 个测试套件。
 - `cargo test --workspace --lib --bins --features diagnostics --locked`：**512 通过、0 失败、20 忽略**，11 个测试套件。
 - 设置 `LARP_AUDIO_LOCK=1` 后执行 `cargo test -p larp-hle modules::audio --locked`：**23 通过、0 失败**。覆盖启用路径；不能据此宣称每个 Windows 环境都允许 VirtualLock，失败回退属于设计行为。
 - `cargo build --release -p larp --locked`：通过。
 - release CLI 冒烟：help/version/config、空目录 shader 发现、九语言 ZIP 输出、CRC、双目录日志、大小写不敏感 play.err、UTF-16 LE/BE、UTF-8 BOM、畸形文本和用户名路径脱敏均通过。
-- release 可执行文件 SHA-256：`b66347b039e571a93db43e507adf48fb5fba71e910ec7b51b799ad1de9e2aff9`。
+- 本轮保存并完成冒烟的 release 可执行文件 SHA-256：`b66347b039e571a93db43e507adf48fb5fba71e910ec7b51b799ad1de9e2aff9`。副本位于证据目录的 `smoke-fixture/bin/larp.exe`；共享 `target/release/larp.exe` 可被并行构建覆盖，不能仅凭该路径认定是同一二进制。
 - `git diff --check`：通过。
 
 上述检查没有替代真实游戏长时间运行、多 GPU 切换、5120 输出、音频卡顿收益或 GPU 别名压力验证；未运行 Linux/TSAN。构建过程仍有现有 warning，未将 warning 视为测试失败。
