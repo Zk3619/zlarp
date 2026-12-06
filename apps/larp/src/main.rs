@@ -137,8 +137,7 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
-    /// Bundle the latest logs and settings into a `.zip` with the Windows
-    /// username stripped out for safe bug reports.
+    /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
     ZipLogs,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
@@ -201,7 +200,7 @@ fn main() -> Result<()> {
         } => {
             // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
-            if let Some(n) = std::env::var("LARP_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = view_limit_from_env(std::env::var("LARP_VIEW_LIMIT").ok().as_deref()) {
                 larp_hle::translate_as_host(n);
             }
             translate::run(paths, validate, pipelines, list, jobs)
@@ -216,12 +215,15 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
+            // Before anything that can pull a mod in (see `host_name::apply`):
+            // the menu's start options below query NVIDIA's driver library,
+            // and that library loads the `winmm.dll` proxy beside larp.exe,
+            // whose `DllMain` reads the host's name then.
+            let host = execute.then(host_name::apply);
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
-            if execute {
-                // Before anything that can pull a mod in (see `host_name::apply`).
-                let host = host_name::apply();
+            if let Some(host) = host {
                 advisor::check();
                 mods::load_all(host);
             }
@@ -284,4 +286,28 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let game = larp_core::Config::load()?.game_dir;
     anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
     Ok(game.into_iter().collect())
+}
+
+/// Parses the diagnostic null-slot override. Trim shell-added whitespace, as other LARP switches do.
+fn view_limit_from_env(value: Option<&str>) -> Option<u32> {
+    value.and_then(|value| value.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod view_limit_tests {
+    use super::view_limit_from_env;
+
+    #[test]
+    fn view_limit_accepts_shell_whitespace() {
+        assert_eq!(view_limit_from_env(Some(" 1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("\t1024\n")), Some(1024));
+    }
+
+    #[test]
+    fn view_limit_ignores_missing_or_invalid_values() {
+        for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
+            assert_eq!(view_limit_from_env(value), None, "{value:?}");
+        }
+    }
 }

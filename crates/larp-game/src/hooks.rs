@@ -336,6 +336,12 @@ pub struct Capacities {
     /// bytes (three in the placer, one in the page allocation). No other
     /// code names the table.
     pub alias_page_table_uses: [(usize, [u8; 3]); 4],
+    /// The budget of the block the back buffers are carved from
+    /// (`tex_backbuffers_create_q`), Series S then Series X: the `mov
+    /// eax/ecx, imm32` that loads it, its opcode byte and the stock value.
+    /// The title breaks unless the back buffers leave under 2 MiB of it:
+    /// Series X's fits only a 4K output with no UI plane.
+    pub backbuffer_budget: [(usize, u8, u32); 2],
 }
 
 /// The title's pick of its upscaler (`LARP_UPSCALER`, `larp_gpu::dlss`).
@@ -1633,6 +1639,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         // Three pushes and the frame's allocation.
         wc_heap_free: Function { rva: 0x53E_A000, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
         alias_pages: [(0x1D4_88AC, 0xB8, 0x1290), (0x1D4_88B1, 0xBE, 0x2C60)],
+        backbuffer_budget: [(0x247_AD45, 0xB8, 0x0520_0000), (0x247_AD4A, 0xB9, 0x0400_0000)],
         alias_page_table: 0x75E_AEE0,
         alias_page_table_uses: [
             (0x247_3FA1, [0x4C, 0x8D, 0x1D]),
@@ -1970,6 +1977,19 @@ const HOOKS: &[Hooks] = &[Hooks {
 /// (title+0x1DBBD50) or holding the director's phone flags (+0xBEB to
 /// +0xBEE) leaves the camera at the hips; the class
 /// `camFirstPersonOrFreeCam` (factory title+0x3236360) ships no metadata.
+///
+/// Its field of view stays the title's (issue #490): the hook holds a view
+/// mode and reaches nothing of the camera picked. The one field of view
+/// the layer knows is the drawn frame's in [`Viewports`] (`perspective`),
+/// a copy the title has made by then: nothing is known to make a
+/// projection from it, and a value there other than the upscaler
+/// dispatch's has frame generation leave the frame out
+/// (`larp_gpu::dlssfg` `View::of`). Not found yet: where the picked camera,
+/// or its metadata, holds the field of view its frame is made from, on the
+/// camera thread; and whether on foot and at the wheel it is the same
+/// field (`larp_hle::vehicle` `seat` tells the two apart, while one of its
+/// own options is on). Written there, the record and the dispatch follow
+/// by the title's own path.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstPerson {
     /// The camera selector, on the title's camera thread: it picks the

@@ -11,6 +11,18 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 - While captured, a sampled short button/trigger press remains available to the next current pad reading for up to 100 ms. This does not change key bindings, extend mouse movement or generate repeated presses.
 - **Capture mouse:** Wait for startup shader compilation to finish, then **left-click inside the game window** (when no controller is active, or anytime when `LARP_CONTROLS=mnk`).
 - **Release mouse:** Press **`F10`** (opens the settings overlay) or **`Alt+Tab`** out of the window.
+- The Windows pointer stays hidden over the focused game's client area, including the map, pause/settings overlays and controller mode. The map retains its own in-game cursor. This is independent of camera capture: `F6`/`F10` can release confinement without exposing a second Windows pointer. A separate 50 ms timer repairs cursor resets even without mouse movement; Alt+Tab, native dialogs, the title bar and window resizing retain normal system cursors.
+- While captured, the cursor stays inside the client area. A 50 ms window timer refreshes the boundary; window movement, resizing, DPI changes and borderless toggles also refresh it. Moving/resizing through the system menu temporarily releases the cursor and restores capture afterward if the game still has focus.
+- Losing focus, minimizing or destroying the window releases capture and clears mouse buttons, relative movement and queued wheel actions. The input poll independently checks foreground focus and publishes neutral keyboard/gamepad readings, including clearing pending short taps, so a missed button-up cannot leave gas, brake or movement held in the background. Click inside the focused game window to capture again.
+- Mouse confinement and focus recovery need in-game acceptance on multi-monitor and mixed-DPI setups; see the [first integration wave record](pr-integration-wave-1-2026-12-06.md).
+
+### Window and Fullscreen Modes
+
+- In **F10 → Display**, choose **Window**, **Borderless fullscreen**, or **Exclusive fullscreen**. The choice applies live and is saved for the next start. An explicit `LARP_DISPLAY_MODE` environment variable takes priority over saved settings.
+- **Alt+Enter** switches between the original window placement and the last selected fullscreen kind; borderless is the default kind. This shortcut does not overwrite the saved startup choice.
+- `LARP_DISPLAY_MODE=exclusive` (or `fullscreen`) now requests DXGI exclusive fullscreen. `borderless` remains a desktop-sized flip-model window. If exclusive entry or its buffer resize fails, the renderer attempts borderless fallback and logs the reason.
+- Exclusive mode releases the display on focus loss and requests it again on return. Mouse hiding, confinement and neutral input on focus loss use the existing window hooks.
+- Both fullscreen modes keep the selected render/output resolution, upscaler and frame-generation configuration. Display queries and GPU drains run only for transitions/events; no extra rendering pass or steady-state resource rebuild is added. Mode switches can briefly pause while outstanding frames finish. Actual FPS, VRR, HDR and FG behavior still require testing on the user's driver/display; see [implementation and acceptance notes](display-modes-2026-12-06.md).
 
 ### Default PC Keyboard & Mouse Bindings
 
@@ -38,11 +50,12 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 | **Larp Performance Overlay** | **`F9`** | — |
 | **Borderless Window Toggle** | **`Alt + Enter`** | — |
 
-### Optional Vehicle Controls (off by default)
-- **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`): in the driver's seat (not aircraft), `W` / `S` are gas / brake, `Shift` / `Ctrl` lean, and the right / left mouse buttons are `LB` / `RB`.
+### Vehicle Controls
+- **Keyboard driving** is enabled by default on verified build 1.0.2.1. Land vehicles and boats use `W` / `S` for gas and brake/reverse, and `Shift` / `Ctrl` to lean. Land vehicles use `Space` for handbrake (`A`); boats keep `Space` as `X`. Outside a radial wheel, LMB fires `RB` and RMB does not force `LB`. In Cinematic Camera, mouse buttons retain `LT` / `RT` and `Space` retains `X`. Aircraft use `Q` / `E` for yaw (`X` / `B`), with `Space` as the `RB` firing fallback when Q takes the default firing key.
+- Set `keyboard_driving = 0` in `controls.ini` or `LARP_KEYBOARD_DRIVING=0` to disable it. An explicit INI setting takes priority. Both F10 menu styles can change it immediately; `F5` temporarily restores on-foot bindings. Existing explicit `0` settings are preserved. Unsupported builds show unavailable rather than promising a restart will enable the feature.
 - **No vehicle camera auto-center** (`vehicle_auto_center = 0`, or `LARP_VEHICLE_AUTO_CENTER=0`): in a vehicle the camera stays where you left it.
 
-Both need build 1.0.2.1 (checked at start) and change nothing when left off.
+Both need build 1.0.2.1 (checked at start). The radial-wheel context fix also requires the direct-camera hook; while a wheel is open, ordinary button actions return and vehicle lean is neutralized. See the [input integration record](input-integration-2026-12-06.md) for sources, validation and remaining hardware checks.
 
 ### Customizing Keybinds & Sensitivity (`controls.ini`)
 `controls.ini` is **optional** (defaults work automatically without creating it). To customize bindings or sensitivity:

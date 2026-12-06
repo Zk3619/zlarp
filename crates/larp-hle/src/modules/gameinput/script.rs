@@ -184,7 +184,10 @@ impl Scripted {
     /// Brings the script up to now: releases first, so a press made in this
     /// poll is seen down by at least one reading.
     fn advance(&mut self) {
-        let now = Instant::now();
+        self.advance_at(Instant::now(), larp_gpu::frame::current());
+    }
+
+    fn advance_at(&mut self, now: Instant, frame: u64) {
         let buttons = &mut self.buttons;
         self.releases.retain(|&(at, bit)| {
             let due = at <= now;
@@ -197,7 +200,6 @@ impl Scripted {
             return;
         }
         let elapsed = now.saturating_duration_since(self.started);
-        let frame = larp_gpu::frame::current();
         let due = |s: &Step| match s.when {
             When::Seconds(at) => elapsed >= at,
             When::Frame(at) => frame >= at,
@@ -214,10 +216,17 @@ impl Scripted {
             match step.what {
                 What::Press(bit, held) => {
                     self.buttons |= bit;
+                    self.releases.retain(|&(_, b)| b != bit);
                     self.releases.push((now + held, bit));
                 }
-                What::Down(bit) => self.buttons |= bit,
-                What::Up(bit) => self.buttons &= !bit,
+                What::Down(bit) => {
+                    self.buttons |= bit;
+                    self.releases.retain(|&(_, b)| b != bit);
+                }
+                What::Up(bit) => {
+                    self.buttons &= !bit;
+                    self.releases.retain(|&(_, b)| b != bit);
+                }
                 What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
                 What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
             }
@@ -337,5 +346,60 @@ pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
             tracing::warn!(path = %path.display(), line, "input script: refused, none is played: {e}");
             host
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoPad;
+    impl Source for NoPad {
+        fn pad(&mut self, _: usize) -> Option<PadState> { None }
+        fn keys(&mut self) -> Vec<super::super::KeyState> { Vec::new() }
+        fn rumbler(&self) -> super::super::Rumbler { Box::new(|_, _, _| {}) }
+    }
+    fn scripted(text: &str) -> Scripted {
+        Scripted { host: Box::new(NoPad), started: Instant::now(), pending: parse(text).unwrap(),
+            buttons: 0, releases: Vec::new(), sticks: [None; 2], triggers: [None; 2] }
+    }
+    fn tick(s: &mut Scripted, ms: u64, frame: u64) {
+        s.advance_at(s.started + Duration::from_millis(ms), frame);
+    }
+
+    #[test]
+    fn regression_input_script_latest_press_owns_its_release() {
+        let mut s = scripted("0s press A 50\n0.02s press A 100\n0s press B 60\n");
+        tick(&mut s, 0, 0);
+        tick(&mut s, 20, 0);
+        tick(&mut s, 60, 0);
+        assert_eq!(s.buttons, A); // Earlier A timeout cannot release the newer press; B expires.
+        tick(&mut s, 119, 0);
+        assert_eq!(s.buttons, A);
+        tick(&mut s, 120, 0);
+        assert_eq!(s.buttons, 0);
+    }
+
+    #[test]
+    fn regression_input_script_down_up_and_frame_order_cancel_old_timeouts() {
+        let mut s = scripted("0s press A 10\nf1 down A\nf2 up A\nf2 down B\nf2 up B\n");
+        tick(&mut s, 0, 0);
+        tick(&mut s, 5, 1);
+        tick(&mut s, 50, 1);
+        assert_eq!(s.buttons, A);
+        assert!(s.releases.is_empty());
+        tick(&mut s, 50, 2);
+        assert_eq!(s.buttons, 0);
+        // Script releases never erase the host's own button state.
+        assert_eq!(s.over(PadState { buttons: A, ..Default::default() }).buttons, A);
+    }
+
+    #[test]
+    fn regression_input_script_late_poll_still_observes_new_press() {
+        let mut s = scripted("0s press A 1\n");
+        tick(&mut s, 10_000, 1);
+        assert_eq!(s.buttons, A);
+        tick(&mut s, 10_001, 1);
+        assert_eq!(s.buttons, 0);
     }
 }

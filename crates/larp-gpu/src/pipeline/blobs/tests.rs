@@ -100,6 +100,37 @@ fn entry(store: &Store) -> PathBuf {
     path_of(store.entries.as_deref().unwrap(), PSO)
 }
 
+#[test]
+fn disabled_blobs_compile_without_reading_or_replacing_existing_entries() {
+    let scratch = Scratch::new();
+    let store = disk(&scratch.0, A);
+    write(store.entries.as_deref().unwrap(), PSO, BLOB_A, false);
+    let before = fs::read(entry(&store)).unwrap();
+    let calls = RefCell::new(0);
+    for warmup in [false, true] {
+        let (made, skipped) = unless_on_disk(warmup, || {
+            pipeline_in(
+                None,
+                PSO,
+                "graphics",
+                |cached| {
+                    assert!(cached.is_none(), "disabled blobs must never reach the driver");
+                    *calls.borrow_mut() += 1;
+                    Ok(42)
+                },
+                |_| -> windows::core::Result<Arc<[u8]>> {
+                    panic!("disabled blobs must not call GetCachedBlob")
+                },
+            )
+        });
+        assert_eq!(made.unwrap(), 42);
+        assert!(!skipped, "warmup still compiles when blobs are disabled");
+        assert_eq!(fs::read(entry(&store)).unwrap(), before);
+        assert!(store.pending.lock().unwrap().is_empty());
+    }
+    assert_eq!(*calls.borrow(), 2);
+}
+
 fn await_persistence(store: &Store, blob: &[u8]) {
     let path = entry(store);
     let bytes = [header(blob).as_slice(), blob].concat();
@@ -114,6 +145,30 @@ fn await_persistence(store: &Store, blob: &[u8]) {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn resident_warmup_materializes_a_graphics_blob_that_default_warmup_skips() {
+    use super::super::make::Pending;
+
+    let scratch = Scratch::new();
+    let driver = Driver::default();
+    let first_run = disk(&scratch.0, A);
+    assert!(!driver.request(&first_run, BLOB_A, true));
+    driver.assert_calls(&[Call::Compiled]);
+    await_persistence(&first_run, BLOB_A);
+    drop(first_run);
+
+    let store = disk(&scratch.0, A);
+    let default = Pending::new(Vec::new(), None);
+    assert!(driver.request(&store, BLOB_A, default.needs_blob_only(false)));
+    driver.assert_calls(&[]);
+    assert!(default.release_if_unasked(false));
+
+    let resident = Pending::new(Vec::new(), None);
+    assert!(!driver.request(&store, BLOB_A, resident.needs_blob_only(true)));
+    driver.assert_calls(&[Call::Accepted(BLOB_A)]);
+    assert!(!resident.release_if_unasked(true));
 }
 
 fn a_b_a(identity_b: WindowsIdentity) {
@@ -278,4 +333,14 @@ fn wine_preserves_existing_blob_paths_and_reads() {
         driver.request(&store, BLOB_A, false);
         driver.assert_calls(&[Call::Accepted(BLOB_A)]);
     }
+}
+
+#[test]
+fn pipeline_blobs_switch_turns_off_only_on_zero_or_off() {
+    assert!(blobs_switch(None));
+    assert!(blobs_switch(Some("1")));
+    assert!(blobs_switch(Some("")));
+    assert!(!blobs_switch(Some("0")));
+    assert!(!blobs_switch(Some(" 0 ")));
+    assert!(!blobs_switch(Some("OFF")));
 }

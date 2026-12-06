@@ -945,7 +945,8 @@ struct Submitter {
 /// By thread: the submitting threads, and list-call time (nanoseconds,
 /// calls) of every recording thread.
 static SUBMITTERS: Mutex<Vec<(u32, Submitter)>> = Mutex::new(Vec::new());
-static RECORDERS: Mutex<Vec<(u32, u64, u64)>> = Mutex::new(Vec::new());
+#[path = "recordstats.rs"]
+mod recordstats;
 
 thread_local! {
     /// This thread's last submission: when it returned ([`now_us`]) and the
@@ -956,8 +957,6 @@ thread_local! {
     static ENTERED: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
     /// List-call nanoseconds of this thread since its last submission.
     static OURS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// List-call time not yet added to `RECORDERS` (nanoseconds, calls).
-    static UNSENT: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 fn thread_id() -> u32 {
@@ -1005,28 +1004,13 @@ fn submitter(all: &mut Vec<(u32, Submitter)>, id: u32) -> &mut Submitter {
 /// A list call on this thread that began at `started` has returned.
 pub(crate) fn recorded(started: std::time::Instant) {
     let ns = started.elapsed().as_nanos() as u64;
-    add(C::RecordCalls, 1);
-    add(C::RecordNs, ns);
+    recordstats::record(ns);
     if !RECORDED_SINCE.load(Relaxed) && !RECORDED_SINCE.swap(true, Relaxed) {
         let began = now_us().saturating_sub(ns / 1000);
         add(C::UntilRecordUs, began.saturating_sub(PRESENTED_AT.load(Relaxed)));
         first_call_after_present(began);
     }
     OURS.with(|o| o.set(o.get() + ns));
-    let (unsent, calls) = UNSENT.with(|u| u.get());
-    let (unsent, calls) = (unsent + ns, calls + 1);
-    // By thread, a couple of milliseconds at a time.
-    if unsent < 2_000_000 {
-        UNSENT.with(|u| u.set((unsent, calls)));
-        return;
-    }
-    UNSENT.with(|u| u.set((0, 0)));
-    let id = thread_id();
-    let mut all = RECORDERS.lock().unwrap_or_else(|e| e.into_inner());
-    match all.iter_mut().find(|r| r.0 == id) {
-        Some(r) => (r.1, r.2) = (r.1 + unsent, r.2 + calls),
-        None => all.push((id, unsent, calls)),
-    }
 }
 
 /// A submission is called on this thread (before it waits for the
@@ -1101,6 +1085,9 @@ fn page_faults() -> u64 {
 /// second or more: a 4 s frame after an unlogged 4 s frame showed two
 /// frames' counts as one's).
 pub(crate) fn log(frames: f64) {
+    let mut recorders = recordstats::take();
+    add(C::RecordNs, recorders.iter().map(|r| r.1).sum());
+    add(C::RecordCalls, recorders.iter().map(|r| r.2).sum());
     let counted = COUNT[C::Frames as usize].swap(0, Relaxed);
     let frames = if counted > 0 { counted as f64 } else { frames };
     static FAULTS: AtomicU64 = AtomicU64::new(0);
@@ -1418,7 +1405,6 @@ pub(crate) fn log(frames: f64) {
             per(s.before),
         );
     }
-    let mut recorders = std::mem::take(&mut *RECORDERS.lock().unwrap_or_else(|e| e.into_inner()));
     recorders.sort_by_key(|r| std::cmp::Reverse(r.1));
     let busiest: Vec<String> = recorders
         .iter()

@@ -30,8 +30,20 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
+    let title_dir = exe.parent().unwrap_or(Path::new("."));
+    // A missing manifest leaves id 0 and no storage quota.
+    let manifest =
+        std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
+    let title = larp_hle::runtime::Title::from_manifest(&manifest);
+    let settings = cfg.data_dir.join(format!("{:08X}", title.id)).join("settings.ini");
+    let keep = larp_hle::settings::layer_value(&settings, "keep_graphics_pipelines");
+    let keep_env = std::env::var_os("LARP_KEEP_GRAPHICS_PIPELINES");
+    larp_hle::modules::d3d12x::configure_graphics_pipeline_residency(keep_graphics_pipelines(
+        keep_env.as_deref(),
+        keep.as_deref(),
+    ));
     let images = cfg.cache_subdir("images")?;
-    larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
     // Our replacement shaders, before the title starts.
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
@@ -62,11 +74,6 @@ pub fn run(
         HostPolicy::default()
     });
     let wanted = |dll: &str| title_dll(&resolver.host, dll);
-    let title_dir = exe.parent().unwrap_or(Path::new("."));
-    // A missing manifest leaves id 0 and no storage quota.
-    let manifest =
-        std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
-    let title = larp_hle::runtime::Title::from_manifest(&manifest);
     let storage = cfg.data_subdir(&format!("{:08X}/storage", title.id))?;
     println!(
         "title          {:08X}, storage {} ({} MB)",
@@ -151,16 +158,15 @@ pub fn run(
             let label = match style {
                 larp_game::prompts::Style::PlayStation => "PlayStation symbols",
                 larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
+                larp_game::prompts::Style::KeyCapsPlayStation => "Live keyboard / PlayStation symbols",
             };
             
-            if style == larp_game::prompts::Style::KeyCaps
-                && larp_hle::modules::gameinput::mouse::mnk_enabled()
-            {
-                larp_game::prompts::use_bound_keys(
-                    larp_hle::modules::gameinput::mouse::bound_keys(),
+            if matches!(style, larp_game::prompts::Style::KeyCaps | larp_game::prompts::Style::KeyCapsPlayStation) {
+                larp_game::prompts::hook::set_live_icon_resolver(
+                    larp_hle::modules::gameinput::mouse::live_icon_for,
                 );
             }
-            
+
             if let Some(b) = build {
                 match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
                     Ok(()) => println!("prompts        {label}: hook placed"),
@@ -190,8 +196,6 @@ pub fn run(
             unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? };
             let _ = larp_core::NATIVE_OUTPUT.set(res);
             println!("resolution     native SDR display mode {}x{}", res.0, res.1);
-        } else {
-            crate::hooks::ui_pool_for_resolution(&hash, image.base(), series_s, res);
         }
     }
     drop(original);
@@ -266,6 +270,57 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");
     Ok(())
+}
+
+/// The folder compiled pipelines are kept in: `LARP_PIPELINE_CACHE_DIR`,
+/// else `pipeline_cache_dir` of the title's settings file (read here, before
+/// the title starts), else the cache's `pipelines`. A folder asked for that
+/// is inside the source tree or cannot be made is said once, and the
+/// cache's is used.
+fn pipelines_dir(cfg: &larp_core::Config, settings: &Path) -> Result<std::path::PathBuf> {
+    use larp_core::config::{PipelinesFrom, cache_dir_at, pipelines_override};
+    let setting = larp_hle::settings::layer_value(settings, "pipeline_cache_dir");
+    let env = std::env::var_os("LARP_PIPELINE_CACHE_DIR");
+    if let Some((dir, from)) = pipelines_override(env.as_deref(), setting.as_deref()) {
+        let by = match from {
+            PipelinesFrom::Env => "LARP_PIPELINE_CACHE_DIR".to_owned(),
+            PipelinesFrom::Settings => larp_core::i18n::format("pipeline.cache.settings_source", &[&settings.display()]),
+        };
+        match cache_dir_at(&dir) {
+            Ok(dir) => {
+                let fixed = from == PipelinesFrom::Env && pipelines_override(None, setting.as_deref()).is_some();
+                let suffix = if fixed { larp_core::i18n::text("pipeline.cache.fixed") } else { "" };
+                println!("{}", larp_core::i18n::format("pipeline.cache.location", &[&dir.display(), &by, &suffix]));
+                return Ok(dir);
+            }
+            Err(e) => tracing::warn!(
+                "pipeline cache: {} (from {by}) cannot be used ({e:#}); the cache's pipelines folder is used",
+                dir.display()
+            ),
+        }
+    }
+    cfg.cache_subdir("pipelines")
+}
+
+fn keep_graphics_pipelines(env: Option<&std::ffi::OsStr>, setting: Option<&str>) -> bool {
+    env.map_or(setting == Some("on"), |value| value == "1")
+}
+
+#[cfg(test)]
+mod pipeline_residency_tests {
+    use super::keep_graphics_pipelines;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn residency_is_opt_in_and_environment_overrides_the_settings_file() {
+        assert!(!keep_graphics_pipelines(None, None));
+        assert!(!keep_graphics_pipelines(None, Some("default")));
+        assert!(!keep_graphics_pipelines(None, Some("off")));
+        assert!(keep_graphics_pipelines(None, Some("on")));
+        assert!(keep_graphics_pipelines(Some(OsStr::new("1")), Some("off")));
+        assert!(!keep_graphics_pipelines(Some(OsStr::new("0")), Some("on")));
+        assert!(!keep_graphics_pipelines(Some(OsStr::new("invalid")), Some("on")));
+    }
 }
 
 /// The title's calls into the console's ray-tracing structure builder
@@ -534,6 +589,7 @@ fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
         },
         style = match style {
             Some(larp_game::prompts::Style::KeyCaps) => "key caps",
+            Some(larp_game::prompts::Style::KeyCapsPlayStation) => "key caps / PlayStation",
             Some(larp_game::prompts::Style::PlayStation) => "PlayStation",
             None => "Xbox",
         },
@@ -547,15 +603,15 @@ fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
 fn pick_prompt_style(
     mode: larp_hle::modules::gameinput::mouse::ControlsMode,
     playstation_pad: impl FnOnce() -> bool,
-    xinput_pad: impl FnOnce() -> bool,
+    _xinput_pad: impl FnOnce() -> bool,
 ) -> Option<larp_game::prompts::Style> {
     use larp_game::prompts::Style;
     use larp_hle::modules::gameinput::mouse::ControlsMode;
     if mode == ControlsMode::Mnk {
         Some(Style::KeyCaps)
     } else if playstation_pad() {
-        Some(Style::PlayStation)
-    } else if mode == ControlsMode::Pad || xinput_pad() {
+        Some(if mode == ControlsMode::Pad { Style::PlayStation } else { Style::KeyCapsPlayStation })
+    } else if mode == ControlsMode::Pad {
         None
     } else {
         Some(Style::KeyCaps)
@@ -575,13 +631,13 @@ mod prompt_style_tests {
 
     #[test]
     fn playstation_pad_shows_playstation_symbols() {
-        assert_eq!(pick_prompt_style(ControlsMode::Auto, || true, || false), Some(Style::PlayStation));
+        assert_eq!(pick_prompt_style(ControlsMode::Auto, || true, || false), Some(Style::KeyCapsPlayStation));
         assert_eq!(pick_prompt_style(ControlsMode::Pad, || true, || false), Some(Style::PlayStation));
     }
 
     #[test]
     fn xbox_pad_or_pad_mode_keeps_xbox_prompts() {
-        assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || true), None);
+        assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || true), Some(Style::KeyCaps));
         assert_eq!(pick_prompt_style(ControlsMode::Pad, || false, || false), None);
     }
 
@@ -616,7 +672,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 7] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 8] = [
         ("prompts", "LARP_PROMPTS", |v| match v {
             "xbox" => Some("xbox"),
             "playstation" => Some("playstation"),
@@ -625,10 +681,16 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
         ("ds_triggers", "LARP_DS_TRIGGERS", |v| (v == "1").then_some("1")),
         ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
+        ("fg_backend", "LARP_FG_BACKEND", fg_backend_from_menu),
         ("perf_overlay", "LARP_PERF_OVERLAY", |v| (v == "1").then_some("1")),
         ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),
         ("stretch", "LARP_STRETCH", |v| (v == "1").then_some("1")),
-        ("display_mode", "LARP_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
+        ("display_mode", "LARP_DISPLAY_MODE", |v| match v {
+            "windowed" => Some("windowed"),
+            "borderless" => Some("borderless"),
+            "exclusive" | "fullscreen" => Some("exclusive"),
+            _ => None,
+        }),
     ];
     for (key, var, to) in vars {
         if std::env::var_os(var).is_some() {
@@ -644,6 +706,28 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let budget = |key: &str| value(key).and_then(|v| v.parse::<u64>().ok()).filter(|&mb| mb > 0);
     (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
 }
+fn fg_backend_from_menu(value: &str) -> Option<&'static str> {
+    match value {
+        "ngx" => Some("ngx"),
+        "streamline" => Some("streamline"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod fg_backend_tests {
+    use super::fg_backend_from_menu;
+
+    #[test]
+    fn explicit_ngx_blocks_mfg_auto_selection_while_auto_leaves_it_available() {
+        assert_eq!(fg_backend_from_menu("ngx"), Some("ngx"));
+        assert_eq!(fg_backend_from_menu("streamline"), Some("streamline"));
+        assert_eq!(fg_backend_from_menu("auto"), None);
+        assert_eq!(fg_backend_from_menu(""), None);
+        assert_eq!(fg_backend_from_menu("unknown"), None);
+    }
+}
+
 /// `LARP_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends
 /// the process when its heartbeat has not changed for 30 one-second ticks,
 /// by writing to address 0 (`+0x23cf683`, which reads as a crash); larp

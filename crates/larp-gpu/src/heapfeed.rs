@@ -60,6 +60,11 @@ use crate::host::{CopyClass, CopyUp};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
 
+mod ranges;
+mod upload_queue;
+use ranges::Outside;
+use upload_queue::UploadQueue;
+
 /// What the title's announcement was (for the counts only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -214,7 +219,7 @@ struct Heap {
 /// lock again and goes on from that range ([`written`], [`fill`]).
 struct Feed {
     heap: Option<Heap>,
-    queued: Vec<Queued>,
+    queued: UploadQueue<Queued>,
     staging: Staging,
     /// The ranges the card alone writes, `[from, to)`, sorted and apart
     /// ([`cards_own`]).
@@ -234,7 +239,7 @@ struct Feed {
 
 static FEED: Mutex<Feed> = Mutex::new(Feed {
     heap: None,
-    queued: Vec::new(),
+    queued: UploadQueue::new(),
     staging: Staging::new("upload memory of the fed graphics heap", uploads_made),
     cards_own: Vec::new(),
     #[cfg(feature = "diagnostics")]
@@ -306,7 +311,7 @@ fn uploads_made(arena: bool, bytes: u64) {
 /// the run, so it is read where it is; a fault all the same goes to the
 /// kernel's read, and a range the kernel cannot read either is zeros.
 fn take(src: usize, dst: *mut u8, len: usize) {
-    if crate::safecopy::copy_known(src as *const u8, dst, len) {
+    if crate::safecopy::copy_upload(src as *const u8, dst, len) {
         return;
     }
     count(FAULTED, 1);
@@ -421,7 +426,7 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
 /// The fed heap, if it holds title memory `[start, start + len)`: another
 /// title buffer inside the heap's shares its copy.
 pub(crate) fn holding(start: u64, len: u64) -> Option<Arc<Shadow>> {
-    holds(start, len).then(|| feed().heap.as_ref().map(|h| h.shadow.clone())).flatten()
+    copy_holding(start, len).cloned()
 }
 
 /// Whether title memory `[at, at + len)` lies in the fed heap (two loads).
@@ -452,19 +457,10 @@ pub(crate) fn card_buffer() -> Option<(ID3D12Resource, u64, u64)> {
 }
 
 /// `[from, to)` without the ranges in `skip` (sorted and apart), in order.
-fn outside(from: usize, to: usize, skip: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut at = from;
-    for &(a, b) in skip.iter().filter(|&&(a, b)| a < to && b > from) {
-        if a > at {
-            out.push((at, a));
-        }
-        at = at.max(b);
-    }
-    if at < to {
-        out.push((at, to));
-    }
-    out
+#[cfg(feature = "diagnostics")]
+fn outside(from: usize, to: usize, skip: &[(usize, usize)]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut spans = Outside::new(from, to);
+    std::iter::from_fn(move || spans.next(skip))
 }
 
 /// These bytes of title memory, `[address, address + len)`, are final now
@@ -511,9 +507,9 @@ pub fn written(address: usize, len: usize, event: Event) {
         // The range that wants upload memory, and where it begins.
         let mut wanted: Option<(Want, usize)> = None;
         if from < to {
-            let pieces = outside(from, to, &feed.cards_own);
+            let mut pieces = Outside::new(from, to);
             let mut kept = 0;
-            for (a, b) in pieces {
+            while let Some((a, b)) = pieces.next(&feed.cards_own) {
                 match feed.queue(start, a, b, &mut made) {
                     Ok(()) => {
                         kept += b - a;
@@ -1289,7 +1285,7 @@ fn compare(ranges: &[(u64, u64, Asker)], sent: Sent) {
             continue;
         }
         let pieces = outside(from, to, cards_own.as_slice());
-        if pieces.iter().map(|&(a, b)| b - a).sum::<usize>() < to - from {
+        if outside(from, to, cards_own.as_slice()).map(|(a, b)| b - a).sum::<usize>() < to - from {
             add(reads::OWN, 1);
         }
         for (a, b) in pieces {
@@ -1608,7 +1604,7 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
     let (queued, buffer) = {
         let mut feed = feed();
         QUEUED.store(false, Ordering::Release);
-        let queued = std::mem::take(&mut feed.queued);
+        let queued = feed.queued.take();
         for q in &queued {
             feed.staging.taken(q.arena, number);
         }
@@ -1616,6 +1612,7 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
         (queued, heap.shadow.buffer.clone())
     };
     if queued.is_empty() {
+        recycle_empty(queued);
         return None;
     }
     if crate::cardzones::times() {
@@ -1624,15 +1621,25 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
     Some((queued, buffer))
 }
 
+/// Reuse only empty queue storage. Unretained allocations are freed after
+/// unlocking, and uploaded resources retain their existing fence lifetime.
+pub(crate) fn recycle_empty(queued: Vec<Queued>) {
+    let unused = {
+        let mut feed = feed();
+        feed.queued.recycle(queued)
+    };
+    drop(unused);
+}
+
 /// Ahead of host submission `number`'s lists: every copy queued so far goes
 /// to the copy queue (`Host::copy_send`), in the order queued, the staging
 /// pieces taken by `number`. The submission's queue goes behind them where
 /// its lists are sent (`Host::behind_copies`).
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
-    let (queued, buffer) = {
+    let (mut queued, buffer) = {
         let mut feed = feed();
         QUEUED.store(false, Ordering::Release);
-        let queued = std::mem::take(&mut feed.queued);
+        let queued = feed.queued.take();
         for q in &queued {
             feed.staging.taken(q.arena, number);
         }
@@ -1640,6 +1647,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
         (queued, heap.shadow.buffer.clone())
     };
     if queued.is_empty() {
+        recycle_empty(queued);
         return;
     }
     if crate::cardzones::times() {
@@ -1659,9 +1667,10 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
     host.copy_send(number, &copies);
     // A buffer of its own is kept until this submission has finished (its
     // queue ran behind the copy); an arena's piece by its arena.
-    for q in queued {
+    for q in queued.drain(..) {
         if q.arena.is_none() {
             crate::host::retire(q.buffer);
         }
     }
+    recycle_empty(queued);
 }

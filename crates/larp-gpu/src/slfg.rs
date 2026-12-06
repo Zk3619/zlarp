@@ -5,7 +5,7 @@
 //!
 //! `LARP_FG_BACKEND` picks the backend of DLSS frame generation:
 //!
-//! - `streamline` (opt-in, never the default): Streamline's `sl.interposer.dll`
+//! - `streamline` (explicitly selected, or preferred for a loaded MFG Unlocker): Streamline's `sl.interposer.dll`
 //!   and its plugins (`sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`,
 //!   `sl.common.dll`, `nvngx_dlssg.dll`) are loaded from a folder
 //!   ([`dir`]) when the host device is made; the direct queue is made through
@@ -29,7 +29,14 @@
 //! How many frames are generated follows the layer's frame generation
 //! setting (its menu: 2x to 4x), within what DLSS-G says this card gives.
 //! Anything missing leaves our plain present as it was, with a warning.
-//! Without `LARP_FG_BACKEND=streamline` nothing of this module runs:
+//!
+//! With MFG Unlocker asked for (`LARP_MFG_UNLOCKER`), `LARP_FG_BACKEND` not
+//! set and Streamline's files found ([`find_runtime`]), `larp run` picks
+//! this backend itself ([`prefer`]): the unlocker lets DLSS frame generation
+//! through only once Streamline has started (`slInit`, `slSetD3DDevice`),
+//! and refuses every creation on the `ngx` path (`0xBAD00001`).
+//!
+//! Without `LARP_FG_BACKEND=streamline` (or that pick) nothing of this module runs:
 //! [`init`] is not called, nothing is loaded, and every hook in
 //! `crate::host`, `crate::dlssfg` and `crate::reflex` sees it as off.
 
@@ -63,21 +70,67 @@ macro_rules! once {
     }};
 }
 
+/// Whether a backend value selects Streamline (or its `sl` alias).
+fn is_streamline_backend(value: &str) -> bool {
+    let value = value.trim();
+    value.eq_ignore_ascii_case("streamline") || value.eq_ignore_ascii_case("sl")
+}
+
 /// Whether DLSS frame generation goes through Streamline: only with
-/// `LARP_FG_BACKEND=streamline` (or `sl`). Unset or anything else: larp's
-/// own NGX path, on Windows and under Wine alike.
+/// `LARP_FG_BACKEND=streamline` (or `sl`), or when `larp run` picked it for
+/// MFG Unlocker ([`prefer`]). Else larp's own NGX path, on Windows and
+/// under Wine alike.
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var("LARP_FG_BACKEND")
             .ok()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .is_some_and(|v| v == "streamline" || v == "sl");
+            .as_deref()
+            .is_some_and(is_streamline_backend);
         if on {
             tracing::info!("frame generation: Streamline backend asked for (LARP_FG_BACKEND=streamline)");
         }
-        on
+        on || PREFERRED.load(Acquire)
     })
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::is_streamline_backend;
+
+    #[test]
+    fn accepts_streamline_name_and_short_alias() {
+        for value in [
+            "streamline",
+            "STREAMLINE",
+            " Streamline ",
+            "sl",
+            "SL",
+            " Sl ",
+        ] {
+            assert!(is_streamline_backend(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_ngx_as_default_for_other_values() {
+        assert!(!Option::<&str>::None.is_some_and(is_streamline_backend));
+        for value in ["", "ngx", "0", "streamline-extra"] {
+            assert!(!is_streamline_backend(value), "{value:?}");
+        }
+    }
+}
+
+/// [`prefer`] was called.
+static PREFERRED: AtomicBool = AtomicBool::new(false);
+
+/// Picks the Streamline backend without `LARP_FG_BACKEND`: `larp run` does
+/// when MFG Unlocker is asked for, the variable is not set and
+/// [`find_runtime`] found Streamline (the unlocker lets DLSS frame
+/// generation through only after Streamline's start). Call before the host
+/// device is made; later it changes nothing.
+pub fn prefer() {
+    PREFERRED.store(true, Release);
 }
 
 struct Library(windows_sys::Win32::Foundation::HMODULE);
@@ -174,6 +227,11 @@ pub fn dir() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os("LARP_STREAMLINE_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(v));
     }
+    usual_dirs().into_iter().find(|d| d.join(INTERPOSER).is_file())
+}
+
+/// The usual places of Streamline's folder, in the order they are tried.
+fn usual_dirs() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
         candidates.push(exe_dir.join("streamline"));
@@ -182,7 +240,36 @@ pub fn dir() -> Option<PathBuf> {
     if let Some(dlss) = std::env::var_os("LARP_DLSS_PATH").filter(|v| !v.is_empty()) {
         candidates.push(PathBuf::from(dlss));
     }
-    candidates.into_iter().find(|d| d.join(INTERPOSER).is_file())
+    candidates
+}
+
+/// What Streamline loads from its folder for frame generation, besides the
+/// interposer: the plugins of the features [`init`] asks for.
+const PLUGINS: [&str; 4] = ["sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll"];
+
+/// A file of Streamline's that is not there, and the folders it was looked
+/// for in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingFile {
+    pub file: &'static str,
+    pub searched: Vec<PathBuf>,
+}
+
+/// The folder [`dir`] gives if the interposer and every plugin of frame
+/// generation are in it, else the first file missing. Nothing is loaded or
+/// verified here: [`init`] does both.
+pub fn find_runtime() -> Result<PathBuf, MissingFile> {
+    let Some(dir) = dir().filter(|d| d.join(INTERPOSER).is_file()) else {
+        let searched = match std::env::var_os("LARP_STREAMLINE_DIR").filter(|v| !v.is_empty()) {
+            Some(v) => vec![PathBuf::from(v)],
+            None => usual_dirs(),
+        };
+        return Err(MissingFile { file: INTERPOSER, searched });
+    };
+    match PLUGINS.iter().find(|file| !dir.join(file).is_file()) {
+        Some(&file) => Err(MissingFile { file, searched: vec![dir] }),
+        None => Ok(dir),
+    }
 }
 
 /// Loads Streamline and asks for DLSS-G, Reflex and PCL; call once, before
@@ -656,6 +743,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     }
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
+        switch(functions, state, false, wanted, size);
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
@@ -663,38 +751,35 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     let tagged = match &inputs {
         Some(f) => {
             let constants = f.constants();
-            // SAFETY: constants for this frame and viewport.
-            let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
-            if code != 0 {
-                once!(warn, "Streamline: slSetConstants: {} ({code})", abi::result_name(code));
-            }
             let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
             let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
             let tags = [
                 abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
                 abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
             ];
-            // SAFETY: tags of live textures of ours in their state of rest;
-            // the lists that wrote them were submitted before this present.
-            let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-            if code != 0 {
-                once!(warn, "Streamline: slSetTagForFrame: {} ({code})", abi::result_name(code));
-            }
-            once!(
-                info,
-                render = ?f.render,
-                motion_vectors = ?f.vectors_size,
-                back_buffer = ?size,
-                camera = f.camera,
-                near = constants.camera_near,
-                far = constants.camera_far,
-                fov = constants.camera_fov,
-                depth_inverted = constants.depth_inverted,
-                jitter = ?constants.jitter_offset,
-                mvec_scale = ?constants.mvec_scale,
-                "Streamline: the first frame with depth and motion vectors tagged"
+            let tagged = tag_frame(
+                // SAFETY: constants for this frame and viewport.
+                || unsafe { (sl.set_constants)(&constants, token, &viewport) },
+                // SAFETY: the tags reference live inputs whose writes preceded this present.
+                || unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) },
             );
-            code == 0
+            if tagged {
+                once!(
+                    info,
+                    render = ?f.render,
+                    motion_vectors = ?f.vectors_size,
+                    back_buffer = ?size,
+                    camera = f.camera,
+                    near = constants.camera_near,
+                    far = constants.camera_far,
+                    fov = constants.camera_fov,
+                    depth_inverted = constants.depth_inverted,
+                    jitter = ?constants.jitter_offset,
+                    mvec_scale = ?constants.mvec_scale,
+                    "Streamline: the first frame with depth and motion vectors tagged"
+                );
+            }
+            tagged
         }
         None => {
             if state.on {
@@ -716,6 +801,19 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         }
     }
     switch(functions, state, tagged, wanted, size);
+}
+
+fn tag_frame(set_constants: impl FnOnce() -> i32, set_tags: impl FnOnce() -> i32) -> bool {
+    let code = set_constants();
+    if code != abi::RESULT_OK {
+        once!(warn, "Streamline: slSetConstants: {} ({code})", abi::result_name(code));
+        return false;
+    }
+    let code = set_tags();
+    if code != abi::RESULT_OK {
+        once!(warn, "Streamline: slSetTagForFrame: {} ({code})", abi::result_name(code));
+    }
+    code == abi::RESULT_OK
 }
 
 fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size: [u32; 2]) {
@@ -851,4 +949,16 @@ pub(crate) fn line(frames: f64) {
         SHOWN.swap(0, Relaxed),
         FG_STATUS.load(Relaxed),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generation_requires_constants_and_resource_tags_from_the_same_frame() {
+        assert!(!tag_frame(|| -1, || panic!("must not submit tags if constants were refused")));
+        assert!(!tag_frame(|| abi::RESULT_OK, || -1));
+        assert!(tag_frame(|| abi::RESULT_OK, || abi::RESULT_OK));
+    }
 }

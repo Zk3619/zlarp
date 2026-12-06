@@ -131,7 +131,7 @@ fn trigger_mode_override() -> Option<&'static str> {
 }
 
 /// Optional DualSense lightbar override via `LARP_DS_LIGHTBAR`
-/// (`#RRGGBB`, `RRGGBB`, `red`, `amber`, `magenta`, `white`).
+/// (`#RRGGBB`, `RRGGBB`, `red`, `amber`, `magenta`, `white`, `off`).
 pub(super) fn configured_lightbar() -> Option<[u8; 3]> {
     static LIGHTBAR: std::sync::LazyLock<Option<[u8; 3]>> = std::sync::LazyLock::new(|| {
         let raw = std::env::var("LARP_DS_LIGHTBAR").ok()?;
@@ -142,6 +142,10 @@ pub(super) fn configured_lightbar() -> Option<[u8; 3]> {
 
 fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
     let s = raw.trim();
+    // `off` is a black light bar, which the pad shows as unlit.
+    if s.eq_ignore_ascii_case("off") {
+        return Some([0, 0, 0]);
+    }
     if s.eq_ignore_ascii_case("red") {
         return Some(title_presets::LIGHTBAR_RED);
     }
@@ -247,11 +251,9 @@ fn range_effect(mode: u8, start_pos: f32, end_pos: f32, strength: f32, frequency
     let end = param_to_zone(end_pos).max(start);
     let force = param_to_strength(strength);
     if force == 0 {
-        return if mode == 0x26 {
-            zone_effect(0x26, 0, frequency)
-        } else {
-            effect_off()
-        };
+        // Sending mode 0x26 with all 10 zone bits set and packed force=0 leaves
+        // DualSense R2 latched at resistance level 1 (#875); always release cleanly.
+        return effect_off();
     }
     let mut strengths = [0u8; 10];
     for s in &mut strengths[start..=end] {
@@ -341,14 +343,21 @@ pub(super) fn set_levels(left: f32, right: f32) {
 
 /// Maps a scalar trigger rumble level (`0.0..=1.0`) to DualSense adaptive-trigger
 /// vibration (`0x26`) with dynamic frequency (`28..=80` Hz), or `0x21` rigid wall
-/// when `DARNER_DS_TRIGGER_RUMBLE=wall`.
+/// when `LARP_DS_TRIGGER_RUMBLE=wall` (or legacy `DARNER_DS_TRIGGER_RUMBLE=wall`).
+fn trigger_rumble_wall_mode() -> bool {
+    std::env::var("LARP_DS_TRIGGER_RUMBLE")
+        .or_else(|_| std::env::var("DARNER_DS_TRIGGER_RUMBLE"))
+        .as_deref()
+        == Ok("wall")
+}
+
 fn vibration(level: f32) -> Trigger {
     if level <= 0.0 {
         return [0u8; 11];
     }
     let clamped = level.clamp(0.0, 1.0);
     let force = (clamped * 7.0).round() as u8;
-    if std::env::var("DARNER_DS_TRIGGER_RUMBLE").as_deref() == Ok("wall") {
+    if trigger_rumble_wall_mode() {
         zone_effect(0x21, force, 0)
     } else {
         let freq = (28.0 + clamped * 52.0).round() as u8;
@@ -838,6 +847,9 @@ pub(super) fn in_path(path: &str) -> Option<Sony> {
 /// XInput does not identify the corresponding physical HID device. Prefer
 /// it in automatic mode. If both sources are requested, retain the slot of
 /// every connected HID pad unless that slot has been claimed by XInput.
+// Not wired in yet: `gameinput`'s `Host::pad` fills empty slots with HID
+// pads on its own. Kept, with its tests, for when it takes this over.
+#[cfg(test)]
 pub(super) fn slots(
     mode: Mode,
     mut xinput: [Option<PadState>; super::PADS],
@@ -972,12 +984,19 @@ mod host {
         }
     }
 
-    /// Asks every open pad to stop its motors (the game is ending: a pad
-    /// left rumbling would run on until it is switched off). Their readers
+    /// Asks every open pad to stop its motors and release DualSense adaptive
+    /// triggers (the game is ending: a pad left rumbling or with latched trigger
+    /// resistance would stay active until switched off, #875). Their readers
     /// send it with their next report, within a few milliseconds.
     pub(in super::super) fn stop_rumble() -> bool {
+        *super::HOOKED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Triggers::default();
+        *super::LEVELS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Triggers::default();
         let mut pads = lock();
-        let any = pads.iter().any(|pad| pad.rumble != (0, 0));
+        let any = !pads.is_empty();
         for pad in pads.iter_mut() {
             pad.rumble = (0, 0);
         }
@@ -1242,9 +1261,6 @@ mod host {
                 && !wrote.is_null()
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                sent = wanted;
-                sent_triggers = wanted_triggers;
-                sent_lightbar = true;
                 let report = rumble_report_with_lightbar(
                     kind,
                     bluetooth,
@@ -1254,7 +1270,11 @@ mod host {
                     outgoing_triggers,
                     lightbar,
                 );
-                if !write(handle, wrote, &report) && !write_failed {
+                if write(handle, wrote, &report) {
+                    sent = wanted;
+                    sent_triggers = wanted_triggers;
+                    sent_lightbar = true;
+                } else if !write_failed {
                     write_failed = true;
                     tracing::info!(
                         pad = kind.name(),
@@ -1765,7 +1785,8 @@ mod tests {
     #[test]
     fn trigger_modes_map_the_title_effect_types() {
         assert_eq!(effect(3, [0.0, 1.0, 0.5])[0], 0x21); // slope -> 10-zone ramp
-        assert_eq!(effect(4, [0.5, 0.0, 0.0])[0], 0x26); // vibration
+        assert_eq!(effect(4, [0.5, 40.0, 0.5])[0], 0x26); // vibration (non-zero strength)
+        assert_eq!(effect(4, [0.5, 0.0, 0.0])[0], 0x05); // vibration (zero strength -> off, #875)
         assert_eq!(effect(6, [0.2, 0.8, 1.0])[0], 0x25); // weapon
         assert_eq!(effect(7, [0.2, 0.8, 1.0])[0], 0x21);
         assert_eq!(effect(59, [0.0, 0.0, 0.0])[0], 0x05); // zero strength -> off
@@ -1835,6 +1856,29 @@ mod tests {
     }
 
     #[test]
+    fn lightbar_off_sends_a_dark_lightbar() {
+        // `LARP_DS_LIGHTBAR=off` is documented; it must turn the light bar
+        // off, not fall back to leaving it as the pad shows it.
+        assert_eq!(parse_lightbar_color("off"), Some([0, 0, 0]));
+        assert_eq!(parse_lightbar_color(" OFF "), Some([0, 0, 0]));
+        assert_eq!(parse_lightbar_color("FF0080"), Some([0xFF, 0x00, 0x80]));
+        assert_eq!(parse_lightbar_color("#00ff00"), Some([0x00, 0xFF, 0x00]));
+        assert_eq!(parse_lightbar_color("nope"), None);
+
+        let usb = rumble_report_with_lightbar(
+            Sony::DualSense,
+            false,
+            48,
+            0,
+            0,
+            Triggers::default(),
+            parse_lightbar_color("off"),
+        );
+        assert_eq!(usb[2] & 0x04, 0x04);
+        assert_eq!(&usb[45..48], &[0, 0, 0]);
+    }
+
+    #[test]
     fn sony_pads_are_known_by_vendor_and_product() {
         assert_eq!(Sony::of(0x054C, 0x0CE6), Some(Sony::DualSense));
         assert_eq!(Sony::of(0x054C, 0x0DF2), Some(Sony::DualSense));
@@ -1862,6 +1906,20 @@ mod tests {
         }
         eprintln!("sending the fixed trigger effect for 8 seconds");
         std::thread::sleep(Duration::from_secs(8));
+    }
+
+    #[test]
+    fn zero_strength_vibration_range_releases_trigger_off() {
+        // #875: mode 0x26 with strength 0 must emit effect_off (0x05), not an
+        // all-zones-enabled payload with force=0 (which DualSense latches stiff).
+        assert_eq!(range_effect(0x26, 0.0, 1.0, 0.0, 40), effect_off());
+        assert_eq!(range_effect(0x21, 0.0, 1.0, 0.0, 0), effect_off());
+        let active = Triggers {
+            left: [0; 11],
+            right: vibration(0.5),
+        };
+        let released = resolve_trigger_transition(active, Triggers::default());
+        assert_eq!(released.right, effect_off());
     }
 
     /// With a pad connected: rumbles each PlayStation pad for a second, then

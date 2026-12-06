@@ -49,11 +49,15 @@ pub(crate) enum Doing {
     PipelineWait,
     /// Making a pipeline on this thread (a draw or dispatch waits for it).
     PipelineMake,
+    /// Inside the title's game update, including its job completion waits.
+    Simulation,
+    /// The driver's low-latency sleep before a game update.
+    ReflexSleep,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 12] = [
+        const ALL: [Doing; 14] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -66,6 +70,8 @@ impl Doing {
             Doing::WideWait,
             Doing::PipelineWait,
             Doing::PipelineMake,
+            Doing::Simulation,
+            Doing::ReflexSleep,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -174,6 +180,8 @@ fn zone(what: Doing) -> larp_tracy::Zone {
         Doing::WideWait => at!("wait: the other threads' refresh jobs"),
         Doing::PipelineWait => at!("pipeline: wait for another thread's"),
         Doing::PipelineMake => at!("pipeline: make here"),
+        Doing::Simulation => at!("title: game update and its jobs"),
+        Doing::ReflexSleep => at!("wait: Reflex driver sleep"),
     })
 }
 
@@ -360,14 +368,15 @@ pub(crate) fn say(why: &str) {
     }
     // What waiting queues hold: a title thread may wait for a fence whose
     // signal a queue holds behind a wait (`crate::queue::held_report`).
-    let queues = crate::queue::held_report();
+    let mut queues = crate::queue::held_report();
+    queues.push(crate::pipeline::removal_note());
     let locks = crate::watch::locks_state();
     let taker = |w: usize| {
         let (t, at) = (TAKER[w][0].load(Relaxed), TAKER[w][1].load(Relaxed));
         format!("last taken by thread {t} \"{}\" {} ms ago", name_of(t as u32), now.saturating_sub(at))
     };
     let head = format!(
-        "stall: {why}; {}; {} threads of ours noted a wait ({idle} more idle); guards' lock {} ({}), journal's {} ({}); {}",
+        "stall: {why}; {}; {} threads noted a phase or wait ({idle} more idle); guards' lock {} ({}), journal's {} ({}); {}",
         crate::host::submitting_now(),
         lines.len(),
         if locks.0 { "held" } else { "free" },

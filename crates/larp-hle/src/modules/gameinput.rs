@@ -36,6 +36,17 @@ pub fn playstation_pad_present() -> bool {
     playstation::present()
 }
 
+/// Before the process ends: stops the motors of native PlayStation pads,
+/// which would otherwise run on until the pad is switched off (an XInput
+/// pad stops on its own when the process goes). Their readers send it with
+/// their next report, so this waits briefly when one was rumbling.
+pub fn stop_rumble_before_exit() {
+    #[cfg(windows)]
+    if playstation::stop_rumble() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Whether an XInput pad (an Xbox pad, or one a remapper shows as one) is in
 /// any of the four slots right now. Asked once at start for the prompt style:
 /// an empty slot can take up to ~67 ms to answer.
@@ -144,6 +155,18 @@ impl PadState {
 /// A pad of the host's (not the script, not the keyboard) has pressed
 /// something since the start.
 static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The most recent user input came from a real host gamepad rather than
+/// mouse/keyboard (stays true while the player rests between pad presses so
+/// opening the world map with a controller does not pop up the OS mouse cursor).
+static PAD_LAST_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn pad_last_active() -> bool {
+    mouse::controls_mode() != mouse::ControlsMode::Mnk && PAD_LAST_ACTIVE.load(Ordering::Relaxed)
+}
+
+pub(super) fn note_kbm_activity() {
+    PAD_LAST_ACTIVE.store(false, Ordering::Relaxed);
+}
 
 struct PadActivity([AtomicU64; PADS]);
 
@@ -171,6 +194,7 @@ impl PadActivity {
 static ACTIVITY: PadActivity = PadActivity::new();
 
 fn maps_keys() -> bool {
+    if mouse::controls_mode() != mouse::ControlsMode::Pad && !mouse::mnk_enabled() { return false; }
     ACTIVITY.maps_keys(mouse::controls_mode(), HOST_PAD_USED.load(Ordering::Relaxed), now())
 }
 
@@ -242,9 +266,13 @@ impl Packets {
             self.down[slot] = down;
         }
         ACTIVITY.observe(slot, pad, now());
-        if !HOST_PAD_USED.load(Ordering::Relaxed) && pad.pressed() {
-            HOST_PAD_USED.store(true, Ordering::Relaxed);
-            tracing::debug!(slot, "input: first activity on a host pad");
+        if pad.pressed() {
+            PAD_LAST_ACTIVE.store(true, Ordering::Relaxed);
+            crate::mapmouse::on_pad_activity();
+            if !HOST_PAD_USED.load(Ordering::Relaxed) {
+                HOST_PAD_USED.store(true, Ordering::Relaxed);
+                tracing::debug!(slot, "input: first activity on a host pad");
+            }
         }
     }
 
@@ -753,8 +781,9 @@ impl Hub {
         let keys = perf_key(keys);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
-        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
-        let events = self.state().poll(&self.devices, pads, keys, blocked);
+        let focused = mouse::input_focused();
+        let blocked = !focused || menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        let events = self.state().poll(&self.devices, pads, keys, blocked, focused);
         stats::polled();
         self.deliver(events);
     }
@@ -801,12 +830,20 @@ impl State {
         mut pads: [Option<PadState>; PADS],
         mut keys: Vec<KeyState>,
         blocked: bool,
+        focused: bool,
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
+        if !focused {
+            mouse::discard_input();
+            crate::mapmouse::on_focus_lost();
+        }
+        let blocked = blocked || !focused;
         if blocked {
             pads = pads.map(|p| p.map(|_| PadState::default()));
             keys.clear();
+        } else if !keys.is_empty() {
+            note_kbm_activity();
         }
         let any_pad = pads.iter().any(Option::is_some);
         let mapped = !blocked && maps_keys();
@@ -878,6 +915,31 @@ impl State {
                     .map(|r| r.event(index, now, current, previous)),
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn background_poll_releases_host_keys_pads_and_unread_taps() {
+    let devices = std::array::from_fn(Device::new);
+    let mut state = State {
+        mapped: false,
+        taps: Default::default(),
+        slots: Default::default(),
+        callbacks: Vec::new(),
+        pending: Vec::new(),
+        running: Vec::new(),
+    };
+    let held = PadState { buttons: A, left_trigger: 1.0, right_trigger: 1.0, left_y: 1.0, ..Default::default() };
+    for tap in &mut state.taps { tap.poll(held, true, now()); }
+    let mut pads = [None; PADS];
+    pads[0] = Some(held);
+    state.poll(&devices, pads, vec![KeyState { virtual_key: b'W', ..Default::default() }], false, false);
+    assert!(state.slots[0].connected, "focus loss must preserve device identity");
+    assert!(matches!(&state.slots[0].history.back().unwrap().value, Value::Pad(p) if *p == PadState::default()));
+    assert!(matches!(&state.slots[KEYBOARD].history.back().unwrap().value, Value::Keys(k) if k.is_empty()));
+    for tap in &mut state.taps {
+        assert_eq!(tap.poll(PadState::default(), true, now()), PadState::default(), "refocus must not replay a tap");
     }
 }
 
@@ -1678,7 +1740,7 @@ mod host {
     }
 
     /// The foreground window is one of ours (the title's or our fallback).
-    fn focused() -> bool {
+    pub(super) fn focused() -> bool {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
         unsafe {

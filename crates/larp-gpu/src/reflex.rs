@@ -360,13 +360,36 @@ fn mark(api: &Api, frame: u64, kind: Kind) {
     }
 }
 
+fn parse_sleep_enabled(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// Whether [`tick_begin`] invokes the driver's pre-tick sleep (`LARP_REFLEX_SLEEP`,
+/// default `1`). Setting `LARP_REFLEX_SLEEP=0` keeps Reflex initialized and all
+/// Streamline PCL frame markers active (required by DLSS Frame Generation) while
+/// allowing one queued frame ahead so copy-queue work can overlap with graphics
+/// work instead of waiting behind the pre-tick sleep.
+fn sleep_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_sleep_enabled(std::env::var("LARP_REFLEX_SLEEP").ok().as_deref());
+        if !on {
+            tracing::info!(
+                "Reflex: pre-tick CPU sleep disabled (LARP_REFLEX_SLEEP=0); Streamline Reflex & PCL markers remain active for frame generation"
+            );
+        }
+        on
+    })
+}
+
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
     let Some(api) = api() else { return };
     let frame = number();
-    {
+    if sleep_enabled() {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
+        let _note = crate::stall::doing(crate::stall::Doing::ReflexSleep, frame);
         let before = Instant::now();
         let refused = if api.streamline {
             crate::slfg::reflex_sleep(frame) != 0
@@ -384,6 +407,58 @@ pub fn tick_begin() {
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
+}
+
+/// Marks the title's update separately from the driver's sleep. The watchdog
+/// can then identify a stalled update even when every GPU worker is idle.
+pub fn simulation() -> impl Drop {
+    Simulation {
+        _note: crate::stall::doing(crate::stall::Doing::Simulation, 0),
+        #[cfg(feature = "diagnostics")]
+        began: Instant::now(),
+        #[cfg(feature = "diagnostics")]
+        cpu: thread_cpu_us(),
+    }
+}
+
+struct Simulation {
+    _note: crate::stall::Noted,
+    #[cfg(feature = "diagnostics")]
+    began: Instant,
+    #[cfg(feature = "diagnostics")]
+    cpu: Option<u64>,
+}
+
+#[cfg(feature = "diagnostics")]
+fn thread_cpu_us() -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    // SAFETY: four distinct FILETIME outputs and the calling thread's pseudo-handle.
+    let ok = unsafe {
+        let p = times.as_mut_ptr();
+        GetThreadTimes(GetCurrentThread(), p, p.add(1), p.add(2), p.add(3))
+    };
+    (ok != 0).then(|| {
+        times[2..].iter().map(|t| ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) / 10).sum()
+    })
+}
+
+impl Drop for Simulation {
+    fn drop(&mut self) {
+        #[cfg(feature = "diagnostics")]
+        {
+            let wall = self.began.elapsed();
+            if wall.as_millis() >= 100 {
+                let cpu = self.cpu.zip(thread_cpu_us()).map(|(before, after)| after.saturating_sub(before));
+                tracing::debug!(
+                    wall_ms = wall.as_secs_f64() * 1000.0,
+                    thread_cpu_ms = ?cpu.map(|us| us as f64 / 1000.0),
+                    "game update: slow tick (excludes Reflex sleep; CPU excludes worker threads)"
+                );
+            }
+        }
+    }
 }
 
 /// The game tick [`tick_begin`] opened has returned.
@@ -488,4 +563,21 @@ pub(crate) fn line() {
         NOT_RUN.swap(0, Relaxed),
         REFUSED.swap(0, Relaxed),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_sleep_enabled;
+
+    #[test]
+    fn reflex_sleep_defaults_on_and_honors_disable_values() {
+        assert!(parse_sleep_enabled(None));
+        assert!(parse_sleep_enabled(Some("")));
+        assert!(parse_sleep_enabled(Some("1")));
+        assert!(parse_sleep_enabled(Some("true")));
+        assert!(!parse_sleep_enabled(Some("0")));
+        assert!(!parse_sleep_enabled(Some("off")));
+        assert!(!parse_sleep_enabled(Some("FALSE")));
+        assert!(!parse_sleep_enabled(Some(" no ")));
+    }
 }

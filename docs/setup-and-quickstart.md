@@ -11,10 +11,10 @@ To run the game, you need **two things**:
 2. **The full Larp runtime folder** (which includes `configure.cmd`, `series-s.cmd`, `series-x.cmd`, `options.ini`, `bin\dlss\`, `bin\fsr\`, `bin\shader-replace\`, and `bin\SDL3.dll`).
 
 > [!WARNING]
-> **Do not run `larp.exe` in an empty folder!**
-> Downloading *only* `larp.exe` from GitHub Releases without the base Larp folder structure will fail immediately with:
+> **Download a `...-FULL.zip` release package (not "Source code (zip)")!**
+> Running `larp.exe` outside a `Larp\bin\` folder without `shader-replace\` will fail immediately with:
 > `Error: no replacement shaders: none of these folders exists: ...\shader-replace`
-> Always extract the base Larp package first, then copy the enhanced `larp.exe` into `Larp\bin\larp.exe` (overwriting the existing file).
+> Download the **`...-FULL.zip`** for your channel from [**Releases**](https://github.com/gamingwithhomie/larp/releases/latest) for a first install, or extract **`...-UPDATE.zip`** over an existing `Larp\` folder to update without losing saves or caches.
 
 Expected `Larp\` folder layout:
 ```text
@@ -41,7 +41,7 @@ Larp\
 ## 2. Step-by-Step First Launch
 
 ### Step 1 — Point Larp to your game folder
-Double-click **`configure.cmd`** inside your `Larp\` folder and select your unpacked game directory (the folder containing `game_scarlett_master.exe`). This writes `game-dir.txt`.
+Double-click **`configure.cmd`** inside your `Larp\` folder and select your unpacked game directory (the folder containing `game_scarlett_master.exe`). This writes `game-dir.txt`. The packaged launcher reads this file; do not add `game_dir` or the game path to `options.ini`. When invoking `larp.exe` directly, use the game executable argument or `LARP_GAME_DIR` as appropriate.
 
 ### Step 2 — Apply the NVIDIA Shader Heap Fix (NVIDIA GPUs only)
 By default, NVIDIA's D3D12 driver limits the shader heap to **512 MiB**, which causes **`exit -2005270523` (`0x887A0005` Device Removed)** right after the loading screen.
@@ -59,8 +59,8 @@ With the Enhanced `larp.exe`, you **do not** need NVIDIA Profile Inspector. Open
 
 *(You can check the current setting anytime without admin rights using `& "C:\path\to\Larp\bin\larp.exe" nv-profile`.)*
 
-### Step 3 — Laptop / Dual-GPU Users: Force Dedicated GPU
-If your PC has both an Intel/AMD integrated GPU and a dedicated NVIDIA/AMD GPU, Windows may route `larp.exe` to the integrated GPU, causing **`exit -1073740791` (`WaterTarget`)** on startup:
+### Step 3 — Laptop / Dual-GPU Users: Dedicated GPU Selection
+Since **v1.1.8 (#852)**, `larp.exe` automatically prefers high-performance hardware D3D12 adapters that support Enhanced Barriers and skips integrated GPUs that lack it. If your laptop still routes `larp.exe` to an iGPU (e.g., `exit -1073740791` / `WaterTarget`), also set it manually:
 1. Open **Windows Settings > System > Display > Graphics**.
 2. Click **Add desktop app** and select `Larp\bin\larp.exe`.
 3. Set GPU preference to **High Performance** (your dedicated RTX / Radeon GPU).
@@ -89,13 +89,12 @@ your controller, keyboard, and mouse will immediately work!
 
 ---
 
-## 3. Updating GPU Drivers or `larp.exe` (Clearing Shader Cache)
+## 3. Updating GPU Drivers, Moving the Cache, or Updating `larp.exe`
 
-Whenever you:
-- Update your **NVIDIA or AMD GPU driver**, OR
-- Update `larp.exe` to a version with shader translator fixes (such as the **AMD `amdxc64` crash fix**),
-
-**delete the `Larp\cache` folder** before launching! Old cached DXIL/pipeline blobs will otherwise continue to be loaded and can cause stutters or repeat crashes. *(Deleting `Larp\cache` never touches your saves — saves live in `Larp\data`.)*
+- **Driver updates (v1.1.7+):** Native Windows pipeline caches are automatically scoped by adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`, PR #376), so driver updates safely create a fresh folder without colliding with old blobs. You can delete older driver folders (or the legacy `cache\pipelines\blobs\` folder) to reclaim ~6 GB of disk space.
+- **Move pipeline cache to another drive (#512):** Set `LARP_PIPELINE_CACHE_DIR=D:\larp-pipelines` or add `pipeline_cache_dir = D:\larp-pipelines` in `data\7952987A\settings.ini`.
+- **Faster first compilation on Windows:** Optionally run `2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (included in Windows zips) to exclude `cache\pipelines` from real-time antivirus scans.
+- **Deleting `Larp\cache` never touches your saves** — saves always live in `Larp\data\`.
 
 ---
 

@@ -1,132 +1,174 @@
-# larp (Community Enhanced Fork)
+# zlarp
 
-A modified version of [VIctory](https://github.com/Marvisak/VIctory), a
-compatibility layer that runs an Xbox Series title natively on Windows from
-files the user supplies.
+English · [简体中文](README.zh.md)
 
-**This repository contains no game files, code or assets.** You need your own
-copy of the game. It is not affiliated with or endorsed by the game's
-developer or publisher.
+**zlarp integrates CNF-Larp and the community-enhanced Larp fork.** It is based on [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer for running an Xbox Series title natively on Windows using files you supply. The executable remains `larp.exe`, and existing `LARP_*` configuration names are retained.
 
-> **Community & Backup Channel (Fluxer):** Join **[https://fluxer.gg/AIsq2bg7](https://fluxer.gg/AIsq2bg7)** for release announcements, AMD/Linux testing, troubleshooting, and backup updates.
->
-> **Codeberg Mirror (backup if GitHub is unavailable):** **[https://codeberg.org/gamingwithhomie/larp](https://codeberg.org/gamingwithhomie/larp)** — same code, branches, tags, and release ZIPs (`larp-v1.0.11-windows-nvidia.zip`, `larp-v1.0.11-linux-proton.zip`, `larp-v1.0.11-windows-amd.zip`).
+This repository supplies the compatibility layer and replacement shaders. It includes no proprietary game code, game assets, or proprietary SDK DLLs. You need your own game files. This project is not affiliated with or endorsed by the game's developer or publisher.
 
----
+## Integration status
 
-## Documentation Hub
+The integration started from these two supplied local snapshots:
 
-| Guide | What It Covers |
-|---|---|
-| **[Releases — Which One Do I Download?](docs/releases.md)** | Stable vs AMD channels, FULL vs UPDATE zips, updating without recompiling shaders, verifying SHA-256 |
-| **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Larp\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, AmericasLauncher |
-| **[Troubleshooting, Exit Codes & Crash Offsets](docs/troubleshooting-and-crashes.md)** | Instant fixes for `-2005270523`, `-1073741819` (AMD), `-1073740791` (`WaterTarget`), `-2147483645` (`+0x3e42541`, `+0x247af2d`, etc.) |
-| **[Controls, Mouse & Keyboard, DualSense & Mods](docs/controls-and-input.md)** | Raw Input mouse capture, default PC GTA keys, custom [`controls.example.ini`](docs/controls.example.ini), native DualSense USB/BT, `mods\` loader |
-| **[Community FAQ (Q&A)](docs/faq.md)** | Why RAM/FPS is better (UMA), Ray Tracing & resolution defaults, 5–10 min 8 GB crash fix, Profile Inspector `victory.exe` mistake, building from source |
-| **[CLI & Environment Variables Reference](docs/environment-variables.md)** | Every `larp.exe` command and `LARP_*` environment switch |
+- **CNF-Larp:** `345fcde44a671b57ef3ff3a296e7d5cc6acb6d90`, version `v2026.12.05.11.18 UTC`.
+- **Community Larp:** `459db1396fe1703265add4bccf81753bbd016c0c`, the code and Git history base for zlarp.
 
----
+Community changes through `19aaf0c` have since been adapted, preserving zlarp's existing changes. See the [2026-12-06 community sync](docs/community-main-19aaf0c-2026-12-06.md).
 
-## Original Stock Source vs. Enhanced Fork
+The source histories are available locally as `official/main` and `community/main`. See the [integration notes](docs/zlarp-integration.md) (Chinese) for the imported fixes and decisions where the implementations overlap.
 
-Both the **untouched original `larp` release (`1c2a608`)** and our **Community Enhanced Fork** are preserved in this repository:
+Build zlarp from this checkout. Downloads published by either upstream are their builds and do not contain this local integration. Runtime packages and launcher scripts mentioned below come from the community distribution; they are separate from this source checkout.
 
-| Version | Branch / Release | Direct Source ZIP |
-|---|---|---|
-| **Enhanced Fork (Recommended)** | [`main`](https://github.com/gamingwithhomie/larp/tree/main) / [**Latest Release**](https://github.com/gamingwithhomie/larp/releases/latest) | [Download Enhanced Source (.zip)](https://github.com/gamingwithhomie/larp/archive/refs/heads/main.zip) |
-| **Original Stock `larp` (`1c2a608`)** | [`stock-original`](https://github.com/gamingwithhomie/larp/tree/stock-original) branch / `v1c2a608-stock-original` git tag (archive — not on the Releases page) | [Download Stock Source (.zip)](https://github.com/gamingwithhomie/larp/archive/refs/tags/v1c2a608-stock-original.zip) |
+## Features
 
----
+- **Official rendering fixes:** output and UI buffer budgets account for actual output dimensions using tiled allocation and alignment; restoring 4K output resets the separate UI plane. Water tile allocation includes the official per-lane correction. Binary and shader patches retain version, byte, or hash checks.
+- **Audio:** official per-voice XMA decode scheduling and separate decode/ring-buffer locks, combined with the community carry/resume handling, ring-buffer bounds, CPU mono FFT reverb, and Opus-to-PCM voice conversion.
+- **Keyboard, mouse, and controllers:** Raw Input, live key binding in the settings menu, multiple gamepads, and native DualSense, DualSense Edge, and DualShock 4 support over USB/Bluetooth. DualSense adaptive triggers and controller feedback are available where supported.
+- **Rendering options:** DLSS/FSR upscaling, community frame-generation backends including MVFG/Ditto, and an opt-in Streamline path with Reflex integration. Availability depends on the selected backend, hardware, driver, and accompanying libraries.
+- **Display and settings:** persistent settings, exposure/HDR options, native ultrawide support, and an experimental virtual HUD. Overlapping buffer-budget patches are coordinated with the ultrawide path; settings marked for the next start require a restart.
+- **Utilities:** NVIDIA shader-heap profile inspection and management, configuration inspection, log packaging, and launcher templates for keyboard/mouse, Xbox, and PlayStation prompts.
+- **Other community enhancements:** AMD shader fixes, a built-in DLL/ASI mod loader, a startup hardware/driver advisor, DirectStorage/preload tuning, and an opt-in pipeline wait budget through `LARP_PIPELINE_WAIT_MS`.
+- **Driving stutter fixes:** bounded DirectStorage backfilling and concurrent positional archive reads, plus automatic history of up to 4,096 requested graphics pipelines for native PSO preloading and retention at the next startup. This requires a learning run and restart; new pipelines can still wait on first use. See the [driving stutter guide](docs/performance-and-stutter.md).
+- **Explicit add-on ownership:** `LARP_OWNED` accepts a comma-separated list of Store IDs for durable content you own. An empty or unset list does not grant add-on licenses.
+- **Nine UI languages:** translated catalogs cover the controls page and labels/descriptions for 24 binding actions. Catalog keys and placeholders are checked at build time; CJK text uses UTF-8-safe wrapping and truncation.
 
-## 5-Step Quick Start
+## Requirements
 
-> **Easiest (v1.1.0+):** Download the **FULL** zip from [**Releases**](https://github.com/gamingwithhomie/larp/releases/latest) (`larp-v1.1.0-windows-nvidia-FULL.zip`) — it is the complete ready-to-run `Larp\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\larp.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). No separate base/CNF package needed. Extract it, run `configure.cmd` once (point it at your own game folder), then `series-x.cmd` / `series-s.cmd`. The smaller **UPDATE** zip is only for people who already have a working `Larp\` folder (it replaces `bin\larp.exe`).
+For building:
 
-1. **Extract the FULL release zip** (or, if updating, extract the UPDATE zip over your existing `Larp\` folder).
-2. **Run `configure.cmd`** and select your unpacked game folder (containing `game_scarlett_master.exe` and `.rpf` files).
-3. **NVIDIA GPUs — Set Shader Heap once** (open **Windows PowerShell as Administrator** and paste one line):
-   ```powershell
-   & "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048
-   ```
-   *(Use `--mb 1024` for 8 GB VRAM cards; no NVIDIA Profile Inspector needed!)*
-4. **Laptops / CPUs with Integrated Graphics:** Go to **Windows Settings > System > Display > Graphics**, add `Larp\bin\larp.exe`, and set it to **High Performance** (your dedicated GPU).
-5. **Launch via `series-s.cmd`** (recommended for 8–12 GB VRAM) or **`series-x.cmd`** (16 GB+ VRAM). **Wait for the shader compilation counter at the top of the window to reach 100%** — keyboard, mouse, and controller input are intentionally held until compilation finishes!
+- Windows 10/11 x64 and the MSVC toolchain.
+- Rust **1.98.1**, pinned by [rust-toolchain.toml](rust-toolchain.toml). With rustup installed, Cargo uses this project's toolchain file.
+- Visual Studio C++ build tools with C++17 support and a Windows SDK.
+- DirectX Shader Compiler, `dxc.exe`. The build checks the `DXC` environment variable, then installed Windows SDK tools, then `PATH`.
 
----
+For running, provide your unpacked game files, a compatible D3D12 GPU/driver, and a configured runtime folder with the required support libraries. Optional upscalers and frame generators need their corresponding libraries. See [setup and folder layout](docs/setup-and-quickstart.md). The validation reported here was performed on Windows; Linux/Proton operation was not validated for this integration.
 
-## Fast Self-Diagnosis (Most Common Issues)
+## Build and deploy
 
-*(Full details and register/offset tables in **[docs/troubleshooting-and-crashes.md](docs/troubleshooting-and-crashes.md)**.)*
-
-| Symptom / Error | Cause & Fix |
-|---|---|
-| **`exit -2005270523`** (`0x887A0005` after loading screen) | **GPU Device Removed.** On NVIDIA, run `& "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048` (or `1024`) from **Admin PowerShell**. On 8–12 GB cards, use `series-s.cmd` and set `stream_budget = 2500` in `options.ini`. |
-| **`exit -1073741819`** (`0xC0000005` on **AMD RX 9060 XT / 9070 / 9070 XT**) | **AMD `amdxc64` shader compiler crash.** Replace `Larp\bin\larp.exe` with [**v2+**](https://github.com/gamingwithhomie/larp/releases/latest) AND **delete the entire `Larp\cache` folder** before launching so broken cached DXIL is rebuilt. |
-| **`exit -1073740791`** (`WaterTarget: no host copy`) | **Wrong GPU or out of VRAM.** Force `Larp\bin\larp.exe` to **High Performance** in Windows Graphics Settings (fixes laptops/iGPUs), launch `series-s.cmd`, and set `stream_budget = 2000` in `options.ini`. |
-| **`exit -2147483645`** (`+0x3e42541` in `crashes.log` after title screen) | **Missing texture DB file.** Verify `<game_dir>\data\ttdb\graphics\ttdb_graphics.ttpf` (`34,411,776` bytes) exists — incomplete game dumps sometimes omit the `graphics\` subfolder. |
-| **`exit -2147483645`** (`+0x247af2d` at `System Init`, Frame 0) | **Custom output resolution assert.** **Fixed in [v4+](https://github.com/gamingwithhomie/larp/releases/latest)** (`2560x1440`, `1920x1080`, `1664x936`, `1280x720` now launch cleanly via legacy UI layout + 2 MiB-aligned UI pool sizing). On older builds, delete `resolution = ...` from `settings.ini`. |
-| **`Error: no replacement shaders: none of these folders exists`** | You ran `larp.exe` outside the full Larp package. Place `larp.exe` inside **`Larp\bin\`** next to `shader-replace\`, `dlss\`, and `fsr\`, and launch via `series-s.cmd` / `series-x.cmd`. |
-| **Keyboard / Mouse / Controller doesn't respond at startup** | Wait for the pipeline compilation bar at the top of the screen to finish! For DualSense/controllers, also **close Steam and DS4Windows** so they don't hijack the controller. |
-| **Where is `controls.ini`? / How to transfer Darner saves?** | `controls.ini` is optional — copy [`docs/controls.example.ini`](docs/controls.example.ini) to `Larp\controls.ini` to customize keys. For saves, copy **both** `saves\` and `storage\` into `Larp\data\7952987A\` ([guide](docs/setup-and-quickstart.md#4-migrating-game-saves-darner--victory--foxhound--larp)). |
-| **Missing voice audio on phone calls** | **Fixed in [v5+](https://github.com/gamingwithhomie/larp/releases/latest)** — ported `DECODE_CONVERT_OPUS` + `CONVERT_PCM` sample-rate conversion (`xapu.dll`) and XMA2 overlap carry/resume (`acphal.dll`). Update `Larp\bin\larp.exe` to the latest release. |
-
----
-
-## Reporting Bugs (`larp zip-logs`)
-
-If you hit an issue not covered above, generate a sanitized log archive (your **Windows username is automatically stripped**):
+Run from the zlarp repository in a Visual Studio C++ build environment:
 
 ```powershell
-& "C:\path\to\Larp\bin\larp.exe" zip-logs
-```
-
-Attach the generated `Larp\logs\larp-logs-*.zip` along with your GPU, driver version, CPU, RAM, and launcher (`series-s` / `series-x`) in **[GitHub Issues](https://github.com/gamingwithhomie/larp/issues)** or our **[Fluxer Community Channel](https://fluxer.gg/AIsq2bg7)**.
-
----
-
-## What's Added in This Fork
-
-Features ported from **Darner** (`GPL-3.0-or-later`) and community patches into `larp.exe`:
-
-- **Phone Call & Voice Audio Fix (`xapu.dll` + `acphal.dll` + XMA2)** — full `DECODE_CONVERT_OPUS` and `CONVERT_PCM` sample-rate/pitch conversion, unaligned output safety, `ApuHeapGetState`, and XMA2 overlap-buffer carry/resume so in-game phone calls play cleanly.
-- **Custom Output Resolution Fix (`1440p` / `1080p` / `936p` / `720p`)** — prevents the `System Init` Frame 0 (`+0x247AF2D`) assert when setting custom output resolutions in `settings.ini` or `F10`.
-
-- **v1.1.2** — input batch (#146 pad/KB+M ownership + short taps, #134 opt-in keyboard driving, #136 key-cap prompts in auto, #144 output-size HUD compositing), FG pacing judder fix (#186); AMD/Linux branches add PR #183 wide-heap (2M) lighting/water/facial replacement shaders (``bin\shader-replace\heap-2097152``) — use the UPDATE zip so the new shaders land too.
-- **v1.1.1 Hotfix** — wave64 stall-guard retry fixes the 3 refused lighting pipelines (`CS_CalcRasterClassificationListCounts`) broken since v1.0.10 on 32-lane hosts (NVIDIA + Linux/Proton), faster pipeline prewarm (only previously-used variants), Wine/Proton fixes (worker stack, sparse, guard), Streamline FG backend (opt-in `LARP_FG_BACKEND=streamline`), DittoSR upscaler/frame generator, device-removal diagnostics (`LARP_D3D12_DRED=1`, `LARP_BYTE_VIEWS=0`, `LARP_SHADER_REPLACE=0`). **Note:** shader-translator changes mean one full shader recompile on first launch after updating — after that the cache is reused.
-- **9-Language UI Localisation (`--lang` / `LARP_LANGUAGE` / `F10` Language Menu)** — English, Deutsch, Français, Español, Polski, Português (Brasil), Türkçe, 简体中文, and 繁體中文 with automatic OS language detection and Unicode/CJK overlay rendering (PR #13, #53, #48).
-- **Standalone CPU DSP Reverb (`chad.dll`)** — real partitioned frequency-domain FFT convolution for room/tunnel/environment acoustic reverb instead of dry silence (PR #1).
-- **Opt-in Stutter-Free Pipeline Wait Budget (`LARP_PIPELINE_WAIT_MS=8`)** — caps per-frame graphics pipeline compilation wait so new shaders while driving don't hitch the render thread (PR #3).
-- **Full Mouse & Keyboard Support (`LARP_CONTROLS=auto|mnk|pad`)** — Raw Input (`WM_INPUT`) mouse look, LMB/RMB triggers, MMB/XButton1/XButton2, scroll-wheel cycling, sensitivity/invert options, and custom `controls.ini`.
-- **Native DualSense / DualSense Edge / DualShock 4 HID** (USB & Bluetooth) with rumble, lightbar (`LARP_DS_LIGHTBAR=RRGGBB|off`), **adaptive triggers** (`LARP_DS_TRIGGERS=1`), and trigger rumble (`LARP_DS_TRIGGER_RUMBLE=1`).
-- **PlayStation & PC Keyboard Button Prompts** (`LARP_PROMPTS=auto|playstation|keys|xbox`).
-- **Auto NVIDIA Shader Heap Fix (`larp nv-profile`)** — sets `0x001ABC0F` (`1024` or `2048` MiB) via NVAPI without NVIDIA Profile Inspector.
-- **AMD `amdxc64` Crash Fixes** — includes both the DXIL `size_view_handle` non-uniform buffer query fix and automatic skip of `cad3ecfdcdcf2a7d` on AMD GPUs (`LARP_LEAVE_OUT` also supported).
-- **MFGUnlocker Support (`LARP_MFG_UNLOCKER=1`)** — unlocks DLSS Frame Gen / Multi-Frame Gen on RTX 30-series GPUs.
-- **Built-in `mods\` DLL/ASI Loader + Z-ROX Controller Hold (`LARP_TRAINER=1`)**.
-- **Display Mode, Refresh Rate & Dark Title Bar** (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`, `LARP_DISPLAY_REFRESH=<Hz>`, `LARP_DARK_TITLE=auto|1|0`).
-- **Live Exposure / Brightness Slider (`LARP_EXPOSURE` + `F10` Menu)** (`-2.0` to `+2.0` EV live).
-- **Native HDR10 Output (`LARP_HDR=1`)** (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`).
-- **Startup Hardware & Driver Advisor** + **One-Click Log Packager (`larp zip-logs`)** + **DirectStorage & Preload Thread Tuning** (`LARP_DSTORAGE_WORKERS`, `LARP_DSTORAGE_STAGING_MB`, `LARP_PRELOAD_THREADS`).
-
----
-
-## Building from Source
-
-Requirements: Windows 10/11 x64, Rust (`1.98+` or latest `stable`), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
-
-```powershell
-$env:RUSTUP_TOOLCHAIN = 'stable'
 cargo build --release -p larp
-# Then copy target\release\larp.exe into your Larp\bin\ folder!
 ```
 
----
+The executable is `target\release\larp.exe`. The build also compiles replacement shaders into `target\shader-replace\`. If DXC is installed separately, set its executable path before building:
 
-## Credits & License
+```powershell
+$env:DXC = 'C:\Tools\DXC\bin\x64\dxc.exe'
+cargo build --release -p larp
+```
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
-- **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`) for DualSense HID, button prompts, `nv-profile`, HDR10, exposure, AMD `amdxc64` fixes, and Z-ROX controller hold.
-- **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`) as behavioral reference.
+To update an **existing complete runtime folder**, back up its executable and replacement shaders, then copy both outputs. Adjust `D:\Larp` to your runtime location:
 
-Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
+```powershell
+Copy-Item .\target\release\larp.exe 'D:\Larp\bin\larp.exe' -Force
+Copy-Item .\target\shader-replace\* 'D:\Larp\bin\shader-replace\' -Recurse -Force
+```
 
+Building the source does not create a complete runtime distribution or supply third-party SDK DLLs. Files such as `configure.cmd`, `series-s.cmd`, `series-x.cmd`, and `options.ini` belong to the external runtime package. This checkout provides additional [launcher templates](docs/launchers/README.md).
+
+## First launch
+
+1. Prepare the complete runtime folder and deploy the zlarp executable and shaders as above.
+2. Run the runtime package's `configure.cmd` to select the game directory containing `game_scarlett_master.exe`. Alternatively, copy the [launcher templates](docs/launchers/README.md) into the runtime root and use `1-Select-Game-Folder.bat`.
+3. For NVIDIA GPUs, check and configure the shader heap as described below. On a laptop or multi-GPU system, set `Larp\bin\larp.exe` to use the high-performance GPU in Windows graphics settings.
+4. Launch through the runtime's `series-s.cmd` / `series-x.cmd`, or a matching launcher template. These scripts set runtime, cache, data, and library paths. Series S is a useful starting point when VRAM is limited; Series X has a larger memory demand. These are starting profiles, not hardware compatibility guarantees.
+5. Allow the initial pipeline compilation to complete. Input is held during precompilation; wait until the compilation counter reaches 100% before testing controls.
+6. Press **F10** for settings and live controls configuration; **F9** toggles the performance overlay. F10 or Alt+Tab releases the captured mouse.
+
+For direct execution in an already configured runtime environment:
+
+```powershell
+.\bin\larp.exe --lang en run 'D:\Game\game_scarlett_master.exe' --console series-s --execute
+```
+
+When running without the launchers, configure cache/data paths and the replacement-shader and optional SDK paths yourself. See [direct launch setup](docs/setup-and-quickstart.md).
+
+## NVIDIA shader heap
+
+zlarp retains the community profile manager. Driver profiles are changed through an explicit command or menu action; the official automatic startup writer is not also enabled.
+
+Check the setting from a normal PowerShell window:
+
+```powershell
+& 'D:\Larp\bin\larp.exe' nv-profile
+```
+
+To apply a setting, open PowerShell **as Administrator** and choose one command:
+
+```powershell
+# Starting point for 12 GB or more VRAM:
+& 'D:\Larp\bin\larp.exe' nv-profile --mb 2048
+# Alternative starting point for 8–10 GB VRAM:
+& 'D:\Larp\bin\larp.exe' nv-profile --mb 1024
+```
+
+These values follow the community setup guidance. Shader-heap allocation consumes VRAM; adjust the game profile and memory budget to your system. Launch the game normally after configuration.
+
+For manual configuration with [NVIDIA Profile Inspector](https://github.com/Orbmu2k/nvidiaProfileInspector/releases/download/v3.0.2.3/nvidiaProfileInspector.zip), create or select a profile, enable the display of all settings, find `0x001ABC0F`, and apply the chosen value: `0x40000000` means 1024 MiB; `0x80000000` means 2048 MiB. Associate the profile with the actual host executable, normally `larp.exe`. An old profile associated only with `victory.exe` does not target `larp.exe`. This is the manual route from the official guide, adapted to zlarp's executable name.
+
+`nv-profile --remove` requires Administrator rights and removes the managed **Larp (shader heap)** profile. Settings written into a pre-existing driver profile are not reset by that command.
+
+## Languages and controls
+
+Available languages: English (`en`), German (`de`), French (`fr`), Spanish (`es`), Polish (`pl`), Brazilian Portuguese (`pt-BR`), Turkish (`tr`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`).
+
+By default, the UI follows the OS language and falls back to English. Switch live in F10, pass `--lang <code>`, or set the environment variable before calling your launcher:
+
+```powershell
+$env:LARP_LANGUAGE = 'zh-CN'
+.\series-s.cmd
+```
+
+`--lang` takes precedence over `LARP_LANGUAGE`; `auto` selects the OS language. Translation covers the settings, overlays, and command output wired into the catalogs. CLI help, diagnostic logs, configuration keys, environment variable names, and key codes are not all translated. See [translation coverage and maintenance](docs/translations.md) (Chinese).
+
+For input presets, use `LARP_CONTROLS=auto|mnk|pad` and `LARP_PROMPTS=auto|keys|xbox|playstation`. The [controls guide](docs/controls-and-input.md) and [example controls.ini](docs/controls.example.ini) describe bindings and controller options. Adaptive triggers apply to DualSense-family hardware, not DualShock 4.
+
+## Settings, saves, and optional features
+
+- Use F10 for settings and `controls.ini` for bindings. Some settings apply immediately; startup-only settings apply on the next launch. `options.ini` belongs to the runtime launcher package.
+- Keep both `saves` and `storage` when migrating saves. The runtime's title data is under `Larp\data\7952987A\`; back up the existing data and avoid accidentally nesting one `7952987A` directory inside another. See [save migration](docs/setup-and-quickstart.md).
+- Preserve the cache between normal launches. If troubleshooting identifies stale or corrupt translation/pipeline cache, back up or rename the relevant cache before rebuilding it. Save data and cache are separate.
+- Streamline can be selected through `LARP_FG_BACKEND=streamline` or the F10 menu, or automatically after MFG Unlocker loads successfully with its required plugins; other backends and DLL paths are described in the [environment-variable reference](docs/environment-variables.md).
+- Configure `LARP_OWNED` only with the durable Store IDs you own. It does not download or provide content.
+
+## Troubleshooting
+
+- **Stutter while driving or entering an area:** use a release build, retain caches, and follow the [measurement and tuning guide](docs/performance-and-stutter.md). The streaming scheduler fix is automatic; in-game frame-time improvement still requires route testing.
+- **`-2005270523` / `0x887A0005` (Device Removed):** inspect the crash log, NVIDIA shader-heap setting where applicable, GPU selection, and memory budget. This code can have multiple causes.
+- **`-1073741819` / `0xC0000005` (access violation):** use the faulting module and log to narrow the cause. Follow the AMD-specific instructions only if the fault points to `amdxc64.dll`.
+- **`WaterTarget` / `-1073740791`:** check that the dedicated GPU is selected and that the configured profile fits available VRAM.
+- **Missing replacement shaders:** verify `bin\shader-replace\`, deploy the shaders from the same source build, and check `LARP_SHADER_REPLACE` when using a custom layout.
+- **Missing data or startup assertions:** check the unpacked game files and supported game build. UI-pool failures depend on the build and output configuration; include those details in a report.
+- **No input:** wait for precompilation, check the input mode and bindings, and check for conflicts from Steam Input or controller-mapping software.
+
+See the [crash guide](docs/troubleshooting-and-crashes.md) and [FAQ](docs/faq.md) for further diagnosis. Run `larp.exe config` to inspect configured paths and `larp.exe zip-logs` from the configured runtime to collect logs. Common Windows and Linux profile paths in text are masked; review file names and contents before sharing. Include the source commit, GPU/driver, game build, console profile, and reproduction steps with a report. Upstream release announcements and support channels are listed in the [upstream release guide](docs/releases.md).
+
+## Verification
+
+Recorded on **2026-12-06**, using Rust 1.98.1 on Windows/MSVC:
+
+- Default and `diagnostics` workspace checks passed for all targets.
+- Workspace library/binary tests: **244 passed, 15 ignored, 0 failed**.
+- The optimized release build passed `--version`, `--help`, and Simplified/Traditional Chinese `config` startup checks.
+
+To repeat the checks:
+
+```powershell
+cargo check --workspace --all-targets
+cargo check --workspace --all-targets --features diagnostics
+cargo test --workspace --lib --bins --config profile.dev.debug=0 --config profile.dev.incremental=false
+cargo build --release -p larp
+```
+
+A real game launch and driving frame times have not been verified. Long audio sessions, frame generation across GPUs, and ultrawide behavior still need runtime testing. The existing ignored tests require their dedicated environment or manual execution.
+
+## Sources, credits, and license
+
+- [CNF-Larp](https://git.gtahub.st/recklessfish/CNF-Larp): official fixes adapted into this integration.
+- [Community Larp](https://github.com/gamingwithhomie/larp): integration base, enhanced features, runtime documentation, and launcher templates. Its [Codeberg mirror](https://codeberg.org/gamingwithhomie/larp) is an upstream resource.
+- [VIctory — Marvisak](https://github.com/Marvisak/VIctory): original compatibility-layer foundation, GPL-3.0-or-later.
+- [Darner — tyr0nsur](https://github.com/tyr0nsur/Darner): credited by the community fork for DualSense HID, button prompts, NVIDIA profile management, HDR10, exposure, AMD fixes, and controller hold support; GPL-3.0-or-later.
+- [XCL — ivall](https://github.com/ivall/xcl): behavioral reference, GPL-2.0-only; the upstream credits describe referenced fixes as written anew.
+
+zlarp retains **GPL-3.0-or-later**. See [LICENSE](LICENSE) and the third-party notices and licenses included with individual dependencies and runtime libraries.

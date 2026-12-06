@@ -20,6 +20,8 @@ use windows_sys::core::{PCSTR, PCWSTR, w};
 
 use crate::{HleModule, hle_export};
 
+mod cursor;
+
 type Routine = extern "system" fn(quiesced: u8, context: *mut c_void);
 
 // Port of VIctory's constrained-before-quiesced delivery. A desktop host
@@ -300,6 +302,9 @@ extern "system" fn window_proc(
     if message == wm::WM_SETFOCUS {
         detach_ime(hwnd);
     }
+    if cursor::before(hwnd, message, wparam, lparam) {
+        return 1;
+    }
     if larp_gpu::alt_enter(hwnd, message, wparam, lparam) {
         return 0;
     }
@@ -313,7 +318,9 @@ extern "system" fn window_proc(
             wm::RemovePropW(hwnd, TITLE_PROC);
         }
         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
-        wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
+        let result = wm::CallWindowProcW(title, hwnd, message, wparam, lparam);
+        cursor::after(hwnd, message);
+        result
     }
 }
 
@@ -410,6 +417,9 @@ pub fn wait_for_previous() {
 fn end() {
     // Compiled host pipelines kept for the next run.
     larp_gpu::pipeline::save_pipeline_cache();
+    // A closed window ends here, not through the title's own exit: a native
+    // PlayStation pad's motors would run on after the process.
+    super::gameinput::stop_rumble_before_exit();
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }

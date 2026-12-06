@@ -192,6 +192,13 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
 }
 
 /// The environment's value for `s`, if a variable fixes it.
+// Parse independently of process environment so tests cannot race other threads.
+fn parse_upscaler_scale(s: &Setting, text: &str) -> Option<f64> {
+    let text = text.trim();
+    s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text)).map(|c| c.value)
+        .or_else(|| text.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
+}
+
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
     let text = if matches!(s.target, Target::OutputSize { .. }) {
@@ -202,11 +209,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         std::env::var(var).ok()?
     };
     let value = match s.target {
-        Target::UpscalerScale => text
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| (0.33..=1.0).contains(v)),
+        Target::UpscalerScale => parse_upscaler_scale(s, &text),
         Target::Field { .. } => text
             .trim()
             .parse::<u32>()
@@ -337,6 +340,8 @@ fn display_choice(target: Target, text: &str) -> String {
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
+        "centered" => Some("menu.choice.centered"),
+        "screen edges" => Some("menu.choice.screen_edges"),
         _ => None,
     };
     key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
@@ -381,6 +386,56 @@ fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
 /// A value of the menu's own file beside `settings`.
 pub fn menu_value(settings: &Path, key: &str) -> Option<String> {
     menu_values(settings).remove(key)
+}
+
+/// The settings file's keys that are the layer's own and no option of the
+/// menu: `larp run` reads them before the title starts ([`layer_value`]).
+pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines"];
+
+/// The value of one of the layer's own keys ([`LAYER_KEYS`]) in the
+/// settings file at `settings`, as written (its last line); none without
+/// the file or the key.
+pub fn layer_value(settings: &Path, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(settings).ok()?;
+    layer_value_in(&text, key)
+}
+
+fn layer_value_in(text: &str, key: &str) -> Option<String> {
+    let file = file::File::parse(text);
+    let mut value = None;
+    for e in file.entries() {
+        if e.key == key {
+            value = Some(e.value.to_owned());
+        }
+    }
+    value
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::{LAYER_KEYS, SETTINGS, file, layer_value_in};
+
+    #[test]
+    fn a_layer_key_is_read_as_written_whatever_its_section() {
+        let text = "[picture]\nresolution = default\n\n[layer]\npipeline_cache_dir = D:\\larp cache\\pipelines ; mine\n";
+        assert_eq!(layer_value_in(text, "pipeline_cache_dir").as_deref(), Some(r"D:\larp cache\pipelines"));
+    }
+
+    #[test]
+    fn the_last_line_of_a_layer_key_counts_and_a_missing_key_is_none() {
+        let text = "pipeline_cache_dir = D:\\a\npipeline_cache_dir = default\n";
+        assert_eq!(layer_value_in(text, "pipeline_cache_dir").as_deref(), Some("default"));
+        assert_eq!(layer_value_in("[picture]\n", "pipeline_cache_dir"), None);
+    }
+
+    #[test]
+    fn layer_keys_are_no_menu_options_and_the_default_file_has_each() {
+        let text = file::default_text();
+        for key in LAYER_KEYS {
+            assert!(SETTINGS.iter().all(|s| s.key != *key), "{key} is also an option");
+            assert_eq!(layer_value_in(&text, key).as_deref(), Some("default"), "{key}");
+        }
+    }
 }
 
 /// The console chosen in the settings menu for the next start: true for
@@ -475,6 +530,10 @@ pub fn load(path: PathBuf) {
         );
     }
     for e in file.entries() {
+        // Read by `larp run` before the title starts.
+        if LAYER_KEYS.contains(&e.key) {
+            continue;
+        }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
             tracing::warn!(
                 "settings: {} line {}: unknown key `{}`, ignored",
@@ -733,21 +792,6 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 let (w, h) = size_of(v);
                 write(block, width_at, Kind::U32, f64::from(w));
                 write(block, height_at, Kind::U32, f64::from(h));
-                // When rendering below 4K (e.g. 2560x1440 or 1920x1080 on Series X), enable
-                // the title's legacy 4K UI layout flag (+0x638) and size (+0x63C/+0x640) so
-                // HUD/menus scale properly and match the patched UI memory pool (Issues #7, #14).
-                if (w, h) != (3840, 2160) {
-                    write(block, 0x638, Kind::Bool, 1.0);
-                    let legacy = if std::env::var("LARP_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") {
-                        larp_gpu::hud_layout::active_virtual_size()
-                            .or_else(|| larp_gpu::hud_layout::selected_virtual_size((w, h)))
-                            .unwrap_or((3840, 2160))
-                    } else {
-                        (3840, 2160)
-                    };
-                    write(block, 0x63C, Kind::U32, f64::from(legacy.0));
-                    write(block, 0x640, Kind::U32, f64::from(legacy.1));
-                }
             }
             Target::UpscalerScale
             | Target::Reflex
@@ -808,6 +852,8 @@ pub unsafe fn applying(block: *mut u8) {
             }
         }
     }
+    // SAFETY: the caller provides the writable title settings block.
+    unsafe { ui_layout(block, first) };
     if first {
         println!(
             "settings       the title's first settings apply: {}",
@@ -817,6 +863,79 @@ pub unsafe fn applying(block: *mut u8) {
                 format!("ours put in: {}", ours.join(", "))
             }
         );
+    }
+}
+
+/// The output size this run's first settings apply made current: the size
+/// the title makes its targets at, once (`(0, 0)` before it).
+static RUN_OUTPUT: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
+
+/// Called once with the run's output size at the first settings apply,
+/// before the title makes its back buffers ([`on_output`]).
+static ON_OUTPUT: std::sync::OnceLock<Box<dyn Fn(u32, u32) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// `f` is called once with the run's output size, at the title's first
+/// settings apply: the size whichever way it was chosen (the environment,
+/// or the title's own saved one), for what must be sized from it
+/// before the title makes its back buffers (`apps/larp` hooks'
+/// `backbuffer_budget`).
+pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
+    let _ = ON_OUTPUT.set(Box::new(f));
+}
+
+/// Retail b99f876b: the UI plane (the video settings' `uiOverlay` +0x638 and
+/// `uiResolution` +0x63C, +0x640). With it on, the title makes a second set
+/// of back buffers at that size, draws its interface into it and hands both
+/// planes over (`larp_gpu` planes stretches each over the window). With an
+/// output other than 4K it is on at 4K (or the community virtual HUD size),
+/// as the back-buffer budget sized for
+/// that output expects (`apps/larp` hooks' `backbuffer_budget`); at 4K it is
+/// off, as the stock budget expects (a flag the title saved from a run at
+/// another size would otherwise stay on). The size is the run's, from its
+/// first apply: the title makes its back buffers once.
+///
+/// # Safety
+/// `block` must be the title's settings block, writable.
+unsafe fn ui_layout(block: *mut u8, first: bool) {
+    let Some((width_at, height_at)) = SETTINGS.iter().find_map(|d| match d.target {
+        Target::OutputSize { width_at, height_at } => Some((width_at, height_at)),
+        _ => None,
+    }) else {
+        return;
+    };
+    let mut run = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: inside the block (the table), by the caller.
+    unsafe {
+        if first {
+            *run = (read(block, width_at, Kind::U32) as u32, read(block, height_at, Kind::U32) as u32);
+            println!(
+                "ui layout      output {}x{}; the title's UI plane as it came: on {}, {}x{}",
+                run.0,
+                run.1,
+                read(block, 0x638, Kind::Bool),
+                read(block, 0x63C, Kind::U32),
+                read(block, 0x640, Kind::U32)
+            );
+            if let Some(f) = ON_OUTPUT.get() {
+                f(run.0, run.1);
+            }
+        }
+        match *run {
+            (0, _) | (_, 0) => {}
+            (3840, 2160) => write(block, 0x638, Kind::Bool, 0.0),
+            _ => {
+                write(block, 0x638, Kind::Bool, 1.0);
+                let legacy = if std::env::var("LARP_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") {
+                    larp_gpu::hud_layout::active_virtual_size()
+                        .or_else(|| larp_gpu::hud_layout::selected_virtual_size(*run))
+                        .unwrap_or((3840, 2160))
+                } else {
+                    (3840, 2160)
+                };
+                write(block, 0x63C, Kind::U32, f64::from(legacy.0));
+                write(block, 0x640, Kind::U32, f64::from(legacy.1));
+            }
+        }
     }
 }
 
@@ -927,4 +1046,33 @@ fn thread() -> String {
     // SAFETY: a plain query.
     let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     format!("thread {id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scale_from_env(value: &str) -> Option<(String, f64)> {
+        let def = SETTINGS.iter().find(|s| s.target == Target::UpscalerScale).unwrap();
+        parse_upscaler_scale(def, value).map(|v| (value.trim().to_owned(), v))
+    }
+
+    #[test]
+    fn upscaler_scale_env_takes_the_choice_names() {
+        assert_eq!(
+            scale_from_env("quality"),
+            Some(("quality".to_owned(), 2.0 / 3.0))
+        );
+        assert_eq!(
+            scale_from_env(" Ultra Performance "),
+            Some(("Ultra Performance".to_owned(), 1.0 / 3.0))
+        );
+        assert_eq!(scale_from_env("NATIVE"), Some(("NATIVE".to_owned(), 1.0)));
+        // A number still works, in range only.
+        assert_eq!(scale_from_env("0.75"), Some(("0.75".to_owned(), 0.75)));
+        assert_eq!(scale_from_env("0.2"), None);
+        assert_eq!(scale_from_env("junk"), None);
+        assert_eq!(scale_from_env("NaN"), None);
+        assert_eq!(scale_from_env("inf"), None);
+    }
 }

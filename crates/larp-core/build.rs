@@ -207,6 +207,17 @@ impl<'a> Parser<'a> {
     }
 }
 
+fn placeholders(text: &str) -> std::collections::BTreeSet<&str> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut rest = text;
+    while let Some((_, after)) = rest.split_once('{') {
+        let Some((token, tail)) = after.split_once('}') else { break };
+        found.insert(token);
+        rest = tail;
+    }
+    found
+}
+
 fn main() {
     let dir = Path::new("../../locales");
     println!("cargo:rerun-if-changed={}", dir.display());
@@ -246,6 +257,8 @@ fn main() {
             path.display(),
             locale.tag,
         );
+        assert_eq!(locale.messages.len(), locales[english].messages.len(),
+            "{}: must translate every English message", path.display());
         writeln!(
             output,
             "Catalog {{ tag: {:?}, name: {:?}, aliases: &{:?}, messages: &[",
@@ -269,6 +282,9 @@ fn main() {
                 "{}: message key {key:?} has no English text",
                 path.display(),
             );
+            assert!(!text.trim().is_empty(), "{}: empty translation for {key:?}", path.display());
+            assert_eq!(placeholders(text), placeholders(&locales[english].messages[key]),
+                "{}: placeholder mismatch for {key:?}", path.display());
             writeln!(output, "({key:?}, {text:?}),").unwrap();
         }
         output.push_str("]},\n");

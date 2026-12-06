@@ -8,10 +8,10 @@
 //! one that asks while the copy is still being drawn gets the original.
 //! Nothing else about a request changes.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::ffi::{CString, c_char, c_void};
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use larp_formats::gfx;
@@ -92,6 +92,80 @@ static STYLE: OnceLock<Style> = OnceLock::new();
 /// Whether a movie has been answered with a copy yet, so that the first
 /// answer is logged.
 static SERVED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the extended PC keycap palette (`100..=155`) was successfully appended.
+static PALETTE_READY: AtomicBool = AtomicBool::new(false);
+
+/// Live per-scene icon resolver registered by `larp-hle` (`orig_id -> palette_id`).
+static WRAPPED_AFTER: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static WRAPPED_RETURNS: RefCell<Vec<(u64, *mut u32, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+// The caller owns this info structure. Restore it before returning so cached
+// controller IDs survive a keyboard disable, rebind or input-device switch.
+unsafe fn take_wrapped_icon(regs: &mut larp_loader::callhook::Regs, id: *mut u32, mapped: u32, stub: usize) {
+    let original = unsafe { id.read_unaligned() };
+    WRAPPED_RETURNS.with(|stack| stack.borrow_mut().push((regs.ret, id, original)));
+    unsafe { id.write_unaligned(mapped) };
+    regs.ret = stub as u64;
+}
+
+unsafe extern "C" fn wrapped_icon_after(_: u64, ret: *mut u64) {
+    let (original_return, id, original_id) = WRAPPED_RETURNS.with(|stack| stack.borrow_mut().pop()).expect("wrapped icon return");
+    unsafe {
+        id.write_unaligned(original_id);
+        ret.write(original_return);
+    }
+}
+
+static LIVE_RESOLVER: OnceLock<fn(u32) -> Option<u32>> = OnceLock::new();
+
+/// Registers the live per-scene button icon resolver (`orig_id -> palette_id`).
+pub fn set_live_icon_resolver(resolver: fn(u32) -> Option<u32>) {
+    let _ = LIVE_RESOLVER.set(resolver);
+}
+
+unsafe extern "C" fn button_id_before(regs: *mut larp_loader::callhook::Regs) {
+    if !PALETTE_READY.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(resolver) = LIVE_RESOLVER.get() else {
+        return;
+    };
+    // SAFETY: `regs` is a valid pointer to saved registers on the thunk stack.
+    unsafe {
+        let orig = ((*regs).r8 & 0xFFFF_FFFF) as u32;
+        if let Some(mapped) = resolver(orig) {
+            (*regs).r8 = u64::from(mapped);
+        }
+    }
+}
+
+unsafe extern "C" fn wrapped_icon_before(regs: *mut larp_loader::callhook::Regs) {
+    if !PALETTE_READY.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(resolver) = LIVE_RESOLVER.get() else {
+        return;
+    };
+    // SAFETY: `regs` points to saved volatile registers on the thunk stack;
+    // `rdx` is `&info` (`[rsp+0x58]` in caller) with `u32 icon_id` at `+8`.
+    unsafe {
+        let info = (*regs).rdx as usize;
+        if info < 0x1_0000 || (info >> 47) != 0 || (info & 3) != 0 {
+            return;
+        }
+        let id_ptr = (info + 8) as *mut u32;
+        let orig = id_ptr.read_unaligned();
+        if let Some(mapped) = resolver(orig) {
+            let stub = WRAPPED_AFTER.load(Ordering::Acquire);
+            if stub != 0 {
+                take_wrapped_icon(&mut *regs, id_ptr, mapped, stub);
+            }
+        }
+    }
+}
 
 /// Warnings logged once each, however often their cause comes back.
 #[derive(Clone, Copy, Debug)]
@@ -197,6 +271,45 @@ pub unsafe fn install(
     let hook: BuildAddress = movie_address;
     // SAFETY: no title thread runs, per the caller.
     unsafe { image.write_pointer(slot, hook as usize) }?;
+    if matches!(style, Style::KeyCaps | Style::KeyCapsPlayStation)
+        && offsets.button_format_call.0 != 0
+        && offsets.button_format_target.0 != 0
+    {
+        // SAFETY: no title thread runs yet; `redirect_call` verifies the 5-byte call instruction.
+        match unsafe {
+            larp_loader::callhook::redirect_call(
+                image.base() + offsets.button_format_call.0 as usize,
+                image.base() + offsets.button_format_target.0 as usize,
+                button_id_before,
+            )
+        } {
+            Ok(()) => tracing::info!("prompts: live per-scene button icon hook installed"),
+            Err(e) => tracing::warn!(error = %e, "prompts: live button icon hook skipped"),
+        }
+    }
+    if matches!(style, Style::KeyCaps | Style::KeyCapsPlayStation)
+        && offsets.wrapped_icon_call.0 != 0
+        && offsets.wrapped_icon_target.0 != 0
+    {
+        let stub = larp_loader::callhook::after_stub(wrapped_icon_after);
+        if let Ok(stub) = stub {
+            WRAPPED_AFTER.store(stub, Ordering::Release);
+        } else {
+            tracing::warn!("prompts: could not allocate wrapped icon return hook");
+            return Ok(());
+        }
+        // SAFETY: no title thread runs yet; `redirect_call` verifies the 5-byte call instruction.
+        match unsafe {
+            larp_loader::callhook::redirect_call(
+                image.base() + offsets.wrapped_icon_call.0 as usize,
+                image.base() + offsets.wrapped_icon_target.0 as usize,
+                wrapped_icon_before,
+            )
+        } {
+            Ok(()) => tracing::info!("prompts: live wrapped icon hook installed"),
+            Err(e) => tracing::warn!(error = %e, "prompts: live wrapped icon hook skipped"),
+        }
+    }
     Ok(())
 }
 
@@ -259,7 +372,7 @@ impl UiText {
     /// `string` is a live UI runtime string that no other thread changes.
     unsafe fn read(string: UiString) -> Option<Self> {
         let block = string.0 & !STRING_FLAG_MASK;
-        if block == 0 {
+        if block < 0x1_0000 || (block >> 47) != 0 {
             return None;
         }
         let from = block.checked_add(STRING_TEXT_OFFSET_BYTES)? as *const u8;
@@ -332,8 +445,18 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
     let fonts = OnceCell::new();
     let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
     let style = STYLE.get().copied().unwrap_or(Style::KeyCaps);
-    let warning = match style.redraw(&original, &glyph) {
+    let palette_used = matches!(style, Style::KeyCaps | Style::KeyCapsPlayStation);
+    let result = style.redraw(&original, &glyph);
+    let warning = match result {
         Ok(drawn) => {
+            if palette_used {
+                PALETTE_READY.store(true, Ordering::Release);
+            }
+            let orig_abc = if palette_used {
+                gfx::Movie::parse(&original).map(|m| m.do_abc_info())
+            } else {
+                None
+            };
             let drawn = drawn.into_boxed_slice();
             let mut kept = kept();
             if let Some(redrawn) = drawn_before(&kept) {
@@ -343,10 +466,20 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
             kept.drawn.push(Drawn { original, redrawn });
             drop(kept);
             match style {
-                Style::KeyCaps => tracing::info!(
-                    bytes = redrawn.len(),
-                    "prompts: key caps drawn into the icon movie"
-                ),
+                Style::KeyCaps | Style::KeyCapsPlayStation => {
+                    if palette_used {
+                        tracing::info!(
+                            bytes = redrawn.len(),
+                            ?orig_abc,
+                            "prompts: key caps + dynamic PC palette drawn into the icon movie"
+                        );
+                    } else {
+                        tracing::info!(
+                            bytes = redrawn.len(),
+                            "prompts: key caps drawn into the icon movie"
+                        );
+                    }
+                }
                 Style::PlayStation => tracing::info!(
                     bytes = redrawn.len(),
                     "prompts: PlayStation symbols drawn into the icon movie"
@@ -419,7 +552,7 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
     unsafe { (title.assign_string)(out, text.as_ptr()) };
     if !SERVED.swap(true, Ordering::Relaxed) {
         match STYLE.get().copied().unwrap_or(Style::KeyCaps) {
-            Style::KeyCaps => {
+            Style::KeyCaps | Style::KeyCapsPlayStation => {
                 tracing::info!("prompts: the title loads the icon movie with key caps");
             }
             Style::PlayStation => {
@@ -467,6 +600,26 @@ extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wrapped_icon_ids_are_restored_after_nested_calls() {
+        let mut id = 30u32;
+        let mut outer: larp_loader::callhook::Regs = unsafe { std::mem::zeroed() };
+        outer.ret = 111;
+        let mut inner = outer;
+        inner.ret = 222;
+        let mut ret = 0;
+        unsafe {
+            super::take_wrapped_icon(&mut outer, &mut id, 100, 999);
+            assert_eq!(id, 100);
+            super::take_wrapped_icon(&mut inner, &mut id, 101, 999);
+            assert_eq!(id, 101);
+            super::wrapped_icon_after(0, &mut ret);
+            assert_eq!((id, ret), (100, 222));
+            super::wrapped_icon_after(0, &mut ret);
+        }
+        assert_eq!((id, ret, outer.ret, inner.ret), (30, 111, 999, 999));
+    }
+
     use std::ffi::{CStr, c_char, c_void};
     use std::sync::Mutex;
 

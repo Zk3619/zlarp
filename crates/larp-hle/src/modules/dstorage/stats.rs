@@ -65,6 +65,7 @@ mod off {
     pub(crate) fn status_written(_: Stamp) {}
     pub(crate) fn depth(_: usize) {}
     pub(crate) fn refused() {}
+    pub(crate) fn backfilled() {}
 }
 
 #[cfg(feature = "diagnostics")]
@@ -107,6 +108,7 @@ mod on {
     static PHASE_NS: [[AtomicU64; PHASES]; SERVED] =
         [const { [const { AtomicU64::new(0) }; PHASES] }; SERVED];
     static REFUSED: AtomicU64 = AtomicU64::new(0);
+    static BACKFILLED: AtomicU64 = AtomicU64::new(0);
     static DEPTH: AtomicU64 = AtomicU64::new(0);
     /// Microseconds: each request's wait in the queue, each status entry's
     /// from its Submit.
@@ -198,9 +200,14 @@ mod on {
         DEPTH.fetch_max(waiting as u64, Relaxed);
     }
 
-    /// A start waited for staging space.
+    /// The preferred lane's head could not fit in staging space.
     pub(crate) fn refused() {
         REFUSED.fetch_add(1, Relaxed);
+    }
+
+    /// Another lane's head used capacity the preferred head could not use.
+    pub(crate) fn backfilled() {
+        BACKFILLED.fetch_add(1, Relaxed);
     }
 
     fn take(a: &AtomicU64) -> u64 {
@@ -301,11 +308,12 @@ mod on {
         let (waiting, running) = super::super::depth_now();
         tracing::debug!(
             "dstorage waits: in the queue {}; Submit to status entry {}; queue now {waiting} waiting, {running} \
-             running, most waiting after a Submit {}; staging refusals {}",
+             running, most waiting after a Submit {}; staging refusals {}, staging backfills {}",
             spread(&QUEUE_US),
             spread(&STATUS_US),
             take(&DEPTH),
-            take(&REFUSED)
+            take(&REFUSED),
+            take(&BACKFILLED)
         );
         store::report();
     }

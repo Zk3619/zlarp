@@ -11,7 +11,10 @@ use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, T
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
 pub(crate) mod host;
+mod retained;
 pub(crate) mod stage;
+#[cfg(test)]
+mod read_tests;
 
 /// Offline translation as on a host whose view heap ends in the null slot
 /// `null_slot`: the translator gets the two clamps the game sets from its
@@ -1076,18 +1079,19 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
 /// A reader reads the stripe's word, the record, and the word again, and
 /// keeps what it read only if no write was under way and none finished
 /// meanwhile; else it reads again. The reader pays two loads and takes no
-/// lock; writers in a stripe count with no lock either, and the stripes
-/// are a line of memory each, so writers of slots apart do not share one
-/// (slots in a row lie in stripes in a row).
+/// lock; writers in a stripe count with no lock either. The stripes each
+/// have their own cache line; adjacent view slots use adjacent stripes,
+/// but distant slots can hash to the same stripe.
 ///
-/// The title's own stores into records are not counted: the pool's push
-/// of a freed slot (`crate::slotfree`) stores one word, the free list's
-/// link, over the tag, and the transient tables' fill
-/// (`descriptor_table_fill`) copies each record as one 32-byte store. A
-/// reader reads a record's first 16 bytes, which hold the tag, index and
-/// generation, as one aligned 16-byte load ([`read_words`]), which the
-/// processors with AVX the title needs carry out whole; against those
-/// stores it reads the record before or after, never a mix.
+/// Single-word invalidation is not counted: `crate::slotfree` clears only
+/// the tag, leaving the old index and generation intact. The title's pool
+/// push likewise stores only its free-list link over the tag. Neither can
+/// mix the index of one view with the generation of another, and neither
+/// should block readers of unrelated slots if its store faults.
+/// The title's own transient tables' fill (`descriptor_table_fill`) also
+/// copies records outside this protocol. It must not race consumption of
+/// those tables: the volatile reads in [`read_words`] do not make arbitrary
+/// title writes atomic or participate in this guard.
 #[repr(align(128))]
 struct Stripe(std::sync::atomic::AtomicU64);
 const STRIPES: usize = 64;
@@ -1128,8 +1132,13 @@ pub(crate) fn writing(handle: u64) -> Writing {
 /// generation; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
 pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
+    #[cfg(test)]
+    use read_tests::{read_words, sleep, spin_loop};
+    #[cfg(not(test))]
+    use std::{hint::spin_loop, thread::sleep};
     use std::sync::atomic::{Ordering, fence};
     let stripe = stripe(handle);
+    let mut spins_left = 32u32;
     #[cfg(feature = "diagnostics")]
     let mut again = false;
     loop {
@@ -1150,19 +1159,28 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
         {
             again = true;
         }
-        std::hint::spin_loop();
+        // A preempted lower-priority writer needs a runnable CPU to finish.
+        // Yielding only to other runnable peers can keep all cores busy.
+        if spins_left > 0 {
+            spins_left -= 1;
+            spin_loop();
+        } else {
+            sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
 
-/// The first `N` words at `handle`: at a 16-byte boundary (a slot of the
-/// title's heaps) by 16-byte loads, each one access.
+/// The first `N` words at `handle`, in aligned volatile chunks when possible.
+/// A compiler can lower a chunk into smaller loads; consistency against
+/// the layer's multiword writes comes from [`read_record`]'s stripe checks.
 fn read_words<const N: usize>(handle: u64) -> [u32; N] {
     #[cfg(target_arch = "x86_64")]
     if handle.is_multiple_of(16) {
         let mut words = [0; N];
         for (k, part) in words.chunks_mut(4).enumerate() {
             // SAFETY: inside the slot (16 bytes at least, 32 for a view's
-            // whole record), aligned; volatile, so one load of the 16 bytes.
+            // whole record), aligned. Volatile reads the live memory; it
+            // is not itself a guarantee of a single atomic 16-byte load.
             let four: [u32; 4] = unsafe {
                 std::mem::transmute(((handle + 16 * k as u64) as *const core::arch::x86_64::__m128i).read_volatile())
             };
@@ -1529,6 +1547,19 @@ fn placed_record(handle: u64, view: View) {
     let [i, generation] = words_for(view);
     let carried = stage::carry(&host, i, generation);
     write_words(handle, i, generation, Some(carried));
+    // With the padding normalized ([`normalize_placed_desc`]) a view of a
+    // texture placed where one of the same shape was gets the record that
+    // view had, so the slot would be taken for unchanged and keep the old
+    // texture's copy, which the old texture's release then makes null (black
+    // squares until something makes the slot again, seen at load-in). The
+    // title's create always makes the slot, as every create did when the
+    // padding made each record new.
+    if let Some((heap, index)) = shader_slot(handle)
+        && let Some(Some(host)) = heap.host.get()
+    {
+        host.remake(index, handle, host::By::Write);
+        return;
+    }
     mirror(handle, host::By::Write);
 }
 

@@ -13,19 +13,27 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_ADAPTER_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
     DisplayConfigGetDeviceInfo,
 };
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    DXGI_STATUS_MODE_CHANGED, DXGI_STATUS_MODE_CHANGE_IN_PROGRESS,
+    HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR, w};
 
 use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
+use crate::DisplayMode;
+
+mod retirement;
+mod recent_holds;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -133,7 +141,7 @@ unsafe impl Sync for Host {}
 /// releases reach the host at once, from its own threads, while the host
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
-static RETIRED: Mutex<Vec<(u64, Retired)>> = Mutex::new(Vec::new());
+static RETIRED: Mutex<retirement::Queue<Retired>> = Mutex::new(retirement::Queue::new());
 /// Submissions started and finished (waited for).
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -665,6 +673,17 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     ok.then_some(m.ullAvailPhys)
 }
 
+/// Total physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
+pub(crate) fn total_physical_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    ok.then_some(m.ullTotalPhys)
+}
+
 /// Effective idle timeout (in milliseconds) for system-RAM caches (loose
 /// shadows), scaled down
 /// when free physical RAM is low. Never returns less than 2,000 ms.
@@ -1007,17 +1026,20 @@ pub(crate) fn retire<T: 'static>(object: T) {
         return;
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
+    // Allocation can contend with other recording threads. Do it before
+    // taking the queue lock that every descriptor replacement shares.
+    let object = Retired(Box::new(object));
     RETIRED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push((started, Retired(Box::new(object))));
+        .push(started, object);
 }
 
 /// Bounded background reaper for release-only GPU objects (upload buffers,
 /// shadow Arcs) whose `Drop` performs only COM `Release()` / memory free —
 /// never completion side effects such as `rt::Remake`.
 type ReleaseEntry = (u64, usize, Box<dyn std::any::Any + Send>);
-static RETIRED_RELEASE: Mutex<Vec<ReleaseEntry>> = Mutex::new(Vec::new());
+static RETIRED_RELEASE: Mutex<retirement::Queue<ReleaseEntry>> = Mutex::new(retirement::Queue::new());
 /// Approximate upload bytes currently queued in `larp-reaper`; batches that
 /// would push retained memory over `REAPER_BYTE_BUDGET` drop inline instead.
 static REAPER_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1031,10 +1053,11 @@ pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
         return;
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
+    let entry: ReleaseEntry = (started, bytes, Box::new(object));
     RETIRED_RELEASE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push((started, bytes, Box::new(object)));
+        .push(started, entry);
 }
 
 fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<ReleaseEntry>)>> {
@@ -1071,30 +1094,9 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
 /// uploads/shadows) is handed to the bounded `larp-reaper` worker when enabled
 /// and within `REAPER_BYTE_BUDGET`, falling back to inline drop otherwise.
 fn bury(finished: u64) {
-    let done: Vec<(u64, Retired)> = {
-        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        if retired.is_empty() {
-            Vec::new()
-        } else {
-            let (done, keep) = std::mem::take(&mut *retired)
-                .into_iter()
-                .partition(|(at, _)| *at <= finished);
-            *retired = keep;
-            done
-        }
-    };
+    let done = RETIRED.lock().unwrap_or_else(|e| e.into_inner()).take_ready(finished);
     drop(done);
-    let release_done: Vec<ReleaseEntry> = {
-        let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
-        if retired.is_empty() {
-            return;
-        }
-        let (done, keep) = std::mem::take(&mut *retired)
-            .into_iter()
-            .partition(|(at, ..)| *at <= finished);
-        *retired = keep;
-        done
-    };
+    let release_done = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner()).take_ready(finished);
     if release_done.is_empty() {
         return;
     }
@@ -1154,6 +1156,13 @@ pub(crate) fn reap_now<T: Send + 'static>(bytes: usize, object: T) {
 /// Objects [`retire`] dropped at once (no submission was running) and
 /// kept until a running submission finished, since the start.
 static RETIREMENTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// For the memory line (`crate::shadow::memory_line`): the objects that
+/// wait for a submission to finish now ([`RETIRED`], [`RETIRED_RELEASE`]).
+pub(crate) fn retired_waiting() -> usize {
+    let retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner()).len();
+    retired + RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner()).len()
+}
 
 /// What the layer did to the host's objects lately, newest last (sweeps
 /// that let host copies go, pipeline creations and trims): said
@@ -1722,6 +1731,12 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
             removed = true;
             text.push_str(&format!("; device removed: {e}"));
+            // A copy/upload/view thread can discover the removal before a
+            // submitting thread does. Collect DRED here too, or that first
+            // failure loses the fault address and command-list breadcrumbs.
+            if dred_on() && !has_dred_report(&text) {
+                text.push_str(&host.removal_data(&[]));
+            }
             log_removal_context();
         }
         match host.log_messages() {
@@ -1753,6 +1768,32 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         Some(report) => report(&text),
         None => std::process::abort(),
     }
+}
+
+/// Whether the failure text already includes a DRED report from a submission path.
+fn has_dred_report(text: &str) -> bool {
+    [
+        "; page fault",
+        "; breadcrumbs",
+        "; no device-removed data",
+        "; no breadcrumbs",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
+#[cfg(test)]
+#[test]
+fn failure_text_detects_existing_dred_report() {
+    for report in [
+        "; page fault at 0x1234",
+        "; breadcrumbs (done/count, list) []",
+        "; no device-removed data from this D3D12",
+        "; no breadcrumbs (0x887A0004)",
+    ] {
+        assert!(has_dred_report(report), "{report}");
+    }
+    assert!(!has_dred_report("host GPU device removed after a submission"));
 }
 
 /// `VKD3D_CONFIG`, if it asks vkd3d-proton for its fault report or its
@@ -1832,6 +1873,19 @@ fn adapter_identity(desc: &DXGI_ADAPTER_DESC1, name: &[u16], driver: u64, pix: b
 
 #[cfg(test)]
 #[test]
+fn d3d12_debug_zero_leaves_the_layer_off() {
+    use std::ffi::OsStr;
+    assert!(!debug_switch(None));
+    assert!(!debug_switch(Some(OsStr::new(""))));
+    assert!(!debug_switch(Some(OsStr::new("0"))));
+    assert!(!debug_switch(Some(OsStr::new("OFF"))));
+    assert!(debug_switch(Some(OsStr::new("1"))));
+    assert!(!debug_switch(Some(OsStr::new("0 "))), "cmd's `set X=0 && ...` keeps the space");
+    assert!(!debug_switch(Some(OsStr::new(" off"))));
+}
+
+#[cfg(test)]
+#[test]
 fn windows_pipeline_identity_uses_device_instance_across_luid_changes() {
     let mut desc = DXGI_ADAPTER_DESC1 { VendorId: 1, DeviceId: 2, ..Default::default() };
     let a = adapter_identity(&desc, &[65, 0], 1, false).unwrap();
@@ -1860,7 +1914,7 @@ fn create() -> windows::core::Result<Host> {
     unsafe {
         // The debug layer under its switch, in every build: a fault that
         // shows only at a release build's frame times is looked for there.
-        let debug = std::env::var_os("LARP_D3D12_DEBUG").is_some();
+        let debug = d3d12_debug_on();
         if debug {
             let mut layer: Option<ID3D12Debug> = None;
             match D3D12GetDebugInterface(&mut layer) {
@@ -1871,7 +1925,7 @@ fn create() -> windows::core::Result<Host> {
             // descriptor heap indices and the like become messages naming
             // the command instead of page faults. Without state tracking
             // (directly indexed textures are not transitioned).
-            if std::env::var_os("LARP_D3D12_GBV").is_some()
+            if d3d12_gbv_on()
                 && let Some(l) = &layer
             {
                 if let Ok(d1) = l.cast::<ID3D12Debug1>() {
@@ -2031,9 +2085,6 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         })
 }
 
-/// Places of a list's `held_lately`.
-const HELD_LATELY: usize = 8;
-
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
@@ -2044,10 +2095,10 @@ pub(crate) struct HostList {
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Copies the list holds (`Deferred::copies_held`), each at the place
-    /// its address falls on, 0 for none: [`HostList::hold_copy`] of one of
+    /// its immutable shadow ID falls on, 0 for none: [`HostList::hold_copy`] of one of
     /// them returns with no lock. Written with `deferred` locked, and
     /// emptied with it ([`HostList::clear`]), so a copy found here is held.
-    held_lately: [std::sync::atomic::AtomicUsize; HELD_LATELY],
+    held_lately: recent_holds::RecentHolds,
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
     scratch: Mutex<Scratch>,
@@ -2676,6 +2727,31 @@ fn record_twin_copy(
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+}
+
+/// Whether the D3D12 debug layer is asked for (`LARP_D3D12_DEBUG=1`).
+pub(crate) fn d3d12_debug_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| debug_switch(std::env::var_os("LARP_D3D12_DEBUG").as_deref()))
+}
+
+/// GPU-based validation (`LARP_D3D12_GBV`, read like `LARP_D3D12_DEBUG`),
+/// which only acts with the debug layer on.
+pub(crate) fn d3d12_gbv_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| d3d12_debug_on() && debug_switch(std::env::var_os("LARP_D3D12_GBV").as_deref()))
+}
+
+/// The documented values of `LARP_D3D12_DEBUG` and `LARP_D3D12_GBV` are `0`
+/// and `1`: `0`, `off` and an empty value leave them off, as unset does,
+/// and anything else turns them on. Spaces around the value are ignored
+/// (cmd's `set X=0 && ...` stores `0 `).
+fn debug_switch(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.to_string_lossy();
+        let v = v.trim();
+        !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("off")
+    })
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -3972,6 +4048,56 @@ fn closed_in_line(closed: &[Closed]) -> impl Iterator<Item = (usize, usize, usiz
         .flat_map(|(_, ranges, from)| ranges.iter().map(move |&(a, b)| (std::sync::Arc::as_ptr(from) as usize, a, b)))
 }
 
+/// Adds ranges not already present, retaining a borrowed slice when no
+/// new range is needed. The callback receives each duplicate in input order.
+fn merge_release_ranges(
+    into: &mut std::borrow::Cow<'_, [(usize, usize)]>,
+    ranges: &[(usize, usize)],
+    mut duplicate: impl FnMut((usize, usize)),
+) {
+    for &range in ranges {
+        if into.contains(&range) {
+            duplicate(range);
+        } else {
+            into.to_mut().push(range);
+        }
+    }
+}
+
+#[cfg(test)]
+mod release_range_tests {
+    use super::merge_release_ranges;
+    use std::borrow::Cow;
+
+    #[test]
+    fn duplicate_ranges_keep_the_borrowed_slice() {
+        let back = [(4, 8), (12, 16)];
+        let closed = [(4, 8), (12, 16)];
+        let mut merged = Cow::Borrowed(&back[..]);
+        let mut duplicates = Vec::new();
+
+        merge_release_ranges(&mut merged, &closed, |range| duplicates.push(range));
+
+        assert!(matches!(merged, Cow::Borrowed(_)));
+        assert_eq!(&*merged, &back);
+        assert_eq!(duplicates, closed);
+    }
+
+    #[test]
+    fn new_ranges_clone_only_when_the_merge_is_needed() {
+        let back = [(4, 8), (12, 16)];
+        let closed = [(4, 8), (20, 24)];
+        let mut merged = Cow::Borrowed(&back[..]);
+        let mut duplicates = Vec::new();
+
+        merge_release_ranges(&mut merged, &closed, |range| duplicates.push(range));
+
+        assert!(matches!(merged, Cow::Owned(_)));
+        assert_eq!(&*merged, &[(4, 8), (12, 16), (20, 24)]);
+        assert_eq!(duplicates, [(4, 8)]);
+    }
+}
+
 /// A landed flight's declared ranges released: each declared range of a
 /// copy once ([`crate::shadow::Shadow::copy_back_done`]), whether its
 /// shaders write it (`back`), its card copies do ([`Closed`]), or both.
@@ -3998,20 +4124,29 @@ fn closed_in_line(closed: &[Closed]) -> impl Iterator<Item = (usize, usize, usiz
 /// still in the air declared it is said (`crate::shadow::RACE` 0), and
 /// ranges that were released twice are counted (1) either way.
 fn release(flight: &Flight) {
-    let mut all: Vec<Declared> = flight.back.clone();
+    // Borrow ranges in the common case; allocate only when ranges from
+    // back and closed need to be merged for the same shadow.
+    let mut all: Vec<(
+        &std::sync::Arc<crate::shadow::Shadow>,
+        std::borrow::Cow<'_, [(usize, usize)]>,
+    )> = flight
+        .back
+        .iter()
+        .map(|(shadow, ranges)| {
+            (shadow, std::borrow::Cow::Borrowed(ranges.as_slice()))
+        })
+        .collect();
     for (shadow, ranges, _) in &flight.closed {
         match all.iter_mut().find(|(s, _)| std::sync::Arc::ptr_eq(s, shadow)) {
             Some((_, list)) => {
-                for range in ranges {
-                    if list.contains(range) {
-                        let number = flight.number;
-                        crate::shadow::race(1, || format!("flight {number}: {range:x?} both written and closed, or closed twice"));
-                    } else {
-                        list.push(*range);
-                    }
-                }
+                let number = flight.number;
+                merge_release_ranges(list, ranges, |range| {
+                    crate::shadow::race(1, || {
+                        format!("flight {number}: {range:x?} both written and closed, or closed twice")
+                    });
+                });
             }
-            None => all.push((shadow.clone(), ranges.clone())),
+            None => all.push((shadow, std::borrow::Cow::Borrowed(ranges.as_slice()))),
         }
     }
     for (shadow, ranges) in &all {
@@ -4021,7 +4156,7 @@ fn release(flight: &Flight) {
     {
         let open: Vec<(&std::sync::Arc<crate::shadow::Shadow>, (usize, usize))> = all
             .iter()
-            .flat_map(|(shadow, ranges)| ranges.iter().map(move |&range| (shadow, range)))
+            .flat_map(|(shadow, ranges)| ranges.iter().map(move |&range| (*shadow, range)))
             .filter(|(shadow, range)| !shadow.holds(*range))
             .collect();
         if open.is_empty() {
@@ -6574,13 +6709,14 @@ impl Host {
                 }
                 retired_shadows.push(send.copy);
             }
-            if let Some((queued, _buffer)) = heap {
-                for q in queued {
+            if let Some((mut queued, _buffer)) = heap {
+                for q in queued.drain(..) {
                     if q.arena.is_none() {
                         retired_bytes = retired_bytes.saturating_add(q.len as usize);
                         retired_up.push(q.buffer);
                     }
                 }
+                crate::heapfeed::recycle_empty(queued);
             }
             if !pieces.is_empty() || !retired_up.is_empty() || !retired_shadows.is_empty() {
                 retire_release(retired_bytes, (pieces, retired_up, retired_shadows));
@@ -9533,6 +9669,9 @@ impl Host {
         // close that would send them up has not come or comes later. Its
         // bytes as they are now go up ahead of this submission, as the
         // console's GPU reads them when the list runs.
+        // Each object goes up once a submission however many of its lists used it: every
+        // upload lands ahead of all of them and reads the same title memory.
+        let mut sent_objects = std::collections::HashSet::new();
         for l in runs.iter() {
             // Diagnostics: the list's uses of textures against the title's
             // barriers, in the order of submission.
@@ -9540,6 +9679,9 @@ impl Host {
             crate::barriers::submitted(l);
             let used = l.take_open_uses();
             for object in used.iter().filter(|o| o.in_class()) {
+                if !sent_objects.insert(std::sync::Arc::as_ptr(object)) {
+                    continue;
+                }
                 crate::bufobj::lock_event(object);
                 if matches!(crate::shadow::object_written(object), crate::bufobj::Closed::Sent) {
                     crate::bufobj::sent_at_submission(object.len as u64);
@@ -10292,9 +10434,7 @@ impl HostList {
         {
             let mut deferred = self.deferred();
             deferred.clear();
-            for held in &self.held_lately {
-                held.store(0, Ordering::Relaxed);
-            }
+            self.held_lately.clear();
         }
         #[cfg(feature = "diagnostics")]
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
@@ -11431,9 +11571,8 @@ impl HostList {
     /// and the heap pass ask at their every use).
     pub(crate) fn hold_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
         let copy = std::sync::Arc::as_ptr(shadow) as usize;
-        // (A copy is its own line of memory at least: the bits above 6.)
-        let lately = &self.held_lately[(copy >> 6) % HELD_LATELY];
-        let first = if lately.load(Ordering::Relaxed) == copy {
+        let id = shadow.id();
+        let first = if self.held_lately.contains(id, copy) {
             false
         } else {
             let mut deferred = self.deferred();
@@ -11444,7 +11583,7 @@ impl HostList {
                 }
                 std::collections::hash_map::Entry::Occupied(_) => false,
             };
-            lately.store(copy, Ordering::Relaxed);
+            self.held_lately.remember(id, copy);
             first
         };
         #[cfg(feature = "diagnostics")]
@@ -12598,7 +12737,13 @@ fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
 
 /// The flags of a present at interval 0 ([`TEARING`]).
 pub(crate) fn present_flags() -> DXGI_PRESENT {
-    if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
+    // ALLOW_TEARING is illegal in exclusive fullscreen, including when
+    // larp's generated frames are presented by the pacer thread.
+    if TEARING.load(Ordering::Relaxed) && !EXCLUSIVE.load(Ordering::Acquire) {
+        DXGI_PRESENT_ALLOW_TEARING
+    } else {
+        DXGI_PRESENT(0)
+    }
 }
 
 struct Presenter {
@@ -12613,6 +12758,115 @@ struct Presenter {
     ahead: Vec<(HostList, u64)>,
     hwnd: HWND,
     meter: Meter,
+    display_request: u64,
+    exclusive: bool,
+    resize_pending: bool,
+}
+
+/// Only a mode/focus event reaches DXGI. Stable frames read one atomic
+/// revision; they perform no display queries, waits or resource changes.
+static DISPLAY_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EXCLUSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_FULLSCREEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(DisplayMode::Borderless as u64);
+
+struct DisplayBackend<'a> {
+    presenter: &'a mut Presenter,
+}
+
+impl crate::display_mode::Backend for DisplayBackend<'_> {
+    type Error = windows::core::Error;
+
+    fn fullscreen(&mut self) -> windows::core::Result<bool> {
+        let mut on = windows::core::BOOL(0);
+        // SAFETY: a live swap chain, on its serialized present thread.
+        unsafe { self.presenter.swap_chain.GetFullscreenState(Some(&mut on), None)? };
+        Ok(on.as_bool())
+    }
+
+    fn prepare(&mut self) {
+        settle_now(WHY_SYNC);
+        crate::dlssfg::before_resize();
+        crate::slfg::resizing();
+        self.presenter.resize_pending = true;
+    }
+
+    fn set_fullscreen(&mut self, exclusive: bool) -> windows::core::Result<()> {
+        // SAFETY: all host and FG work using the old back buffers has
+        // finished. The window thread never waits for the presenter lock:
+        // DXGI is allowed to send it synchronous window messages here.
+        let result = unsafe { self.presenter.swap_chain.SetFullscreenState(exclusive, None) };
+        if let Err(e) = &result {
+            tracing::warn!(error = %e, exclusive, "display mode: DXGI rejected the transition");
+        }
+        result
+    }
+}
+
+impl Presenter {
+    fn display_mode(&mut self) -> windows::core::Result<()> {
+        let request = DISPLAY_REQUEST.load(Ordering::Acquire);
+        if request == self.display_request {
+            return Ok(());
+        }
+        let mode = DisplayMode::from_request(request);
+        let foreground = window_is_foreground(self.hwnd);
+        let previous = self.exclusive;
+        let mut backend = DisplayBackend { presenter: self };
+        let transition = crate::display_mode::transition(&mut backend, previous, mode, foreground)?;
+        self.exclusive = transition.exclusive;
+        EXCLUSIVE.store(self.exclusive, Ordering::Release);
+        let completed = if transition.fallback && window_is_foreground(self.hwnd) {
+            // Consume this request, with no per-frame retry loop. A new
+            // explicit selection can try exclusive again. A newer request
+            // always wins over this result.
+            tracing::warn!("display mode: exclusive unavailable; using borderless, retaining frame generation");
+            fallback_display_request(request)
+        } else {
+            request
+        };
+        self.display_request = completed;
+        let style = if self.exclusive { DisplayMode::Exclusive } else { DisplayMode::from_request(completed) };
+        // Apply/restore window styles only on the owning thread and only
+        // after leaving exclusive. Stale completions are ignored there.
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_APP_DISPLAY_STYLE, WPARAM(completed as usize), LPARAM(style as isize));
+        }
+        tracing::info!(requested = mode.as_str(), exclusive = self.exclusive, foreground, "display mode: applied");
+        Ok(())
+    }
+
+    fn resize_buffers(&mut self, width: u32, height: u32, format: DXGI_FORMAT) -> windows::core::Result<()> {
+        // SAFETY: callers have drained all work using back buffers.
+        let result = unsafe { self.swap_chain.ResizeBuffers(buffers(), width, height, format, swap_chain_flags()) };
+        if result.is_ok() || !self.exclusive {
+            return result;
+        }
+        // Failed exclusive resize must not strand the game on a black
+        // screen. Restore windowed DXGI and retry once as borderless.
+        tracing::warn!(error = %result.as_ref().unwrap_err(), "display mode: exclusive resize failed; restoring borderless");
+        unsafe { self.swap_chain.SetFullscreenState(false, None)? };
+        let mut actual = windows::core::BOOL(0);
+        unsafe { self.swap_chain.GetFullscreenState(Some(&mut actual), None)? };
+        self.exclusive = actual.as_bool();
+        EXCLUSIVE.store(self.exclusive, Ordering::Release);
+        if self.exclusive { return result; }
+        self.display_request = fallback_display_request(self.display_request);
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_APP_DISPLAY_STYLE,
+                WPARAM(self.display_request as usize), LPARAM(DisplayMode::Borderless as isize));
+            self.swap_chain.ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
+        }
+    }
+}
+
+fn fallback_display_request(request: u64) -> u64 {
+    match DISPLAY_REQUEST.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        DisplayMode::fallback_request(request, current)
+    }) {
+        Ok(previous) => (previous & !3) | DisplayMode::Borderless as u64,
+        Err(_) => (request & !3) | DisplayMode::Borderless as u64,
+    }
 }
 
 /// The profiler's plots (`larp_tracy`), at each present: the frame's
@@ -13072,6 +13326,7 @@ impl Meter {
                 making = crate::pipeline::making(),
             );
             crate::cardzones::report();
+            crate::shadow::memory_line();
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }
@@ -13202,18 +13457,20 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
-        if (p.width, p.height, p.format) != (width, height, format) {
+        if let Err(e) = p.display_mode() {
+            tracing::warn!(error = %e, "display mode: state could not be queried; deferring present");
+            return None;
+        }
+        if p.resize_pending || (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
-            let resized = unsafe {
-                p.swap_chain
-                    .ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
-            };
+            let resized = p.resize_buffers(width, height, format);
             match resized {
                 Ok(()) => {
+                    p.resize_pending = false;
                     (p.width, p.height, p.format) = (width, height, format);
                     crate::hdr::apply_swap_chain(&p.swap_chain, format);
                     tracing::info!(
@@ -13431,41 +13688,31 @@ impl Host {
                     .cast::<IDXGISwapChain3>()?,
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
-            // DXGI's own Alt+Enter puts the swap chain into its full-screen
-            // state, where a flip-model swap chain presents nothing until
-            // its buffers are made again for the screen; ours follow the
-            // title's picture. The layer takes the key itself
-            // ([`alt_enter`]). On the factory the swap chain names as its
-            // parent, which is the one whose association counts.
+            // Own Alt+Enter so exclusive transitions always drain FG and
+            // resize flip-model buffers before another Present. Configure
+            // the swap chain's actual parent factory, including proxies.
             let associated = swap_chain
                 .GetParent::<IDXGIFactory1>()
                 .and_then(|parent| parent.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
             if let Err(e) = associated {
-                tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
+                tracing::warn!(error = %e, "window: could not disable DXGI Alt+Enter");
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
-            // Apply startup display mode (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`)
-            // asynchronously via PostMessageW to the window thread so we never deadlock the
-            // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
-            let display_mode = std::env::var("LARP_DISPLAY_MODE")
+            // The title may own this window. Update its thread's power request
+            // even when it was already foreground before the swap chain existed.
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(hwnd),
+                WM_APP_DISPLAY_STATE,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
+            // The window thread prepares its placement and queues the
+            // DXGI transition for a safe render boundary.
+            if let Some(mode) = std::env::var("LARP_DISPLAY_MODE")
                 .or_else(|_| std::env::var("DARNER_DISPLAY_MODE"))
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            match display_mode.as_str() {
-                "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" => {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                        Some(hwnd),
-                        WM_APP_BORDERLESS,
-                        windows::Win32::Foundation::WPARAM(0),
-                        windows::Win32::Foundation::LPARAM(0),
-                    );
-                    tracing::info!(
-                        mode = %display_mode,
-                        "display mode: borderless fullscreen queued on window thread"
-                    );
-                }
-                _ => {}
+                .ok().as_deref().and_then(DisplayMode::parse)
+            {
+                set_display_mode(mode);
             }
             let copy = self.new_list()?;
             copy.close();
@@ -13486,6 +13733,9 @@ impl Host {
                 ahead: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
+                display_request: 0,
+                exclusive: false,
+                resize_pending: false,
             })
         }
     }
@@ -13580,6 +13830,11 @@ pub(crate) fn presented(result: windows::core::HRESULT) {
     crate::overlay::perf::presented();
     if result.0 == 0 {
         return;
+    }
+    if result == DXGI_STATUS_MODE_CHANGED || result == DXGI_STATUS_MODE_CHANGE_IN_PROGRESS {
+        // System-initiated changes may occur without a focus event. Only
+        // this exceptional Present result asks for another DXGI query.
+        DISPLAY_REQUEST.fetch_add(4, Ordering::AcqRel);
     }
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
@@ -13684,6 +13939,13 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
     }
 
+    /// Converts the UMD version returned by DXGI to NVIDIA's public driver version.
+    fn nvidia_driver_version_from_umd(umd: u64) -> u32 {
+        let build = ((umd >> 16) & 0xffff) as u32;
+        let revision = (umd & 0xffff) as u32;
+        (build % 10) * 10_000 + revision
+    }
+
     /// NVIDIA display driver version (e.g. `61664` for `616.64`) on native
     /// Windows (`VendorId == 0x10de` and `!on_wine()`), via `IDXGIAdapter::CheckInterfaceSupport`.
     pub(crate) fn nvidia_driver_version(&self) -> Option<u32> {
@@ -13700,9 +13962,7 @@ impl Host {
             }
             // SAFETY: queries the UMD version for IDXGIDevice on this adapter.
             let umd = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }.ok()? as u64;
-            let c = ((umd >> 16) & 0xffff) as u32;
-            let d = (umd & 0xffff) as u32;
-            Some((c % 10) * 10_000 + d)
+            Some(Self::nvidia_driver_version_from_umd(umd))
         })
     }
 
@@ -14084,19 +14344,20 @@ impl Host {
     }
 
     /// A buffer as [`Host::uav_buffer`]'s of `size` bytes (a multiple of
-    /// 64 KiB) placed over the whole of a heap of its own in the card's
-    /// memory, with the heap: the buffer's bytes are the heap's, so a
-    /// further buffer placed in the heap shows the same bytes from another
-    /// first byte ([`Host::uav_buffer_from`]). Zeroed, as a committed buffer
-    /// is: the heap is new and made zeroed. The heap is counted in `pool`
-    /// (`crate::hostmem`).
+    /// 64 KiB) placed at byte `lead` (a multiple of 64 KiB) of a heap of its
+    /// own in the card's memory, `lead + size` bytes, running to its end,
+    /// with the heap: the buffer's bytes are the heap's, so a further buffer
+    /// placed in the heap shows the same bytes from another first byte
+    /// ([`Host::uav_buffer_from`]), also one from below the buffer's.
+    /// Zeroed, as a committed buffer is: the heap is new and made zeroed.
+    /// The heap is counted in `pool` (`crate::hostmem`).
     #[track_caller]
-    pub(crate) fn uav_buffer_in_heap(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, ID3D12Heap)> {
+    pub(crate) fn uav_buffer_in_heap(&self, pool: Pool, size: u64, lead: u64) -> Option<(ID3D12Resource, ID3D12Heap)> {
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
         let desc = D3D12_HEAP_DESC {
-            SizeInBytes: size.max(1),
+            SizeInBytes: lead.saturating_add(size).max(1),
             Properties: D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_DEFAULT,
                 ..Default::default()
@@ -14115,7 +14376,7 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
-        let buffer = self.uav_buffer_from(&heap, 0, size)?;
+        let buffer = self.uav_buffer_from(&heap, lead, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
     }
@@ -14233,6 +14494,59 @@ pub(crate) fn transition(
     }
 }
 
+thread_local! {
+    /// The display request belongs to the thread that owns the shown window.
+    static DISPLAY_REQUESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets or clears the display-only power request on the window-owning thread.
+fn set_display_required(required: bool) {
+    DISPLAY_REQUESTED.with(|state| {
+        if state.get() == required {
+            return;
+        }
+        let flags = ES_CONTINUOUS | if required { ES_DISPLAY_REQUIRED } else { 0 };
+        // SAFETY: this is called only from the window's own message thread.
+        if unsafe { SetThreadExecutionState(flags) } == 0 {
+            tracing::warn!("host window: could not update the display power request");
+        } else {
+            state.set(required);
+        }
+    });
+}
+
+/// Whether the host window is foreground and not minimized.
+fn window_is_foreground(hwnd: HWND) -> bool {
+    !hwnd.0.is_null() && unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() }
+}
+
+fn display_state(message: u32, wparam: usize, foreground: bool, not_minimized: bool) -> Option<bool> {
+    match message {
+        WM_ACTIVATE => Some((wparam & 0xFFFF) != WA_INACTIVE as usize && not_minimized),
+        WM_SIZE => Some(wparam != SIZE_MINIMIZED as usize && foreground),
+        WM_NCDESTROY => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod display_power_tests {
+    use super::display_state;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_NCDESTROY, WM_SIZE};
+
+    #[test]
+    fn display_request_follows_activation_minimize_restore_and_destroy() {
+        assert_eq!(display_state(WM_ACTIVATE, 1, false, true), Some(true));
+        assert_eq!(display_state(WM_ACTIVATE, 0, false, true), Some(false));
+        assert_eq!(display_state(WM_ACTIVATE, 1, false, false), Some(false));
+        assert_eq!(display_state(WM_SIZE, 1, false, false), Some(false));
+        assert_eq!(display_state(WM_SIZE, 0, true, false), Some(true));
+        assert_eq!(display_state(WM_SIZE, 0, false, false), Some(false));
+        assert_eq!(display_state(WM_NCDESTROY, 0, false, false), Some(false));
+        assert_eq!(display_state(0x000F, 0, false, false), None);
+    }
+}
+
 /// A window of the given client size, owned by its own message thread.
 fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -14241,9 +14555,13 @@ fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
         .spawn(move || {
             let made = make_window(width, height);
             let ok = made.is_ok();
+            if let Ok(hwnd) = &made {
+                set_display_required(window_is_foreground(*hwnd));
+            }
             let _ = sender.send(made.map(|h| h.0 as usize));
             if ok {
                 pump();
+                set_display_required(false);
             }
         })
         .map_err(|_| windows::core::Error::empty())?;
@@ -14259,6 +14577,11 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let foreground = message == WM_SIZE && window_is_foreground(hwnd);
+    let not_minimized = message == WM_ACTIVATE && unsafe { !IsIconic(hwnd).as_bool() };
+    if let Some(required) = display_state(message, wparam.0, foreground, not_minimized) {
+        set_display_required(required);
+    }
     if alt_enter(hwnd.0, message, wparam.0, lparam.0) {
         return LRESULT(0);
     }
@@ -14266,53 +14589,93 @@ extern "system" fn window_proc(
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-/// For the procedure of a window (the title's, through `larp-hle`, or
-/// ours), before anything else sees `message`: true if it is Alt+Enter in
-/// the window the picture is shown in, which then goes no further. The key
-/// switches that window between how it was and a borderless window over
-/// its monitor ([`switch_borderless`]). The swap chain is not touched: its
-/// buffers keep the title's size and stretch to the window, as they do to
-/// a window of any size, so neither the copy into them nor frame
-/// generation (made for the picture's size) is told anything.
-/// Private message posted from the render thread to switch `hwnd` to
-/// borderless fullscreen safely on its own Win32 message-loop thread.
-const WM_APP_BORDERLESS: u32 = 0x8000 + 0x4C;
-/// The window back as it was, if it is borderless ([`set_borderless`]).
-const WM_APP_WINDOWED: u32 = 0x8000 + 0x4D;
+/// Display requests are posted to the window thread, which saves the
+/// original frame/placement before DXGI may change them. DXGI itself is
+/// touched only by the render thread, never from a window callback.
+const WM_APP_DISPLAY_MODE: u32 = 0x8000 + 0x4C;
+const WM_APP_DISPLAY_STYLE: u32 = 0x8000 + 0x4D;
+/// Refresh the shown window's display request on its owning thread.
+const WM_APP_DISPLAY_STATE: u32 = 0x8000 + 0x4E;
 
-/// Makes the shown window borderless over its monitor (`on`) or puts it
-/// back as it was, as Alt+Enter does, on the window's own thread. False if
-/// no window is shown yet.
-pub fn set_borderless(on: bool) -> bool {
+/// Queue a live display-mode change. False if no picture/window exists
+/// yet or the post failed; this never waits for the render thread.
+pub fn set_display_mode(mode: DisplayMode) -> bool {
     let hwnd = SHOWN_IN.load(Ordering::Acquire);
-    if hwnd == 0 {
-        return false;
-    }
-    let message = if on { WM_APP_BORDERLESS } else { WM_APP_WINDOWED };
+    if hwnd == 0 { return false; }
     // SAFETY: a plain post to the window the swap chain was made for.
     unsafe {
-        windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        PostMessageW(
             Some(HWND(hwnd as *mut std::ffi::c_void)),
-            message,
-            windows::Win32::Foundation::WPARAM(0),
-            windows::Win32::Foundation::LPARAM(0),
-        )
-        .is_ok()
+            WM_APP_DISPLAY_MODE,
+            WPARAM(mode as usize),
+            LPARAM(0),
+        ).is_ok()
     }
 }
 
+/// Compatibility entry point for callers requesting a borderless window.
+pub fn set_borderless(on: bool) -> bool {
+    set_display_mode(if on { DisplayMode::Borderless } else { DisplayMode::Windowed })
+}
+
+fn request_display_mode(hwnd: HWND, mode: DisplayMode) {
+    // Save placement and cover the monitor before DXGI enters exclusive.
+    // Leaving exclusive must finish before the original frame is restored.
+    if mode != DisplayMode::Windowed {
+        LAST_FULLSCREEN.store(mode as u64, Ordering::Relaxed);
+        apply_window_style(hwnd, mode);
+    }
+    DISPLAY_REQUEST.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        Some(DisplayMode::next_request(old, mode))
+    }).ok();
+}
+
+fn apply_window_style(hwnd: HWND, mode: DisplayMode) {
+    let borderless = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .is_some_and(|w| w.hwnd == hwnd.0 as usize);
+    if borderless != (mode != DisplayMode::Windowed) {
+        switch_borderless(hwnd);
+    }
+}
+
+/// Shared by the title and fallback HWNDs. Alt+Enter restores the last
+/// chosen fullscreen kind (borderless by default). Focus changes queue a
+/// single exclusive-state reconciliation at the next render boundary.
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
-    if message == WM_APP_BORDERLESS {
-        if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-            switch_borderless(HWND(hwnd));
+    // Both our window procedure and the title's hooked procedure call here.
+    // Ignore auxiliary title windows, whose deactivation must not clear the
+    // shown window's thread-local request.
+    if hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
+        if message == WM_APP_DISPLAY_STATE {
+            set_display_required(window_is_foreground(HWND(hwnd)));
+            return true;
+        }
+        let foreground = message == WM_SIZE && window_is_foreground(HWND(hwnd));
+        let not_minimized = message == WM_ACTIVATE && unsafe { !IsIconic(HWND(hwnd)).as_bool() };
+        if let Some(required) = display_state(message, wparam, foreground, not_minimized) {
+            set_display_required(required);
+        }
+    }
+    if hwnd as usize != SHOWN_IN.load(Ordering::Acquire) {
+        return false;
+    }
+    if message == WM_APP_DISPLAY_MODE {
+        request_display_mode(HWND(hwnd), DisplayMode::from_request(wparam as u64));
+        return true;
+    }
+    if message == WM_APP_DISPLAY_STYLE {
+        if DISPLAY_REQUEST.load(Ordering::Acquire) == wparam as u64 {
+            apply_window_style(HWND(hwnd), DisplayMode::from_request(lparam as u64));
         }
         return true;
     }
-    if message == WM_APP_WINDOWED {
-        if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-            switch_borderless(HWND(hwnd));
-        }
-        return true;
+    if matches!(message, WM_ACTIVATE | WM_DISPLAYCHANGE)
+        || (message == WM_SIZE && wparam == SIZE_MINIMIZED as usize)
+    {
+        DISPLAY_REQUEST.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            (DisplayMode::from_request(old) == DisplayMode::Exclusive)
+                .then(|| old.wrapping_add(4))
+        }).ok();
     }
     // Alt held: bit 29 of the key's flags.
     const ALT: isize = 1 << 29;
@@ -14330,7 +14693,9 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         return false;
     }
     if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
-        switch_borderless(HWND(hwnd));
+        let mode = DisplayMode::from_request(DISPLAY_REQUEST.load(Ordering::Acquire));
+        let last = DisplayMode::from_request(LAST_FULLSCREEN.load(Ordering::Relaxed));
+        request_display_mode(HWND(hwnd), mode.toggled(last));
     }
     true
 }
@@ -14460,3 +14825,16 @@ fn pump() {
 
 #[cfg(test)]
 pub(crate) mod wait_test_support;
+
+#[cfg(test)]
+mod nvidia_driver_version_tests {
+    use super::Host;
+
+    #[test]
+    fn decodes_the_public_version_from_the_umd_build_components() {
+        // UMD 32.0.15.7628 is NVIDIA public driver version 576.28.
+        assert_eq!(Host::nvidia_driver_version_from_umd(0x0020_0000_000f_1dcc), 57_628);
+        // UMD 31.0.15.4617 is NVIDIA public driver version 546.17.
+        assert_eq!(Host::nvidia_driver_version_from_umd(0x001f_0000_000f_1209), 54_617);
+    }
+}

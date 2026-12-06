@@ -69,7 +69,7 @@ static const uint BUDGET = 1u << 27;
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 2;
+static const uint SPLIT = 4;
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -401,8 +401,12 @@ fn validate_layout(
 }
 
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
-/// and the bytes between them.
-pub(crate) const SPLIT: u32 = 2;
+/// and the bytes between them. Four parts hold the final gather at every
+/// render size the layer gives: 8 groups for each 16x16 tile are 153,920 at
+/// 2960x1664 and 259,200 at 3840x2160, and a record over what the parts
+/// hold runs its first 65,535 groups alone (the clamp), so the tiles after
+/// them keep what they showed before.
+pub(crate) const SPLIT: u32 = 4;
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
 
@@ -738,5 +742,41 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
             l.SetComputeRootUnorderedAccessView(3, dst_gpu);
             l.Dispatch(records.div_ceil(64), 1, 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    #[test]
+    fn four_k_gather_fits_the_host_and_shader_split_capacity() {
+        // Keep scratch allocation and the shader's write count in agreement.
+        let shader_parts: u32 = SOURCE.lines()
+            .find_map(|line| line.trim().strip_prefix("static const uint SPLIT = "))
+            .unwrap().trim_end_matches(';').parse().unwrap();
+        assert_eq!(shader_parts, SPLIT);
+        for (width, height) in [(2560u32, 1440u32), (2960, 1664), (3840, 2160)] {
+            let groups = width.div_ceil(16) * height.div_ceil(16) * 8;
+            assert!(groups <= SPLIT * PART, "{width}x{height}: {groups} groups");
+        }
+        assert_eq!(u64::from(SPLIT) * PART_BYTES, 48);
+    }
+
+    #[test]
+    fn split_clamp_shader_compiles_with_the_system_compiler() {
+        let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
+        // SAFETY: immutable source and names, owned out pointers; no GPU needed.
+        let compiled = unsafe {
+            D3DCompile(SOURCE.as_ptr().cast(), SOURCE.len(), s!("clamp-test"),
+                None, None, s!("main"), s!("cs_5_1"), 0, 0, &mut code, Some(&mut errors))
+        };
+        let diagnostics = errors.as_ref().map(|blob| {
+            // SAFETY: the blob owns the bytes throughout this read.
+            let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+            String::from_utf8_lossy(bytes).into_owned()
+        }).unwrap_or_default();
+        assert!(compiled.is_ok(), "{compiled:?}: {diagnostics}");
+        assert!(code.is_some());
     }
 }

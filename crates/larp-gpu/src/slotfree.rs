@@ -17,7 +17,7 @@
 //!
 //! So the push waits: [`defer`] (from the detour of `desc_view_pool_free`,
 //! on the title's thread) queues the slot, and it is pushed ([`send`], and
-//! at each later free) when [`FRAMES`] frames have begun since and every
+//! at each later free) when [`queue::FRAMES`] frames have begun since and every
 //! submission started by then has finished. The frames counted are the
 //! title's submit thread's (`crate::frame::current`: the frame-begin items it
 //! has processed), not its render thread's, and a frame's lists are all
@@ -54,28 +54,17 @@
 //! compare-and-exchange loop on the pool's globals and may run on any
 //! thread.
 
-use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-/// Frames the submit thread must have begun since a free before its stamp
-/// is taken (module comment).
-const FRAMES: u64 = 3;
+mod queue;
+use queue::Queue;
 
 /// Slots waiting at most. The pool holds 327,680; a driven run frees up to
 /// some 2,800 a frame.
 const LIMIT: usize = 65_536;
 
-struct Waiting {
-    slot: u64,
-    /// The frame of the free.
-    frame: u64,
-    /// The last submission started when [`FRAMES`] frames had begun since
-    /// the free; 0 until then.
-    stamp: u64,
-}
-
-static QUEUE: Mutex<VecDeque<Waiting>> = Mutex::new(VecDeque::new());
+static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 
 /// `desc_view_pool_free` as it was (`apps/larp` `hooks`), as an address;
 /// 0 until the detour is placed.
@@ -117,26 +106,34 @@ pub fn placed(push: usize) {
 /// slot goes back to the title's pool when no list in flight can name it
 /// (module comment). The slots that can go back now do.
 pub fn defer(slot: u64) {
-    // A write of the record, counted as the layer's writes are
-    // (`crate::descriptor::writing`).
-    {
-        let _writing = crate::descriptor::writing(slot);
-        // SAFETY: the slot's record, which the title gave up with this call
-        // and which no thread writes until the pool hands the slot out
-        // again; the push writes this word.
-        unsafe { (slot as *mut u32).write_unaligned(0) };
-    }
+    clear_tag(slot);
     FRAME[DEFERRED].fetch_add(1, Relaxed);
     #[cfg(feature = "diagnostics")]
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(slot);
     let frame = crate::frame::current();
     {
         let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        q.push_back(Waiting { slot, frame, stamp: 0 });
+        q.push(slot, frame);
         MOST.fetch_max(q.len() as u64, Relaxed);
     }
     send();
 }
+
+fn clear_tag(slot: u64) {
+    // Only the tag changes: a racing reader can see the old view or no
+    // view, but cannot mix an index and generation from different views.
+    // Like the title's pool push, this single-word invalidation must not
+    // hold a descriptor Writing guard. The store can fault or be delayed
+    // by the OS; holding the guard would stall unrelated recording threads
+    // whose descriptor addresses hash to the same stripe.
+    // SAFETY: the title gave up this slot and no thread writes it until
+    // the pool hands it out again. The deferred push overwrites this word
+    // with its free-list link; all other record words stay as they were.
+    unsafe { (slot as *mut u32).write_unaligned(0) };
+}
+
+#[cfg(all(test, windows))]
+mod tests;
 
 /// Pushes the slots whose wait is over (module comment), each after the
 /// layer's hold on its host slot is ended; from [`defer`] and once a
@@ -149,36 +146,12 @@ pub(crate) fn send() {
     }
     let frame = crate::frame::current();
     let (started, finished) = (crate::host::started(), crate::host::finished());
-    let mut ready = Vec::new();
-    let mut early = 0u64;
-    {
+    let ready = {
         let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        if q.is_empty() {
-            return;
-        }
-        // Oldest first, so the frames and the stamps rise along the queue.
-        for w in q.iter_mut() {
-            if w.stamp != 0 {
-                continue;
-            }
-            if frame < w.frame + FRAMES {
-                break;
-            }
-            w.stamp = started.max(1);
-        }
-        while let Some(w) = q.front() {
-            let over = q.len() > LIMIT;
-            if !over && (w.stamp == 0 || finished < w.stamp) {
-                break;
-            }
-            early += u64::from(over && (w.stamp == 0 || finished < w.stamp));
-            FRAME[WAITED_FRAMES].fetch_add(frame.saturating_sub(w.frame), Relaxed);
-            ready.push(w.slot);
-            q.pop_front();
-        }
-    }
-    if early > 0 {
-        FRAME[EARLY].fetch_add(early, Relaxed);
+        q.take_ready(frame, started, finished, LIMIT)
+    };
+    if ready.early > 0 {
+        FRAME[EARLY].fetch_add(ready.early, Relaxed);
         if EARLY_SAID.swap(1, Relaxed) == 0 {
             tracing::warn!(
                 "freed view slots: more than {LIMIT} wait to go back to the title's pool; the oldest go back before \
@@ -186,15 +159,16 @@ pub(crate) fn send() {
             );
         }
     }
-    if ready.is_empty() {
+    if ready.slots.is_empty() {
         return;
     }
-    FRAME[PUSHED].fetch_add(ready.len() as u64, Relaxed);
+    FRAME[WAITED_FRAMES].fetch_add(ready.waited_frames, Relaxed);
+    FRAME[PUSHED].fetch_add(ready.slots.len() as u64, Relaxed);
     // SAFETY: `desc_view_pool_free(slot)` as it was, for a slot the title
     // freed and nothing has taken since; a compare-and-exchange loop on the
     // pool's list, on any thread.
     let push: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(push) };
-    for slot in ready {
+    for slot in ready.slots {
         #[cfg(feature = "diagnostics")]
         if let Some(w) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             w.remove(&slot);

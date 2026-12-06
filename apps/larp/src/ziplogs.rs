@@ -1,5 +1,5 @@
 //! `larp zip-logs`: bundles the latest logs and settings into a single `.zip`
-//! with the Windows username stripped out for safe bug reporting.
+//! with common profile paths redacted in text entries.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -8,16 +8,111 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
+// Wine's Windows user can differ from the host account. Match the profile
+// directory itself, including mixed separators and escaped log paths.
 fn sanitize_text(input: &str) -> String {
-    let mut out = input.to_owned();
-    if let Ok(user) = std::env::var("USERNAME") {
-        if user.len() >= 2 {
-            out = out.replace(&format!("C:\\Users\\{user}"), "C:\\Users\\<user>");
-            out = out.replace(&format!("c:\\users\\{user}"), "c:\\users\\<user>");
-            out = out.replace(&format!("C:/Users/{user}"), "C:/Users/<user>");
+    let mut out = String::with_capacity(input.len());
+    let mut copied = 0;
+    let sep = ['/', '\\'];
+    for (i, _) in input.match_indices(sep) {
+        if i < copied {
+            continue;
+        }
+        // Only absolute paths. Leave ordinary asset folders like data/users/ intact.
+        if input[..i]
+            .ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\'))
+        {
+            continue;
+        }
+        if input[i..].starts_with("//")
+            && (input[..i].ends_with("http:") || input[..i].ends_with("https:"))
+        {
+            continue;
+        }
+        let path = input[i..].trim_start_matches(sep);
+        let Some(end) = path.find(sep) else { continue };
+        let root = &path[..end];
+        if !root.eq_ignore_ascii_case("Users") && !root.eq_ignore_ascii_case("home") {
+            continue;
+        }
+        let rest = path[end..].trim_start_matches(sep);
+        let user = rest
+            .split(['/', '\\', '"', '\r', '\n', '\t', '\0'])
+            .next()
+            .unwrap_or_default();
+        // Preserve a trailing diagnostic. A space alone can be part of the name.
+        let user = user.split_once(": ").map_or(user, |(name, _)| name);
+        if user.is_empty() || matches!(user, "." | ".." | "<user>") {
+            continue;
+        }
+        let start = input.len() - rest.len();
+        out.push_str(&input[copied..start]);
+        out.push_str("<user>");
+        copied = start + user.len();
+    }
+    out.push_str(&input[copied..]);
+    out
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::sanitize_text;
+
+    #[test]
+    fn masks_profile_components_without_relying_on_the_process_username() {
+        for (input, expected) in [
+            (r"D:\uSeRs\Example Name\logs", r"D:\uSeRs\<user>\logs"),
+            (r"C:/Users/Tést-user\cache", r"C:/Users/<user>\cache"),
+            (r"Z:\home\host-user\game", r"Z:\home\<user>\game"),
+            (
+                r#"{"path":"C:\\Users\\Example\\file"}"#,
+                r#"{"path":"C:\\Users\\<user>\\file"}"#,
+            ),
+            (
+                "a=/home/x/a b=/home/y/b",
+                "a=/home/<user>/a b=/home/<user>/b",
+            ),
+            ("\"/home/Example Name\"\r\nnext", "\"/home/<user>\"\r\nnext"),
+        ] {
+            assert_eq!(sanitize_text(input), expected);
+            assert_eq!(sanitize_text(expected), expected);
         }
     }
-    out
+
+    #[test]
+    fn preserves_unrelated_diagnostics() {
+        assert_eq!(
+            sanitize_text(r"C:\Users\Example Name: access denied"),
+            r"C:\Users\<user>: access denied"
+        );
+        assert_eq!(
+            sanitize_text("https://users/example/log"),
+            "https://users/example/log"
+        );
+        let input = r"data/users/mesh /home/../lib D:\UsersBackup\file C:\Users\";
+        assert_eq!(sanitize_text(input), input);
+    }
+}
+
+fn is_log_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+        || path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("play.err"))
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::is_log_file;
+    use std::path::Path;
+
+    #[test]
+    fn includes_logs_and_play_error_case_insensitively() {
+        for name in ["play.log", "PLAY.LOG", "play.err", "PLAY.ERR"] {
+            assert!(is_log_file(Path::new(name)), "{name}");
+        }
+        for name in ["other.err", "options.ini", "play.err.bak", "play", ""] {
+            assert!(!is_log_file(Path::new(name)), "{name}");
+        }
+    }
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -30,6 +125,40 @@ fn crc32(data: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+/// The text of a log or settings file whatever its encoding: UTF-16 by its
+/// byte order mark (LE or BE), UTF-8 without its mark, and anything else as
+/// UTF-8 with the bytes that are not UTF-8 replaced, so no file is left out of
+/// the zip for its encoding. A UTF-16 file cut off after an odd byte ends
+/// in U+FFFD for it.
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
+        let words = rest.chunks_exact(2).map(|c| word([c[0], c[1]]));
+        let mut text: String = char::decode_utf16(words)
+            .map(|c| c.unwrap_or('\u{FFFD}'))
+            .collect();
+        if !rest.len().is_multiple_of(2) {
+            text.push('\u{FFFD}');
+        }
+        text
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// Adds the file at `path`, decoded ([`decode_text`]) and redacted
+/// ([`sanitize_text`]), to `entries` as `zip_name`; a file that cannot be
+/// read is left out.
+fn add_text_file(entries: &mut Vec<(String, Vec<u8>)>, zip_name: String, path: &Path) {
+    if let Ok(bytes) = fs::read(path) {
+        let clean = sanitize_text(&decode_text(&bytes));
+        entries.push((zip_name, clean.into_bytes()));
+    }
 }
 
 /// Writes a standard uncompressed (Store) ZIP file containing `(name, bytes)` entries.
@@ -107,19 +236,14 @@ pub fn run() -> Result<()> {
     let root = bin_dir.parent().unwrap_or(bin_dir);
 
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut add_file = |zip_name: String, path: &Path| {
-        if let Ok(text) = fs::read_to_string(path) {
-            let clean = sanitize_text(&text);
-            entries.push((zip_name, clean.into_bytes()));
-        }
-    };
+    let mut add_file = |zip_name: String, path: &Path| add_text_file(&mut entries, zip_name, path);
 
-    // 1. logs\*.log beside larp
+    // 1. logs\*.log and play.err beside larp
     for dir in [root.join("logs"), bin_dir.join("logs")] {
         if let Ok(rd) = fs::read_dir(&dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
-                if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("log")) {
+                if p.is_file() && is_log_file(&p) {
                     if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
                         add_file(format!("logs/{name}"), &p);
                     }
@@ -167,12 +291,70 @@ pub fn run() -> Result<()> {
     write_zip(&zip_path, &entries)?;
 
     for (name, _) in &entries {
-        println!("in the zip: {name}");
+        println!("{}", larp_core::i18n::format("ziplogs.entry", &[&name]));
     }
     if entries.is_empty() {
-        println!("No log files found yet.");
+        println!("{}", larp_core::i18n::text("ziplogs.empty"));
     }
     let kb = fs::metadata(&zip_path).map_or(0, |m| m.len()).div_ceil(1024);
-    println!("Logs zipped ({kb} KB, Windows username stripped): {}", zip_path.display());
+    println!("{}", larp_core::i18n::format("ziplogs.created", &[&kb, &zip_path.display()]));
+    println!("{}", larp_core::i18n::text("ziplogs.review"));
     Ok(())
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::{add_text_file, decode_text};
+
+    /// A play.log written as UTF-16 LE (with its byte order mark) goes into
+    /// the zip, decoded, with the profile path in it redacted. It was left
+    /// out before: `fs::read_to_string` refused it and nothing said so.
+    #[test]
+    fn a_utf16_play_log_is_included_and_redacted() {
+        let user = "Encoding Test User";
+        let text = format!(r"INFO mods: C:\Users\{user}\Larp\bin\larp.exe")
+            + "\r\nERROR device removed\r\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let dir = std::env::temp_dir().join(format!("larp-ziplogs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let path = dir.join("play.log");
+        std::fs::write(&path, &bytes).expect("the log written");
+        let mut entries = Vec::new();
+        add_text_file(&mut entries, "logs/play.log".to_owned(), &path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(entries.len(), 1, "the log is in the zip");
+        let got = String::from_utf8(entries[0].1.clone()).expect("UTF-8 in the zip");
+        assert_eq!(
+            got,
+            r"INFO mods: C:\Users\<user>\Larp\bin\larp.exe".to_owned()
+                + "\r\nERROR device removed\r\n"
+        );
+    }
+
+    #[test]
+    fn every_encoding_decodes() {
+        let be: Vec<u8> = [0xFE, 0xFF]
+            .into_iter()
+            .chain("é ok".encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+        assert_eq!(decode_text(&be), "é ok", "UTF-16 BE");
+        // Cut off after an odd byte, and a lone surrogate: each a U+FFFD.
+        assert_eq!(
+            decode_text(&[0xFF, 0xFE, b'o', 0, b'k', 0, b'!']),
+            "ok\u{FFFD}"
+        );
+        assert_eq!(decode_text(&[0xFF, 0xFE, 0x00, 0xD8, b'a', 0]), "\u{FFFD}a");
+        assert_eq!(
+            decode_text(b"\xEF\xBB\xBFkey = 1"),
+            "key = 1",
+            "UTF-8 without its mark"
+        );
+        assert_eq!(decode_text("plain é".as_bytes()), "plain é");
+        // A code-page byte (0xE9, é in Windows-1252) is replaced, the rest kept.
+        assert_eq!(
+            decode_text(b"caf\xE9 crash at +0x19f4f58"),
+            "caf\u{FFFD} crash at +0x19f4f58"
+        );
+    }
 }

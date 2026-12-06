@@ -50,6 +50,8 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+/// The programs of the title's depth of field, listed; nothing acts on them yet.
+pub mod dof;
 pub mod slfg;
 pub mod ffx;
 pub mod fsr;
@@ -87,6 +89,8 @@ mod loopreport;
 pub mod object;
 pub mod overlay;
 mod output_mode;
+mod display_mode;
+pub use display_mode::DisplayMode;
 pub mod pipeline;
 mod primitive;
 pub mod query;
@@ -130,7 +134,7 @@ pub mod wcdemand;
 #[cfg(feature = "diagnostics")]
 mod writers;
 
-pub use host::{alt_enter, on_every_report, on_failure, on_frame_thread, on_report, set_borderless};
+pub use host::{alt_enter, on_every_report, on_failure, on_frame_thread, on_report, set_borderless, set_display_mode};
 pub use output_mode::set_present_size;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

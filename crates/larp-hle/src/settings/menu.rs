@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use larp_core::i18n;
 use larp_game::settings::{Page, Target, When};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
@@ -72,6 +73,8 @@ enum ControlRow {
     InvertY,
     WheelInvert,
     VehicleAutoCenter,
+    KeyboardDriving,
+    ControllerLayout,
     Bind(usize),
     ResetDefaults,
 }
@@ -79,10 +82,12 @@ enum ControlRow {
 fn control_rows() -> Vec<ControlRow> {
     let mut rows = vec![
         ControlRow::Enabled,
+        ControlRow::ControllerLayout,
         ControlRow::Sensitivity,
         ControlRow::InvertY,
         ControlRow::WheelInvert,
         ControlRow::VehicleAutoCenter,
+        ControlRow::KeyboardDriving,
     ];
     for i in 0..mouse::CONTROLS.len() {
         rows.push(ControlRow::Bind(i));
@@ -293,18 +298,14 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             s.menu.held = held;
             let meta = mouse::CONTROLS[rb.control_idx];
             if vk == 0x1B {
-                s.menu.note = Some("Rebind cancelled.".to_owned());
+                s.menu.note = Some(i18n::text("controls.status.cancelled").to_owned());
             } else if vk == 0x2E {
                 match mouse::clear_control(meta.key) {
                     Ok(path) => {
-                        s.menu.note = Some(format!(
-                            "Cleared {} (saved to {}).",
-                            meta.label,
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ));
+                        s.menu.note = Some(i18n::format("controls.status.cleared", &[&meta.label(), &path.file_name().unwrap_or_default().to_string_lossy()]));
                     }
                     Err(e) => {
-                        s.menu.note = Some(format!("Cleared {} (save failed: {e}).", meta.label));
+                        s.menu.note = Some(i18n::format("controls.status.clear_failed", &[&meta.label(), &e]));
                     }
                 }
             } else {
@@ -316,17 +317,10 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                             name,
                             path.display()
                         );
-                        s.menu.note = Some(format!(
-                            "Bound {} -> {name} (saved to {}).",
-                            meta.label,
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ));
+                        s.menu.note = Some(i18n::format("controls.status.bound", &[&meta.label(), &name, &path.file_name().unwrap_or_default().to_string_lossy()]));
                     }
                     Err(e) => {
-                        s.menu.note = Some(format!(
-                            "Bound {} live, but could not save controls.ini ({e}).",
-                            meta.label
-                        ));
+                        s.menu.note = Some(i18n::format("controls.status.bind_failed", &[&meta.label(), &e]));
                     }
                 }
             }
@@ -478,8 +472,8 @@ fn act_on(s: &mut State, act: u32) {
 
 fn control_choice_count(row: ControlRow) -> usize {
     match row {
-        ControlRow::Enabled | ControlRow::InvertY | ControlRow::WheelInvert => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults => 3,
+        ControlRow::Enabled | ControlRow::InvertY | ControlRow::WheelInvert | ControlRow::KeyboardDriving => 2,
+        ControlRow::ControllerLayout | ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults => 3,
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -487,7 +481,9 @@ fn control_choice_count(row: ControlRow) -> usize {
 
 fn control_current_edit_idx(row: ControlRow) -> usize {
     match row {
+        ControlRow::ControllerLayout => mouse::controller_layout() as usize,
         ControlRow::Enabled => usize::from(mouse::live_enabled()),
+        ControlRow::KeyboardDriving => usize::from(mouse::keyboard_driving_wanted()),
         ControlRow::Sensitivity => nearest_sens_idx(mouse::look_sensitivity()),
         ControlRow::InvertY => usize::from(mouse::look_invert_y()),
         ControlRow::WheelInvert => usize::from(mouse::wheel_invert()),
@@ -502,112 +498,63 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
 }
 
 fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
-    match row {
-        ControlRow::Enabled | ControlRow::InvertY | ControlRow::WheelInvert => {
-            if idx == 0 {
-                "off".to_owned()
-            } else {
-                "on".to_owned()
-            }
+    let key = match row {
+        ControlRow::ControllerLayout => match idx { 1 => "controls.layout.classic", 2 => "controls.layout.left_handed", _ => "controls.layout.default" },
+        ControlRow::Enabled | ControlRow::InvertY | ControlRow::WheelInvert | ControlRow::KeyboardDriving => {
+            if idx == 0 { "menu.choice.off" } else { "menu.choice.on" }
         }
         ControlRow::VehicleAutoCenter => match idx {
-            0 => "off".to_owned(),
-            1 => "auto (1.5s)".to_owned(),
-            _ => "on".to_owned(),
+            0 => "menu.choice.off",
+            1 => "controls.choice.auto",
+            _ => "menu.choice.on",
         },
-        ControlRow::Sensitivity => format!("{:.2}", SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
+        ControlRow::Sensitivity => return format!("{:.2}", SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
         ControlRow::ResetDefaults => match idx {
-            1 => "Standard (GTA)".to_owned(),
-            2 => "Standard FPS".to_owned(),
-            _ => "cancel".to_owned(),
+            1 => "controls.choice.standard",
+            2 => "controls.choice.fps",
+            _ => "controls.choice.cancel",
         },
-        ControlRow::Bind(_) => String::new(),
-    }
+        ControlRow::Bind(_) => return String::new(),
+    };
+    i18n::text(key).to_owned()
 }
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
     let res = match row {
-        ControlRow::Enabled => {
-            let on = idx != 0;
-            mouse::set_live_enabled(on).map(|p| {
-                format!(
-                    "Mouse & keyboard -> {} ({})",
-                    if on { "on" } else { "off" },
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                )
-            })
-        }
-        ControlRow::Sensitivity => {
-            let sens = SENS_STEPS[idx.min(SENS_STEPS.len() - 1)];
-            mouse::set_sensitivity(sens).map(|p| {
-                format!(
-                    "Mouse sensitivity -> {sens:.2} ({})",
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                )
-            })
-        }
-        ControlRow::InvertY => {
-            let on = idx != 0;
-            mouse::set_invert_y(on).map(|p| {
-                format!(
-                    "Invert mouse Y -> {} ({})",
-                    if on { "on" } else { "off" },
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                )
-            })
-        }
-        ControlRow::WheelInvert => {
-            let on = idx != 0;
-            mouse::set_wheel_invert(on).map(|p| {
-                format!(
-                    "Invert wheel scroll -> {} ({})",
-                    if on { "on" } else { "off" },
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                )
-            })
-        }
-        ControlRow::VehicleAutoCenter => {
-            let mode = match idx {
-                0 => mouse::AutoCenterMode::Off,
-                1 => mouse::AutoCenterMode::Auto,
-                _ => mouse::AutoCenterMode::On,
-            };
-            mouse::set_vehicle_auto_center_mode(mode).map(|p| {
-                format!(
-                    "Vehicle auto-center -> {} ({})",
-                    mode.as_str(),
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                )
-            })
-        }
+        ControlRow::ControllerLayout => mouse::set_controller_layout(idx),
+        ControlRow::Enabled => mouse::set_live_enabled(idx != 0),
+        ControlRow::KeyboardDriving => mouse::set_keyboard_driving(idx != 0),
+        ControlRow::Sensitivity => mouse::set_sensitivity(SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
+        ControlRow::InvertY => mouse::set_invert_y(idx != 0),
+        ControlRow::WheelInvert => mouse::set_wheel_invert(idx != 0),
+        ControlRow::VehicleAutoCenter => mouse::set_vehicle_auto_center_mode(match idx {
+            0 => mouse::AutoCenterMode::Off,
+            1 => mouse::AutoCenterMode::Auto,
+            _ => mouse::AutoCenterMode::On,
+        }),
         ControlRow::ResetDefaults => match idx {
-            1 => mouse::reset_defaults().map(|p| {
-                format!(
-                    "Reset all controls to GTA Standard PC defaults ({}).",
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                )
-            }),
-            2 => mouse::reset_standard_fps().map(|p| {
-                format!(
-                    "Applied Standard FPS preset (crouch=Shift, sprint=Ctrl; {}).",
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                )
-            }),
+            1 => mouse::reset_defaults(),
+            2 => mouse::reset_standard_fps(),
             _ => return,
         },
         ControlRow::Bind(_) => return,
     };
-    match res {
-        Ok(msg) => {
-            println!("controls       menu: {msg}");
-            s.menu.note = Some(msg);
+    let msg = match res {
+        Ok(path) => {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            match row {
+                ControlRow::ResetDefaults => i18n::format(
+                    if idx == 1 { "controls.status.standard" } else { "controls.status.fps" }, &[&file]),
+                _ => {
+                    let (label, value, _, _) = control_row_info(row);
+                    i18n::format("controls.status.changed", &[&label, &value, &file])
+                }
+            }
         }
-        Err(e) => {
-            s.menu.note = Some(format!(
-                "Applied live, but failed to save controls.ini ({e})."
-            ));
-        }
-    }
+        Err(e) => i18n::format("controls.status.save_failed", &[&e]),
+    };
+    println!("controls       menu: {msg}");
+    s.menu.note = Some(msg);
 }
 
 fn act_on_controls(s: &mut State, act: u32) {
@@ -643,7 +590,7 @@ fn act_on_controls(s: &mut State, act: u32) {
         match cur {
             ControlRow::Enabled if mouse::controls_mode() == mouse::ControlsMode::Pad => {
                 s.menu.note = Some(
-                    "Fixed by LARP_CONTROLS=pad in the environment: not changed here.".to_owned(),
+                    i18n::text("controls.status.fixed").to_owned(),
                 );
             }
             ControlRow::Bind(control_idx) => {
@@ -653,7 +600,7 @@ fn act_on_controls(s: &mut State, act: u32) {
                     wait_release: true,
                 });
                 s.menu.note = Some(
-                    "Press any keyboard key or Mouse3/4/5 (Esc cancels, Del clears).".to_owned(),
+                    i18n::text("controls.rebind.prompt").to_owned(),
                 );
             }
             _ => {
@@ -764,6 +711,19 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Clip translated text on character boundaries, respecting CJK display columns.
+fn fit_columns(text: &str, width: usize) -> String {
+    if i18n::display_width(text) <= width { return text.to_owned(); }
+    let budget = width.saturating_sub(3);
+    let mut used = 0;
+    let mut result: String = text.chars().take_while(|&ch| {
+        used += i18n::char_width(ch);
+        used <= budget
+    }).collect();
+    result.push_str(&"..."[..width.min(3)]);
+    result
+}
+
 fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
     Span {
         column,
@@ -802,7 +762,7 @@ fn title_row(page: usize) -> Row {
     let mut title = vec![span(1, larp_core::i18n::text("menu.title"), Tone::Heading)];
     let page_names = [
         larp_core::i18n::text("menu.page.picture"),
-        larp_core::i18n::lookup("menu.page.controls").unwrap_or("Controls"),
+        i18n::text("menu.page.controls"),
         larp_core::i18n::text("menu.page.untested"),
     ];
     let tabs_width: u16 = page_names
@@ -825,59 +785,67 @@ fn title_row(page: usize) -> Row {
 }
 
 fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'static str) {
-    let on_off = |v: bool| if v { "on".to_owned() } else { "off".to_owned() };
+    let on_off = |v: bool| if v { i18n::text("menu.choice.on").to_owned() } else { i18n::text("menu.choice.off").to_owned() };
     match item {
+        ControlRow::ControllerLayout => (i18n::text("controls.layout.label"),
+            control_edit_choice_text(item, mouse::controller_layout() as usize), "now", i18n::text("controls.layout.about")),
         ControlRow::Enabled => (
-            "Mouse & keyboard",
+            i18n::text("controls.enabled.label"),
             on_off(mouse::live_enabled()),
             if mouse::controls_mode() == mouse::ControlsMode::Pad {
                 "env"
             } else {
                 "now"
             },
-            "Enable PC mouse & keyboard input (controllers still work; LARP_CONTROLS=pad locks off).",
+            i18n::text("controls.enabled.about"),
         ),
         ControlRow::Sensitivity => (
-            "Mouse sensitivity",
+            i18n::text("look.start.sensitivity.label"),
             format!("{:.2}", mouse::look_sensitivity()),
             "now",
-            "Mouse look speed multiplier (works for both stick and direct camera; [ and ] adjust live).",
+            i18n::text("controls.sensitivity.about"),
         ),
         ControlRow::InvertY => (
-            "Invert mouse Y",
+            i18n::text("look.start.invert_y.label"),
             on_off(mouse::look_invert_y()),
             "now",
-            "Invert vertical mouse camera look.",
+            i18n::text("controls.invert_y.about"),
         ),
         ControlRow::WheelInvert => (
-            "Invert wheel scroll",
+            i18n::text("look.start.wheel_invert.label"),
             on_off(mouse::wheel_invert()),
             "now",
-            "Reverse scroll wheel direction for weapon/radio cycling.",
+            i18n::text("controls.wheel.about"),
+        ),
+        ControlRow::KeyboardDriving => (
+            i18n::text("look.start.keyboard_driving.label"),
+            on_off(mouse::keyboard_driving_wanted()),
+            if crate::vehicle::keyboard_driving_supported() { "now" } else { "unsupported" },
+            i18n::text("look.start.keyboard_driving.about"),
         ),
         ControlRow::VehicleAutoCenter => (
-            "Vehicle auto-center",
+            i18n::text("look.start.vehicle_auto_center.label"),
             match mouse::vehicle_auto_center_mode() {
-                mouse::AutoCenterMode::Off => "off".to_owned(),
-                mouse::AutoCenterMode::Auto => "auto (1.5s)".to_owned(),
-                mouse::AutoCenterMode::On => "on".to_owned(),
+                mouse::AutoCenterMode::Off => i18n::text("menu.choice.off").to_owned(),
+                mouse::AutoCenterMode::Auto => i18n::text("controls.choice.auto").to_owned(),
+                mouse::AutoCenterMode::On => i18n::text("menu.choice.on").to_owned(),
             },
             if crate::vehicle::auto_center_hook_active() {
                 "now"
             } else {
                 "restart"
             },
-            "Vehicle camera auto-center: on (stock), auto (1.5s mouse hold), or off (F8 cycles live when hooked).",
+            i18n::text("controls.vehicle.about"),
         ),
         ControlRow::Bind(i) => {
             let m = mouse::CONTROLS[i];
-            (m.label, mouse::format_binding(m.key), "rebind", m.about)
+            (m.label(), mouse::format_binding(m.key), "rebind", m.about())
         }
         ControlRow::ResetDefaults => (
-            "Reset / Preset",
-            "choose...".to_owned(),
+            i18n::text("controls.reset.label"),
+            i18n::text("controls.choice.choose").to_owned(),
             "action",
-            "Reset to GTA Standard PC defaults or apply Standard FPS preset (crouch=Shift, sprint=Ctrl).",
+            i18n::text("controls.reset.about"),
         ),
     }
 }
@@ -893,7 +861,7 @@ fn show_controls(s: &State) {
         vec![
             span(
                 1,
-                "Live Mouse & Keyboard settings (saved to controls.ini).",
+                fit_columns(i18n::text("controls.page_about"), (WHEN_AT + 4) as usize),
                 Tone::Dim,
             ),
             span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
@@ -909,24 +877,35 @@ fn show_controls(s: &State) {
         let selected = top + slot == at;
         let (label, value, tag, _) = control_row_info(item);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, label, label_tone)];
+        let mut spans = vec![span(LABEL_AT, fit_columns(label, (VALUE_AT - LABEL_AT - 1) as usize), label_tone)];
+        let tag_text = i18n::text(match tag {
+            "unsupported" => "controls.driving.unavailable",
+            "env" => "menu.when.env",
+            "now" => "menu.when.now",
+            "restart" => "menu.when.start",
+            "rebind" => "controls.tag.rebind",
+            _ => "controls.tag.action",
+        });
         let tag_tone = match tag {
             "env" => Tone::Fixed,
             _ => Tone::Now,
         };
         if selected && s.menu.rebind.is_some() {
-            spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
-            spans.push(span(WHEN_AT, "listening", Tone::Later));
+            spans.push(span(VALUE_AT, i18n::text("controls.rebind.press"), Tone::Later));
+            spans.push(span(WHEN_AT, i18n::text("controls.tag.listening"), Tone::Later));
         } else if selected && let Some(e) = s.menu.edit {
             spans.push(span(
                 VALUE_AT,
                 format!("< {} >", control_edit_choice_text(item, e)),
                 Tone::Value,
             ));
-            spans.push(span(WHEN_AT, tag, tag_tone));
+            spans.push(span(WHEN_AT, tag_text, tag_tone));
         } else {
             spans.push(span(VALUE_AT, value, Tone::Value));
-            spans.push(span(WHEN_AT, tag, tag_tone));
+            spans.push(span(WHEN_AT, tag_text, tag_tone));
+        }
+        if spans.iter().any(|sp| sp.column == VALUE_AT && i18n::display_width(&sp.text) as u16 >= WHEN_AT - VALUE_AT) {
+            spans.retain(|sp| sp.column != WHEN_AT);
         }
         rows.push(row(
             if selected {
@@ -950,15 +929,13 @@ fn show_controls(s: &State) {
     }
 
     let effect_text = if s.menu.rebind.is_some() {
-        "Press any keyboard key or Mouse3/4/5 to bind. Esc cancels; Delete clears the binding.".to_owned()
+        i18n::text("controls.effect.rebind").to_owned()
+    } else if matches!(list.get(at), Some(ControlRow::KeyboardDriving)) {
+        super::extra::driving_note().unwrap_or(i18n::text("controls.effect.live")).to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
-        format!(
-            "Default: {}. Applies immediately and updates controls.ini (keycap prompts update on restart).",
-            mouse::CONTROLS[i].default_text
-        )
+        i18n::format("controls.effect.default", &[&mouse::CONTROLS[i].default_text])
     } else {
-        "Applies immediately and updates controls.ini. Hotkeys while captured: [ / ] adjust sensitivity."
-            .to_owned()
+        i18n::text("controls.effect.live").to_owned()
     };
     let mut effect = wrap(&effect_text, (COLUMNS - 2) as usize);
     effect.resize(EFFECT_ROWS, String::new());
@@ -977,34 +954,21 @@ fn show_controls(s: &State) {
         ));
     }
 
-    let max_status = (COLUMNS - 2) as usize;
-    let mut status = s
-        .menu
-        .note
-        .clone()
-        .unwrap_or_else(|| format!("File: {}", mouse::controls_path().display()));
-    if status.len() > max_status {
-        let keep = max_status.saturating_sub(3);
-        let tail: String = status
-            .chars()
-            .rev()
-            .take(keep)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        status = format!("...{tail}");
-    }
+    let status = s.menu.note.clone().unwrap_or_else(||
+        i18n::format("controls.status.file", &[&mouse::controls_path().display()]));
+    let status = fit_columns(&status, (COLUMNS - 2) as usize);
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {
-        "Press new key/Mouse3-5   Esc cancel   Delete clear"
+        i18n::text("controls.hints.rebind")
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        i18n::text("menu.hints.edit")
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        i18n::text("controls.hints.browse")
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    for line in wrap(hints, (COLUMNS - 2) as usize) {
+        rows.push(row(Band::Plain, vec![span(1, line, Tone::Dim)]));
+    }
     overlay::show(Panel {
         columns: COLUMNS,
         rows,
@@ -1162,9 +1126,38 @@ fn show_classic(s: &State) {
     } else {
         larp_core::i18n::text("menu.hints.browse")
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    for line in wrap(hints, (COLUMNS - 2) as usize) {
+        rows.push(row(Band::Plain, vec![span(1, line, Tone::Dim)]));
+    }
     overlay::show(Panel {
         columns: COLUMNS,
         rows,
     });
+}
+
+#[cfg(test)]
+mod translation_tests {
+    use super::*;
+
+    #[test]
+    fn translated_columns_fit_without_splitting_utf8() {
+        for text in ["繁體中文控制設定", "设置 Settings", "Français / Türkçe / Łódź"] {
+            for width in 0..32 {
+                assert!(i18n::display_width(&fit_columns(text, width)) <= width);
+                for line in wrap(text, 12) {
+                    assert!(i18n::display_width(&line) <= 12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_editable_control_has_a_label_and_description() {
+        for control in mouse::CONTROLS {
+            for field in ["label", "about"] {
+                let key = format!("control.{}.{field}", control.key);
+                assert!(i18n::lookup(&key).is_some(), "missing {key}");
+            }
+        }
+    }
 }

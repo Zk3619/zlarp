@@ -41,6 +41,9 @@
 //! may be gone). Guard pages and stack overflows are not taken.
 
 #[cfg(target_arch = "x86_64")]
+mod upload;
+
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     ".section .text,\"xr\"",
     ".p2align 4",
@@ -84,9 +87,12 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "x86_64")]
 fn install() {
-    use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, NTSTATUS};
+    use windows_sys::Win32::Foundation::{
+        EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, NTSTATUS,
+    };
     use windows_sys::Win32::System::Diagnostics::Debug::{
-        AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
+        AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
+        EXCEPTION_POINTERS,
     };
     unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched and the
@@ -94,16 +100,23 @@ fn install() {
         unsafe {
             let r = &*(*info).ExceptionRecord;
             let code = r.ExceptionCode;
-            if code != EXCEPTION_ACCESS_VIOLATION as NTSTATUS && code != EXCEPTION_IN_PAGE_ERROR as NTSTATUS {
+            if code != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+                && code != EXCEPTION_IN_PAGE_ERROR as NTSTATUS
+            {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             let context = &mut *(*info).ContextRecord;
-            if context.Rip as usize != std::ptr::addr_of!(larp_read_in_place_at) as usize {
-                return EXCEPTION_CONTINUE_SEARCH;
-            }
+            let target =
+                if context.Rip as usize == std::ptr::addr_of!(larp_read_in_place_at) as usize {
+                    std::ptr::addr_of!(larp_read_in_place_fault) as usize
+                } else if let Some(target) = upload::fault_target(context.Rip as usize) {
+                    target
+                } else {
+                    return EXCEPTION_CONTINUE_SEARCH;
+                };
             // Not expected (the source is known readable, the destination
             // is ours): the kernel reads the range, as it would have.
-            context.Rip = std::ptr::addr_of!(larp_read_in_place_fault) as u64;
+            context.Rip = target as u64;
             EXCEPTION_CONTINUE_EXECUTION
         }
     }
@@ -208,7 +221,8 @@ pub(crate) fn step_read(how: u8) {
 /// (steps, bytes).
 #[cfg(feature = "diagnostics")]
 static STEPS: [[[std::sync::atomic::AtomicU64; 2]; how::N]; crate::host::StepFrom::N] =
-    [const { [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; how::N] }; crate::host::StepFrom::N];
+    [const { [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; how::N] };
+        crate::host::StepFrom::N];
 
 /// Diagnostics: counts a step of `from` of `len` bytes that went `how`.
 #[cfg(feature = "diagnostics")]
@@ -227,7 +241,12 @@ pub(crate) fn steps_line(frames: f64) {
     for from in crate::host::StepFrom::ALL {
         let r: Vec<[f64; 2]> = STEPS[from as usize]
             .iter()
-            .map(|r| [r[0].swap(0, Relaxed) as f64 / frames, r[1].swap(0, Relaxed) as f64 / 1e6 / frames])
+            .map(|r| {
+                [
+                    r[0].swap(0, Relaxed) as f64 / frames,
+                    r[1].swap(0, Relaxed) as f64 / 1e6 / frames,
+                ]
+            })
             .collect();
         let (steps, mb) = r.iter().fold((0.0, 0.0), |(n, b), r| (n + r[0], b + r[1]));
         if steps == 0.0 {
@@ -284,6 +303,25 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
         false
     }
 }
+
+/// `copy_known` into mapped, write-combined upload memory. Small copies
+/// use SSE2 stores to avoid the short `rep movsb` penalty on this memory;
+/// ordinary cached-memory readers keep their existing copy routine.
+pub(crate) fn copy_upload(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        install();
+        // SAFETY: the same spans as copy_known, with the handler installed.
+        unsafe { upload::copy(src, dst, len) }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        copy_known(src, dst, len)
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests;
 
 /// Copies `len` bytes of title memory at `src` to `dst` in place; false if
 /// it did not (the source is not known readable, the runtime is changing

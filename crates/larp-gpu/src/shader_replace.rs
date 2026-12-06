@@ -3,9 +3,11 @@
 //!
 //! The folder ([`folder`]) is `LARP_SHADER_REPLACE=<folder>` when that is
 //! set, else the first that exists of `shader-replace` in the executable's
-//! folder (a distribution's layout) and `..\..\shader-replace` from it (the
-//! build tree: the executable is `target\<target>\<profile>\larp.exe`,
-//! and the build compiles the replacements into `target\shader-replace`).
+//! folder (a distribution's layout), `..\shader-replace` and
+//! `..\..\shader-replace` from it (the build tree: the executable is
+//! `target\<profile>\larp.exe`, or `target\<target>\<profile>\larp.exe`
+//! with `--target`, and the build compiles the replacements into
+//! `target\shader-replace`).
 //! `larp run` and `translate` stop at their start, with the folders
 //! they looked for, when none is found or it cannot be read ([`open`]):
 //! the programs the layer runs are those with their replacements.
@@ -233,7 +235,8 @@ pub(super) fn missing_wide_variants() -> usize {
 
 /// The replacements' folder: `LARP_SHADER_REPLACE` when set (and not
 /// [`switched_off`]), else the
-/// first that exists of `<executable's folder>\shader-replace` and
+/// first that exists of `<executable's folder>\shader-replace`,
+/// `<executable's folder>\..\shader-replace` and
 /// `<executable's folder>\..\..\shader-replace`.
 fn folder() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("LARP_SHADER_REPLACE") {
@@ -241,9 +244,7 @@ fn folder() -> Result<PathBuf, String> {
     }
     let exe = std::env::current_exe()
         .map_err(|e| format!("no replacement shaders: the executable's folder is not known ({e})"))?;
-    let at = exe.parent().unwrap_or(Path::new("."));
-    let looked: Vec<PathBuf> =
-        [Some(at), at.parent().and_then(Path::parent)].into_iter().flatten().map(|d| d.join("shader-replace")).collect();
+    let looked = looked_for(exe.parent().unwrap_or(Path::new(".")));
     looked.iter().find(|d| d.is_dir()).cloned().ok_or_else(|| {
         let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
         format!(
@@ -253,12 +254,27 @@ fn folder() -> Result<PathBuf, String> {
     })
 }
 
+/// The folders [`folder`] tries, in order, for an executable in `at`: its
+/// own `shader-replace` (a distribution's), then `target\shader-replace`
+/// from `target\<profile>` (`cargo build`) and from
+/// `target\<target>\<profile>` (`cargo build --target`).
+fn looked_for(at: &Path) -> Vec<PathBuf> {
+    let dirs = [Some(at), at.parent(), at.parent().and_then(Path::parent)];
+    dirs.into_iter()
+        .flatten()
+        .map(|d| d.join("shader-replace"))
+        .collect()
+}
+
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    // AppleDouble and .DS_Store files are not replacement shaders.
+    let hidden = |p: &Path| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+    let mut paths: Vec<PathBuf> =
+        entries.flatten().map(|e| e.path()).filter(|p| p.is_file() && !hidden(p)).collect();
     paths.sort();
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
@@ -913,4 +929,67 @@ pub(crate) fn report() {
          from the layout), files refused (when the folder was read or at the program's first use), files for \
          programs that do not translate"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looked_for;
+
+    #[test]
+    fn dotfiles_in_the_folder_are_skipped_not_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "larp-shader-replace-dotfiles-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "._002e93a6cc2aa355.compute.dxil",
+            "._002e93a6cc2aa355.compute.views",
+            "._002e93a6cc2aa355.compute.interface",
+            ".DS_Store",
+            // Not a container: still refused, with its line.
+            "0123456789abcdef.compute.dxil",
+        ] {
+            std::fs::write(dir.join(name), b"\x00\x05\x16\x07 not a container").unwrap();
+        }
+        let before = super::REFUSED.load(std::sync::atomic::Ordering::Relaxed);
+        let files = super::read(&dir);
+        let refused = super::REFUSED.load(std::sync::atomic::Ordering::Relaxed) - before;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(files.unwrap().is_empty());
+        assert_eq!(refused, 1, "only the non-container is refused");
+    }
+
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn submerged_transmission_interface_keeps_all_six_samplers() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../shaders/replace/926c46bab3b86bd6.compute.interface");
+        let interface = super::read_interface(&path).unwrap();
+        assert_eq!(interface.group_base, None);
+        assert!(!interface.strides);
+        assert_eq!(interface.samplers, vec![
+            ([0x92, 0x00c00000, 0x14000000, 0], false),
+            ([0x92, 0x00c00000, 0x14500000, 0], false),
+            ([0, 0x00c00000, 0x18500000, 0], false),
+            ([0x1b6, 0x00c00000, 0x18500000, 0], false),
+            ([0x3092, 0x00c00000, 0x18500000, 0], true),
+            ([0x92, 0x00c00000, 0x18500000, 0], false),
+        ]);
+    }
+
+    #[test]
+    fn looks_in_target_shader_replace_from_a_plain_cargo_build() {
+        let looked = looked_for(Path::new(r"C:\repo\target\release"));
+        let want = [
+            r"C:\repo\target\release\shader-replace",
+            r"C:\repo\target\shader-replace",
+            r"C:\repo\shader-replace",
+        ];
+        assert_eq!(looked, want.map(PathBuf::from));
+        // `cargo build --target x86_64-pc-windows-msvc`: two levels up.
+        let with_target = looked_for(Path::new(r"C:\repo\target\x86_64-pc-windows-msvc\release"));
+        assert!(with_target.contains(&PathBuf::from(r"C:\repo\target\shader-replace")));
+    }
 }
