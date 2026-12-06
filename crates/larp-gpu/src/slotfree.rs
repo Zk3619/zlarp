@@ -55,7 +55,7 @@
 //! thread.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 mod queue;
 use queue::Queue;
@@ -65,6 +65,7 @@ use queue::Queue;
 const LIMIT: usize = 65_536;
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
+static HAS_WAITING: AtomicBool = AtomicBool::new(false);
 
 /// `desc_view_pool_free` as it was (`apps/larp` `hooks`), as an address;
 /// 0 until the detour is placed.
@@ -115,6 +116,7 @@ pub fn defer(slot: u64) {
         let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         q.push(slot, frame);
         MOST.fetch_max(q.len() as u64, Relaxed);
+        HAS_WAITING.store(true, Release);
     }
     send();
 }
@@ -141,14 +143,16 @@ mod tests;
 /// lock: ending one takes the registry's lock and makes the host slot.
 pub(crate) fn send() {
     let push = PUSH.load(Relaxed);
-    if push == 0 {
+    if push == 0 || !HAS_WAITING.load(Acquire) {
         return;
     }
     let frame = crate::frame::current();
     let (started, finished) = (crate::host::started(), crate::host::finished());
     let ready = {
         let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        q.take_ready(frame, started, finished, LIMIT)
+        let ready = q.take_ready(frame, started, finished, LIMIT);
+        HAS_WAITING.store(q.len() != 0, Release);
+        ready
     };
     if ready.early > 0 {
         FRAME[EARLY].fetch_add(ready.early, Relaxed);

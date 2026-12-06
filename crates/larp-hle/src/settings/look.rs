@@ -89,7 +89,11 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     ),
     (
         "look.tab.hud",
-        &[("look.section.indicators", &["+perf_overlay", "+advisor"])],
+        &[
+            ("look.section.panels", &["+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"]),
+            ("look.section.panel_small", &["+panel_small_detail"]),
+            ("look.section.indicators", &["+advisor"]),
+        ],
     ),
     (
         "look.tab.memory",
@@ -300,6 +304,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 {
                     menu::change(s, o, None);
                 }
+                if let Item::Start(i) = *item
+                    && super::extra::STARTS[i].key.starts_with("panel_")
+                    && !super::extra::fixed(i)
+                {
+                    super::extra::set(s, i, super::extra::default(i));
+                }
             }
             if list.iter().any(|i| matches!(i, Item::Binding(_))) {
                 if let Err(e) = mouse::reset_defaults() { s.menu.note = Some(e); }
@@ -401,7 +411,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             Some(&Item::Start(i)) => {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
-                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                let to = if act & RESET != 0 { super::extra::default(i) } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 super::extra::set(s, i, to);
             }
             Some(Item::See) => {

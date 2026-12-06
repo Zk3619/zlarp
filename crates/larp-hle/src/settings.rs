@@ -73,7 +73,7 @@ impl Opt {
     fn when(&self, live: bool) -> When {
         match self.def.when {
             _ if matches!(self.def.target, Target::HudPlacement | Target::HudScale)
-                && std::env::var("LARP_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") =>
+                && larp_gpu::hud_layout::virtual_hud() =>
             {
                 if larp_gpu::hud_layout::live() {
                     When::Reset
