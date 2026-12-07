@@ -71,3 +71,9 @@ Two possibilities:
 - The original `src.zip` (`commit 1c2a608`, `GPL-3.0-or-later`) was published by CNF in Fluxer announcements.
 - The [`stock-original`](https://github.com/gamingwithhomie/larp/tree/stock-original) branch is the **exact, unmodified** source archive.
 - Every single line added in our Enhanced Fork (`main`) is public and auditable via GitHub commit diffs. If you never run prebuilt `.exe` binaries from the internet (good security practice!), simply install Rust + Visual Studio C++ Build Tools + Windows SDK and run `cargo build --release -p larp` yourself.
+
+### What changed in the December 7 performance integration?
+
+Community changes through `6ef5191` reduce repeated GPU submission bookkeeping, shader analysis, audio scratch allocation and texture decoding work. DirectStorage retains zlarp's bounded backfill fairness while adding RAM-based automatic decompression limits. These changes passed source-level checks; gameplay FPS, audio quality, GPU validation and Wine behavior still require machine-specific testing. See the [integration report](community-main-6ef5191-2026-12-07.md).
+
+`LARP_WAIT_SPIN_US` is an optional latency experiment, disabled by default. Its polling phase can extend finite wait timeouts. TAA is no longer automatically disabled by an external upscaler; choose the TAA setting explicitly if needed.

@@ -523,7 +523,7 @@
     "setting.subsurface_scatter_quality.label": "Dispersión subsuperficial",
     "setting.sync_interval.about": "Desactivada: no espera al refresco vertical. 1–4: espera ese número de intervalos. VSync puede limitar una tasa de fotogramas sin límite. Desactivada por defecto.",
     "setting.sync_interval.label": "Sincronización vertical",
-    "setting.taa.about": "Antialiasing temporal del juego: 0 lo apaga, más de 0 lo enciende (1 es el del juego).",
+    "setting.taa.about": "Antialiasing temporal del juego: 0 lo apaga, más de 0 lo enciende (1 es el del juego). Por defecto conserva el valor del juego; DLSS, FSR y DittoSR no desactivan este ajuste automáticamente.",
     "setting.taa.label": "Antialiasing temporal",
     "setting.tessellation.about": "Nivel de teselado.",
     "setting.tessellation.label": "Teselado",

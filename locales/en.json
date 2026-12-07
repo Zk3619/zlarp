@@ -522,7 +522,7 @@
     "setting.subsurface_scatter_quality.label": "Subsurface scattering",
     "setting.sync_interval.about": "Off presents without waiting for vertical refresh. Values 1–4 wait that many refresh intervals. Enabled vertical sync can still limit an unlimited frame rate. Default: off.",
     "setting.sync_interval.label": "Vertical sync",
-    "setting.taa.about": "The title's temporal anti-aliasing: 0 turns it off, above 0 on (1 is the title's default).",
+    "setting.taa.about": "The title's temporal anti-aliasing: 0 turns it off, above 0 on (1 is the title's default). Default preserves the title value; DLSS, FSR and DittoSR do not automatically disable this setting.",
     "setting.taa.label": "Temporal anti-aliasing",
     "setting.tessellation.about": "Tessellation level.",
     "setting.tessellation.label": "Tessellation",

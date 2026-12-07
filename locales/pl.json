@@ -521,7 +521,7 @@
     "setting.subsurface_scatter_quality.label": "Rozpraszanie podpow.",
     "setting.sync_interval.about": "Wyłączona: bez oczekiwania na odświeżenie pionowe. 1–4: oczekiwanie przez tyle okresów odświeżania. VSync może ograniczyć nielimitowaną liczbę klatek. Domyślnie wyłączona.",
     "setting.sync_interval.label": "Synchronizacja pionowa",
-    "setting.taa.about": "Czasowe wygładzanie krawędzi gry: 0 wył., >0 wł. (domyślnie 1).",
+    "setting.taa.about": "Czasowe wygładzanie krawędzi gry: 0 wył., >0 wł. (domyślnie 1). Domyślnie zachowuje wartość gry; DLSS, FSR i DittoSR nie wyłączają tego ustawienia automatycznie.",
     "setting.taa.label": "Wygładzanie TAA",
     "setting.tessellation.about": "Poziom teselacji.",
     "setting.tessellation.label": "Teselacja",

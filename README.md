@@ -6,6 +6,8 @@ English · [简体中文](README.zh.md)
 
 This repository supplies the compatibility layer, replacement shaders and the Windows base package's runtime DLLs with a source hash manifest. It includes no proprietary game code or game assets. You need your own game files. This project is not affiliated with or endorsed by the game's developer or publisher.
 
+Community performance changes through `6ef5191` have been adapted with local memory, scheduling and settings safeguards. See the [December 7 integration report](docs/community-main-6ef5191-2026-12-07.md).
+
 ## Integration status
 
 The integration started from these two supplied local snapshots:

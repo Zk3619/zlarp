@@ -522,7 +522,7 @@
     "setting.subsurface_scatter_quality.label": "Yüzey altı saçılım",
     "setting.sync_interval.about": "Kapalı: dikey yenilemeyi beklemez. 1–4: belirtilen sayıda yenileme aralığı bekler. VSync sınırsız kare hızını da sınırlayabilir. Varsayılan: kapalı.",
     "setting.sync_interval.label": "Dikey eşitleme",
-    "setting.taa.about": "Oyunun zamansal kenar yumuşatması: 0 kapalı, >0 açık (varsayılan 1).",
+    "setting.taa.about": "Oyunun zamansal kenar yumuşatması: 0 kapalı, >0 açık (varsayılan 1). Varsayılan, oyunun değerini korur; DLSS, FSR ve DittoSR bu ayarı otomatik kapatmaz.",
     "setting.taa.label": "Zamansal AA (TAA)",
     "setting.tessellation.about": "Mozaikleme (tessellation) seviyesi.",
     "setting.tessellation.label": "Mozaikleme",

@@ -525,7 +525,7 @@
     "setting.subsurface_scatter_quality.label": "Diffusion sous-surf.",
     "setting.sync_interval.about": "Désactivée : aucune attente du rafraîchissement vertical. 1–4 : attend ce nombre d’intervalles. VSync peut limiter une fréquence illimitée. Désactivée par défaut.",
     "setting.sync_interval.label": "Synchronisation verticale",
-    "setting.taa.about": "Anticrénelage temporel du titre : 0 désactivé, >0 activé (1 par défaut).",
+    "setting.taa.about": "Anticrénelage temporel du titre : 0 désactivé, >0 activé (1 par défaut). Par défaut, conserve la valeur du jeu ; DLSS, FSR et DittoSR ne désactivent pas automatiquement ce réglage.",
     "setting.taa.label": "Anticrénelage TAA",
     "setting.tessellation.about": "Niveau de tessellation.",
     "setting.tessellation.label": "Tessellation",

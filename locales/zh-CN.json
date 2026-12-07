@@ -525,7 +525,7 @@
     "setting.subsurface_scatter_quality.label": "次表面散射",
     "setting.sync_interval.about": "关闭时不等待垂直刷新。1～4 表示每帧等待相应的刷新间隔；开启后，即使帧率上限为无限制，也可能受刷新率限制。默认关闭。",
     "setting.sync_interval.label": "垂直同步",
-    "setting.taa.about": "游戏的时间性抗锯齿：0 为关闭，大于 0 为开启（游戏默认 1）。",
+    "setting.taa.about": "游戏的时间性抗锯齿：0 为关闭，大于 0 为开启（游戏默认 1）。“默认”保留游戏值；DLSS、FSR 和 DittoSR 不会自动关闭此设置。",
     "setting.taa.label": "时间性抗锯齿",
     "setting.tessellation.about": "曲面细分级别。",
     "setting.tessellation.label": "曲面细分",

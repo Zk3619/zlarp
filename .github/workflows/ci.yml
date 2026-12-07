@@ -14,6 +14,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  merge_group:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -34,6 +36,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+
+      - name: Validate locale JSON
+        shell: pwsh
+        run: |
+          Get-ChildItem locales/*.json | ForEach-Object {
+            $null = Get-Content -Raw -Encoding utf8 $_.FullName | ConvertFrom-Json -ErrorAction Stop
+          }
 
       - name: Validate release packaging and launchers
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tests/package.Tests.ps1

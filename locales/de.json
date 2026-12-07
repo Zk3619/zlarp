@@ -525,7 +525,7 @@
     "setting.subsurface_scatter_quality.label": "Subsurface Scattering",
     "setting.sync_interval.about": "Aus: keine Wartezeit auf die vertikale Bildaktualisierung. 1–4: entsprechende Anzahl von Aktualisierungsintervallen. VSync kann auch unbegrenzte Bildraten begrenzen. Standard: aus.",
     "setting.sync_interval.label": "Vertikale Synchronisation",
-    "setting.taa.about": "Temporales Anti-Aliasing des Titels: 0 aus, über 0 ein (Standard ist 1).",
+    "setting.taa.about": "Temporales Anti-Aliasing des Titels: 0 aus, über 0 ein (Standard ist 1). Standard behält den Spielwert bei; DLSS, FSR und DittoSR deaktivieren diese Einstellung nicht automatisch.",
     "setting.taa.label": "Temporales AA",
     "setting.tessellation.about": "Tessellation-Stufe.",
     "setting.tessellation.label": "Tessellation",
