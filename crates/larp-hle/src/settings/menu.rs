@@ -898,7 +898,7 @@ fn title_row(page: usize) -> Row {
 fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'static str) {
     let on_off = |v: bool| if v { i18n::text("menu.choice.on").to_owned() } else { i18n::text("menu.choice.off").to_owned() };
     match item {
-        ControlRow::Extra(i) => (mouse::extra_label(i), mouse::extra_choice(i, mouse::extra_value(i)), "now", "PC action profile and movement multipliers; custom action bindings are retained."),
+        ControlRow::Extra(i) => (mouse::extra_label(i), mouse::extra_choice(i, mouse::extra_value(i)), "now", mouse::extra_about(i)),
         ControlRow::ControllerLayout => (i18n::text("controls.layout.label"),
             control_edit_choice_text(item, mouse::controller_layout() as usize), "now", i18n::text("controls.layout.about")),
         ControlRow::Enabled => (
@@ -1212,7 +1212,7 @@ fn show_classic(s: &State) {
     let selected = list.get(at).filter(|&&o| o != STYLE_ROW && o != DISPLAY_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW).map(|&o| &s.opts[o]);
     let mut about = match selected {
         Some(o) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
-        None if matches!(list.get(at), Some(&IMPORT_ROW) | Some(&EXPORT_ROW)) => wrap(super::share::HELP, (COLUMNS - 2) as usize),
+        None if matches!(list.get(at), Some(&IMPORT_ROW) | Some(&EXPORT_ROW)) => wrap(super::share::help(), (COLUMNS - 2) as usize),
         None if list.get(at) == Some(&PRESET_ROW) => wrap(larp_core::i18n::text("look.start.graphics_preset.about"), (COLUMNS - 2) as usize),
         None if style_row => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         None if display_row => wrap(i18n::text("look.start.display_mode.about"), (COLUMNS - 2) as usize),

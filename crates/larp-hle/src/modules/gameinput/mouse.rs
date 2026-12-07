@@ -13,7 +13,7 @@
 //!   click = waypoint, drag = pan, wheel = zoom); it is taken back when the map closes
 
 mod extended;
-pub(crate) use extended::{extra_choice, extra_count, extra_label, extra_value, set_extra, share_snapshot, share_import, effective_sensitivity};
+pub(crate) use extended::{extra_about, extra_choice, extra_count, extra_label, extra_value, set_extra, share_snapshot, share_import, effective_sensitivity};
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};

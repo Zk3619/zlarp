@@ -7,13 +7,15 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-pub(super) const HELP: &str = "Import/export portable settings beside options.ini. Fixed, conflicting and incompatible keys are skipped; preset backups and machine paths are preserved.";
+pub(super) fn help() -> &'static str {
+    larp_core::i18n::text("settings.share.help")
+}
 pub(super) fn label(importing: bool) -> &'static str {
-    if importing {
-        "Import settings"
+    larp_core::i18n::text(if importing {
+        "settings.share.import"
     } else {
-        "Export settings"
-    }
+        "settings.share.export"
+    })
 }
 const MAX_BYTES: u64 = 1 << 20;
 type Values = BTreeMap<String, String>;
@@ -49,7 +51,7 @@ fn menu_valid(k: &str, v: &str) -> bool {
 }
 fn parse(text: &str) -> Result<Import, String> {
     if text.len() as u64 > MAX_BYTES {
-        return Err("Import exceeds 1 MiB".into());
+        return Err(larp_core::i18n::text("settings.share.too_large").into());
     }
     let mut section = String::new();
     let mut all = BTreeMap::<(String, String), String>::new();
@@ -62,11 +64,11 @@ fn parse(text: &str) -> Result<Import, String> {
             section = line[1..line.len() - 1].to_ascii_lowercase();
             continue;
         }
-        let (k, v) = line.split_once('=').ok_or("Malformed settings entry")?;
+        let (k, v) = line.split_once('=').ok_or(larp_core::i18n::text("settings.share.malformed"))?;
         let k = k.trim().to_ascii_lowercase();
         let v = v.trim().to_owned();
         if k.is_empty() || all.insert((section.clone(), k), v).is_some() {
-            return Err("Duplicate or empty import key".into());
+            return Err(larp_core::i18n::text("settings.share.duplicate_key").into());
         }
     }
     let header = |k: &str| {
@@ -74,12 +76,12 @@ fn parse(text: &str) -> Result<Import, String> {
             .map(String::as_str)
     };
     if header("format") != Some("larp-settings") || header("version") != Some("1") {
-        return Err("Unsupported settings format or version".into());
+        return Err(larp_core::i18n::text("settings.share.unsupported_format").into());
     }
     let local = match header("layout") {
         Some("zlarp-semantic-v1") => true,
         None => false,
-        _ => return Err("Unknown controls layout".into()),
+        _ => return Err(larp_core::i18n::text("settings.share.unknown_layout").into()),
     };
     let mut out = Import {
         settings: Values::new(),
@@ -123,7 +125,7 @@ fn community(mut input: Values, skipped: &mut usize) -> Result<Values, String> {
         .unwrap_or("custom".into())
         .to_ascii_lowercase();
     if !["modern", "default", "classic", "custom"].contains(&profile.as_str()) {
-        return Err("Unknown community controls profile".into());
+        return Err(larp_core::i18n::text("settings.share.unknown_profile").into());
     }
     let mut source = Values::new();
     if profile != "custom" {
@@ -166,7 +168,10 @@ fn community(mut input: Values, skipped: &mut usize) -> Result<Values, String> {
             _ => k.as_str(),
         };
         if out.insert(mapped.to_owned(), v).is_some() {
-            return Err(format!("Ambiguous community mapping for {mapped}"));
+            return Err(larp_core::i18n::format(
+                "settings.share.ambiguous_mapping",
+                &[&mapped],
+            ));
         }
     }
     // Explicit values have already been expanded; do not run another local preset.
@@ -182,7 +187,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 fn text(bytes: &Option<Vec<u8>>) -> Result<&str, String> {
     std::str::from_utf8(bytes.as_deref().unwrap_or_default())
-        .map_err(|_| "Destination is not UTF-8; import cancelled".into())
+        .map_err(|_| larp_core::i18n::text("settings.share.destination_encoding").into())
 }
 fn flat(text: &str) -> Values {
     file::File::parse(text)
@@ -198,7 +203,10 @@ pub(super) fn import(s: &mut State, path: &Path) -> Result<String, String> {
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    let incoming = parse(std::str::from_utf8(&bytes).map_err(|_| "Import must be UTF-8")?)?;
+    let incoming = parse(
+        std::str::from_utf8(&bytes)
+            .map_err(|_| larp_core::i18n::text("settings.share.import_encoding"))?,
+    )?;
     let before = read(&s.path)?;
     let mut next = file::File::parse(text(&before)?);
     let mp = super::menu_path(&s.path);
@@ -284,9 +292,9 @@ pub(super) fn import(s: &mut State, path: &Path) -> Result<String, String> {
     for (i, pick) in accepted {
         menu::apply_change(s, i, pick);
     }
-    Ok(format!(
-        "Settings imported; {} incompatible, fixed or conflicting keys skipped",
-        skipped + controls_skipped
+    Ok(larp_core::i18n::format(
+        "settings.share.imported",
+        &[&(skipped + controls_skipped)],
     ))
 }
 pub(super) fn export(s: &State) -> Result<String, String> {
@@ -322,7 +330,10 @@ pub(super) fn export(s: &State) -> Result<String, String> {
     file.write_all(out.as_bytes())
         .and_then(|_| file.sync_all())
         .map_err(|e| e.to_string())?;
-    Ok(format!("Exported {}", path.display()))
+    Ok(larp_core::i18n::format(
+        "settings.share.exported",
+        &[&path.display()],
+    ))
 }
 pub(super) fn action(s: &mut State, importing: bool) {
     s.menu.note = Some(if importing {
@@ -330,20 +341,21 @@ pub(super) fn action(s: &mut State, importing: bool) {
         s.menu.values = Some(menu::values(s));
         let _ = mouse::share_snapshot();
         if start_picker(s.path.parent().map(Path::to_owned)) {
-            "Choose a settings export; conflicting keys will be skipped".into()
+            larp_core::i18n::text("settings.share.choose").into()
         } else {
-            "Cannot open import dialog".into()
+            larp_core::i18n::text("settings.share.unavailable").into()
         }
     } else {
-        export(s).unwrap_or_else(|e| format!("Export failed: {e}"))
+        export(s).unwrap_or_else(|e| larp_core::i18n::format("settings.share.export_failed", &[&e]))
     });
     mouse::discard_motion();
 }
 pub(super) fn finish_pick(s: &mut State, result: Result<Option<PathBuf>, String>) -> String {
     match result {
-        Ok(Some(path)) => import(s, &path).unwrap_or_else(|e| format!("Import failed: {e}")),
-        Ok(None) => "Import cancelled".into(),
-        Err(e) => format!("Import failed: {e}"),
+        Ok(Some(path)) => import(s, &path)
+            .unwrap_or_else(|e| larp_core::i18n::format("settings.share.import_failed", &[&e])),
+        Ok(None) => larp_core::i18n::text("settings.share.cancelled").into(),
+        Err(e) => larp_core::i18n::format("settings.share.import_failed", &[&e]),
     }
 }
 pub(super) fn recover(path: &Path) -> Result<(), String> {
@@ -526,7 +538,9 @@ pub(super) fn start_picker(start: Option<PathBuf>) -> bool {
         .name("larp-import-dialog".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(|| pick_file(owner, start.as_deref()))
-                .unwrap_or_else(|_| Err("the file dialog failed".to_owned()));
+                .unwrap_or_else(|_| {
+                    Err(larp_core::i18n::text("settings.share.unavailable").to_owned())
+                });
             *dialog() = Dialog::Done(result);
         });
     if spawned.is_err() {
@@ -589,7 +603,10 @@ fn pick_file(owner: isize, start: Option<&Path>) -> Result<Option<PathBuf>, Stri
     unsafe {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if init.is_err() {
-            return Err(format!("COM did not start ({init:?})"));
+            return Err(larp_core::i18n::format(
+                "settings.share.com_failed",
+                &[&format!("{init:?}")],
+            ));
         }
         let result = (|| -> windows::core::Result<Option<PathBuf>> {
             let dialog: IFileOpenDialog =
@@ -602,14 +619,23 @@ fn pick_file(owner: isize, start: Option<&Path>) -> Result<Option<PathBuf>, Stri
                     | FOS_FILEMUSTEXIST
                     | FOS_NOCHANGEDIR,
             )?;
-            dialog.SetTitle(w!("Import F10 settings (.ini)"))?;
+            let wide_text = |key: &str| {
+                larp_core::i18n::text(key)
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect::<Vec<_>>()
+            };
+            let title = wide_text("settings.share.dialog_title");
+            let filter = wide_text("settings.share.dialog_filter");
+            let all_files = wide_text("settings.share.dialog_all");
+            dialog.SetTitle(PCWSTR(title.as_ptr()))?;
             let types = [
                 COMDLG_FILTERSPEC {
-                    pszName: w!("Settings (*.ini)"),
+                    pszName: PCWSTR(filter.as_ptr()),
                     pszSpec: w!("*.ini"),
                 },
                 COMDLG_FILTERSPEC {
-                    pszName: w!("All files"),
+                    pszName: PCWSTR(all_files.as_ptr()),
                     pszSpec: w!("*.*"),
                 },
             ];
@@ -646,5 +672,5 @@ fn pick_file(owner: isize, start: Option<&Path>) -> Result<Option<PathBuf>, Stri
 
 #[cfg(not(windows))]
 fn pick_file(_owner: isize, _start: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    Err("no file dialog on this host".to_owned())
+    Err(larp_core::i18n::text("settings.share.unavailable").to_owned())
 }

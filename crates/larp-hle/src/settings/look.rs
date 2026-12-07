@@ -681,8 +681,8 @@ fn view(s: &State) -> View {
         }
     }
     let (help_title, help_text, options, mut notes) = match list.get(at) {
-        Some(&Item::Input(i)) => (mouse::extra_label(i).into(), "PC action profile and movement multipliers; custom action bindings are retained.".into(), (0..mouse::extra_count(i)).map(|j|(mouse::extra_choice(i,j),j==mouse::extra_value(i))).collect(), Vec::new()),
-        Some(&Item::Share(importing)) => (super::share::label(importing).into(), super::share::HELP.into(), Vec::new(), Vec::new()),
+        Some(&Item::Input(i)) => (mouse::extra_label(i).into(), mouse::extra_about(i).into(), (0..mouse::extra_count(i)).map(|j|(mouse::extra_choice(i,j),j==mouse::extra_value(i))).collect(), Vec::new()),
+        Some(&Item::Share(importing)) => (super::share::label(importing).into(), super::share::help().into(), Vec::new(), Vec::new()),
         Some(&Item::Binding(i)) => (
             mouse::CONTROLS[i].label().to_owned(), mouse::CONTROLS[i].about().to_owned(),
             Vec::new(), vec![t("controls.binding.help").to_owned()],

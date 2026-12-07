@@ -289,17 +289,21 @@ fn key(i: usize) -> &'static str {
     }
 }
 pub(crate) fn extra_label(i: usize) -> &'static str {
-    match i {
-        0 => "PC controls profile",
-        1 => "Aim sensitivity multiplier",
-        _ => "Walking speed scale",
-    }
+    larp_core::i18n::lookup(&format!("controls.extra.{}.label", key(i))).expect("controls label")
+}
+pub(crate) fn extra_about(i: usize) -> &'static str {
+    larp_core::i18n::lookup(&format!("controls.extra.{}.about", key(i))).expect("controls description")
 }
 pub(crate) fn extra_count(i: usize) -> usize {
     choices(i).len()
 }
 pub(crate) fn extra_choice(i: usize, j: usize) -> String {
-    choices(i)[j].into()
+    let value = choices(i)[j];
+    if i == 0 {
+        larp_core::i18n::text(&format!("controls.profile.{value}")).into()
+    } else {
+        value.into()
+    }
 }
 pub(crate) fn extra_value(i: usize) -> usize {
     let s = store().lock().unwrap_or_else(|e| e.into_inner());
@@ -321,9 +325,9 @@ pub(crate) fn extra_value(i: usize) -> usize {
 }
 pub(crate) fn set_extra(i: usize, j: usize) -> Result<PathBuf, String> {
     if control_fixed(key(i)) {
-        return Err("This control is fixed by the environment".into());
+        return Err(larp_core::i18n::text("controls.extra.fixed").into());
     }
-    let value = choices(i).get(j).ok_or("Invalid controls choice")?;
+    let value = choices(i).get(j).ok_or(larp_core::i18n::text("controls.extra.invalid"))?;
     mutate_and_save(|s| {
         if i == 0 {
             let old = profile_entries(&s.entries);

@@ -23,7 +23,7 @@
 - **ADS sensitivity multiplier** 在徒步/乘客且实际 aim 通道按住时作用于直接鼠标；前端和驾驶不采用 ADS 倍率。支持左手布局。**Walking speed scale** 只在徒步/乘客的 walk 键按住时缩放移动，菜单导航不缩放。默认倍率均不改变原有操作。
 - 提示继续从当前场景的有效绑定读取，预留拖拽键不会显示为普通动作键。现有受识别 icon movie 的键鼠/手柄动态切换保留；未识别/动画资源没有因此获得完整动态键帽支持，不能宣称所有提示动画已覆盖。
 
-两种菜单可设置 Profile、ADS 和 walk 倍率并重绑三项动作。连续拖拽范围通过 `stick_drag_range` 配置。新动作标签/说明只追加翻译键，简体/繁体使用中文，其余语言暂用英文回退，没有覆盖既有并行翻译；Profile/分享入口及部分帮助仍为英文。完整参数见 [controls 示例](controls.example.ini)、[操作指南](controls-and-input.md) 和 [原生通道清单](native-controller-controls.zh-CN.md)。
+两种菜单可设置 Profile、ADS 和 walk 倍率并重绑三项动作。连续拖拽范围通过 `stick_drag_range` 配置。后续多语言修复已将 PC Profile、ADS/慢走倍率的名称与逐项说明、预设选项、导入导出入口/结果/文件校验提示和原生文件选择器接入现有语言目录。walk 与左右摇杆拖拽的标签/说明补齐全部 9 种语言；经典菜单与新面板共用这些译文。配置键、预设存储值、便携格式及备份保护规则保持原样，底层系统错误保留诊断详情。完整参数见 [controls 示例](controls.example.ini)、[操作指南](controls-and-input.md) 和 [原生通道清单](native-controller-controls.zh-CN.md)。
 
 ## #1576 stamped-prefix 与回收锁
 
@@ -45,3 +45,7 @@
 只提取本任务相对开始工作树的增量，再应用到上述已提交基线。普通源码导出 `../compat-completion-2026-12-07/validation-source/` 用于独立验证，不是 Git worktree 或第二权威仓库。启动/打包、帧率、实时分辨率、GPU 诊断等并行文件保留在原库，不纳入此次提交；重叠设置和 locale 文件只提交本任务增量。
 
 验证源码候选树为 `e4530e78c36487106bb850e43e19361ce1a7d5e9`（最终提交仅再更新评估文档）。工作区 lib/bin 测试 **681 通过、0 失败、28 ignored**；GPU diagnostics 测试 **250 通过、0 失败、14 ignored**。全工作区 all-targets + diagnostics 检查和 `larp` release 构建均通过，原有 dead-code 与链接器提示仍存在。日志保存在上述验证导出目录的 `validation-final-tests.log`、`validation-gpu-diagnostics.log`、`validation-final-check.log`、`validation-release.log`。所有 Cargo 命令使用已核实的 `F:/zlarp-historical-compat-target`；构建脚本的 shader-replace 产物仍位于临时导出自身 target 下，没有迁移到 C 盘。实际游戏、USB/蓝牙控制器共存、失焦/任务切换、飞机/解谜任务与 GPU 验证层压力仍需实机验收，ignored 测试不计通过。
+
+## 多语言跟进（2026-12-07）
+
+在 `46a2e86` 基线上补齐 41 个文本键的 9 语言内容，只提取本轮增量；保留并行翻译及启动/打包、帧率、实时分辨率和 GPU 改动。隔离验证源码树为 `91e620fa17645910e296c30f8b711768fe4da111`，位于 `../localization-followup-2026-12-07/validation-source/`，仅为普通源码导出。`cargo check -p larp-hle --all-targets` 通过；`cargo test -p larp-core -p larp-hle --lib` 为 **225 passed / 6 ignored / 0 failed**，包含语言目录完整性、占位符、菜单翻译、输入释放及设置分享/事务测试。额外核对 41 个文本键的 9 语言非空内容、占位符和 JSON 重复键，确认其余翻译值未改变。沿用 `F:/zlarp-historical-compat-target`；未运行真实游戏内多语言布局或文件选择器验收。
