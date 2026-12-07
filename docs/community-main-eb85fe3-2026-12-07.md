@@ -38,3 +38,7 @@
 - 独立候选 FULL/UPDATE、校验和、备份、配置保留、安装后入口及失败分支打包测试通过。本地并行打包回归失败：新增 `window_topmost = off` 未被其启动脚本接受；保留这些用户排除的并行文件，未将该失败算作通过，也未捆绑修改脚本。
 - 共享 target 曾复用候选目录生成的旧语言表而误报 window_topmost 翻译缺失；核实九语言源码齐全后，限定 `cargo clean -p larp-core --target-dir F:/zlarp-historical-compat-target` 重建通过。未迁移缓存。最终验证使用该既有 target；完整命令、日志 SHA-256 与范围见逐路径清单。
 - 不声称无警告构建；未执行 ignored GPU 用例、实际游戏、NVIDIA/Wine/手柄压力或性能 A/B。GitHub PR API/CI/review/mergeability 未重新采集，原 04:07 快照计数保持原采集含义。
+
+## v1.2.3 完整性更正
+
+上述俄语延期、Polish 未接入及启动打包失败是当时状态，已被[完整性复核与遗漏补齐](community-v1.2.3-coverage-2026-12-07.md)更新。此前不能据此声称完整整合；本轮补齐十语言 catalog、英文复制的控制/预设说明、实际启动入口路径兼容与外置 MFG 查找，并修复打包失败。源码/独立候选/实际组合树和硬件验收范围见新记录。PR API 数量仍是原快照，未重采集。

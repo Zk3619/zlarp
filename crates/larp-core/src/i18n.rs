@@ -219,6 +219,9 @@ mod tests {
         assert_eq!(language_tag("pt"), Some("pt-BR"));
         assert_eq!(language_tag("pt-BR"), Some("pt-BR"));
         assert_eq!(language_tag("pt_BR.UTF-8"), Some("pt-BR"));
+        for tag in ["ru", "ru-RU", "ru_RU.UTF-8", "be-BY", "kk-KZ", "uk-UA"] {
+            assert_eq!(language_tag(tag), Some("ru"));
+        }
         assert_eq!(language_tag("tr-TR"), Some("tr"));
         assert_eq!(language_tag("ZH_cn.UTF-8@Hans"), Some("zh-CN"));
         assert_eq!(language_tag("zh-Hant-TW"), Some("zh-TW"));
@@ -258,6 +261,7 @@ mod tests {
     #[test]
     fn display_width_counts_cjk_double_and_latin_single() {
         assert_eq!(display_width("Settings"), 8);
+        assert_eq!(display_width("Русский"), 7);
         assert_eq!(display_width("Français / Türkçe / Łódź"), 24);
         assert_eq!(display_width("设置 Settings"), 13);
         assert_eq!(display_width("繁體中文"), 8);
@@ -278,9 +282,26 @@ mod tests {
     }
 
     #[test]
+    fn input_help_and_performance_presets_are_translated_not_english_copies() {
+        let english = &CATALOGS[ENGLISH];
+        for locale in CATALOGS.iter().filter(|catalog| catalog.tag != "en") {
+            for &(key, base) in english.messages {
+                if (key.starts_with("control.") && key.ends_with(".about"))
+                    || matches!(key,
+                        "controls.layout.about" | "controls.layout.label"
+                        | "look.start.graphics_preset.label" | "look.start.graphics_preset.about"
+                        | "look.preset.restore" | "look.preset.performance")
+                {
+                    assert_ne!(locale.message(key), Some(base), "{}: untranslated {key}", locale.tag);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_catalog_is_sorted_unique_complete_and_keeps_english_placeholders() {
         let english = &CATALOGS[ENGLISH];
-        assert_eq!(CATALOGS.len(), 9, "expected 9 bundled languages");
+        assert_eq!(CATALOGS.len(), 10, "expected 10 bundled languages");
         let mut seen_names = Vec::<&str>::new();
         for locale in CATALOGS {
             for id in std::iter::once(locale.tag).chain(locale.aliases.iter().copied()) {

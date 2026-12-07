@@ -47,7 +47,7 @@ fn mfg_asked() -> bool {
 
 /// Where an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) is
 /// looked for, in order: `LARP_MFG_UNLOCKER_DLL` alone when set, else the
-/// `mfg` folders.
+/// `mfg` folders, falling back to a `winmm.dll` proxy beside the executable.
 fn mfg_candidates() -> Vec<PathBuf> {
     if let Some(explicit) = std::env::var_os("LARP_MFG_UNLOCKER_DLL")
         .filter(|v| !v.is_empty())
@@ -70,9 +70,15 @@ fn mfg_candidates() -> Vec<PathBuf> {
         dirs.push(local.join("larp").join("mfg-unlocker"));
         dirs.push(local.join("darner").join("mfg-unlocker"));
     }
-    dirs.into_iter()
+    let mut candidates: Vec<_> = dirs.into_iter()
         .flat_map(|dir| [dir.join("winmm.dll"), dir.join("MFGUnlocker.dll")])
-        .collect()
+        .collect();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        candidates.push(bin.join("winmm.dll"));
+    }
+    candidates
 }
 
 /// What MFG Unlocker needs that is not there.
@@ -155,6 +161,12 @@ fn fg_warning(missing: Missing, streamline: Option<&larp_hle::slfg::MissingFile>
     lines.join("\n  ")
 }
 
+/// A missing external DLL must not activate an unsupported GPU's native path.
+fn use_builtin_unlocker(has_dll: bool, explicit_dll: bool, arch: larp_hle::mfg::Arch) -> bool {
+    !has_dll && !explicit_dll
+        && matches!(arch, larp_hle::mfg::Arch::Ada | larp_hle::mfg::Arch::Blackwell)
+}
+
 /// Loads external MFG Unlocker before D3D12 / Streamline initialization when
 /// present (and picks the Streamline backend for it via [`fg_choice`]), or
 /// logs that the built-in native MFG unlocker is active on RTX 40/50.
@@ -165,10 +177,7 @@ pub fn load_mfg() {
     let searched = mfg_candidates();
     let dll = searched.iter().find(|p| p.is_file()).cloned();
     let explicit_dll = std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty());
-    if dll.is_none()
-        && !explicit_dll
-        && matches!(larp_hle::mfg::arch(), larp_hle::mfg::Arch::Ada | larp_hle::mfg::Arch::Blackwell)
-    {
+    if use_builtin_unlocker(dll.is_some(), explicit_dll, larp_hle::mfg::arch()) {
         tracing::info!(
             "LARP_MFG_UNLOCKER=1: built-in native MFG unlocker active (no external mfg\\winmm.dll needed on RTX 40/50)"
         );
@@ -294,6 +303,13 @@ fn load_winmm(host_name: Option<&str>) {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW, LoadLibraryW};
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
+    // An external unlocker owns its proxy dependencies. Loading a second proxy
+    // after it can install a second set of NGX detours.
+    if larp_hle::mfg::external_loaded() {
+        tracing::debug!("mods: winmm loading left to the active external MFG Unlocker");
+        return;
+    }
+
     fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
         s.encode_wide().chain(Some(0)).collect()
     }
@@ -340,6 +356,27 @@ fn load_winmm(_host_name: Option<&str>) {}
 
 #[cfg(test)]
 mod fg_choice_tests {
+    #[test]
+    fn builtin_selection_preserves_explicit_dll_and_gpu_safety() {
+        use larp_hle::mfg::Arch;
+        for arch in [Arch::Ada, Arch::Blackwell] {
+            assert!(super::use_builtin_unlocker(false, false, arch));
+            assert!(!super::use_builtin_unlocker(false, true, arch));
+            assert!(!super::use_builtin_unlocker(true, false, arch));
+        }
+        assert!(!super::use_builtin_unlocker(false, false, Arch::AmpereTuring));
+    }
+
+    #[test]
+    fn proxy_beside_executable_is_last_fallback_unless_explicit() {
+        let candidates = super::mfg_candidates();
+        if let Some(explicit) = std::env::var_os("LARP_MFG_UNLOCKER_DLL").filter(|v| !v.is_empty()) {
+            assert_eq!(candidates, vec![std::path::PathBuf::from(explicit)]);
+        } else {
+            let exe = std::env::current_exe().unwrap();
+            assert_eq!(candidates.last(), Some(&exe.parent().unwrap().join("winmm.dll")));
+        }
+    }
     use super::*;
 
     const LEFT: FgChoice = FgChoice { streamline: false, warn: None };
