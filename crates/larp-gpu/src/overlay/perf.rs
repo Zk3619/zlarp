@@ -183,6 +183,7 @@ mod sampler {
     use std::collections::VecDeque;
     use std::sync::{Mutex, MutexGuard};
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS;
 
     use super::super::{Band, Panel, Row, Span, Tone};
     use crate::hostmem::{Place, Pool};
@@ -325,6 +326,33 @@ mod sampler {
 
     fn gb(bytes: u64) -> f64 {
         bytes as f64 / f64::from(1u32 << 30)
+    }
+
+    /// One short counter query for both resident RAM (including shared pages)
+    /// and private commit. Unlike the private working-set query, this does
+    /// not walk the process's pages on the present thread.
+    fn process_memory() -> [Row; 2] {
+        use windows_sys::Win32::System::ProcessStatus::K32GetProcessMemoryInfo;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: our own process and a structure sized by its cb field.
+        let filled = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) } != 0;
+        process_memory_rows(filled.then_some(&counters))
+    }
+
+    fn process_memory_rows(counters: Option<&PROCESS_MEMORY_COUNTERS>) -> [Row; 2] {
+        [
+            ("RAM", counters.map(|c| c.WorkingSetSize)),
+            ("Commit", counters.map(|c| c.PagefileUsage)),
+        ]
+        .map(|(label, bytes)| {
+            let value = bytes.map_or_else(|| "-".to_owned(), |b| format!("{:.1} GB", gb(b as u64)));
+            line(label, value, Tone::Value)
+        })
     }
 
     /// A size as the pools' rows give it: GB with a decimal from 1 GB on,
@@ -505,16 +533,13 @@ mod sampler {
                     Tone::Value,
                 ));
             }
-            // Memory: the process's committed private memory, labelled
-            // Commit, not RAM: it counts pages committed whether in the PC's
-            // physical memory or not, so it reads above the resident figure
-            // (`crate::host::private_bytes`: one counter, no walk of the
-            // working set on the present thread); the card's own memory in
-            // use, the target the layer aims to stay under
+            // Memory: the process's resident RAM and its private commit on
+            // separate rows (one short counter query, no working-set walk);
+            // the card's own memory in use, the target the layer aims to stay under
             // (`crate::cardmem`) and the budget, then that memory by the
             // layer's pools ([`memory`]); and the PC's memory shared with
             // the card once it is used.
-            rows.push(line("Commit", format!("{:.1} GB", gb(crate::host::private_bytes())), Tone::Value));
+            rows.extend(process_memory());
             if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
                 let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
@@ -542,6 +567,60 @@ mod sampler {
                 ));
             }
             Panel { columns: COLUMNS, rows }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn ram_uses_resident_bytes_and_commit_keeps_committed_bytes() {
+            let counters = PROCESS_MEMORY_COUNTERS {
+                WorkingSetSize: 3 << 29,
+                PagefileUsage: 7 << 29,
+                PeakWorkingSetSize: 20 << 30,
+                PeakPagefileUsage: 30 << 30,
+                ..Default::default()
+            };
+            let rows = process_memory_rows(Some(&counters));
+            let cells: Vec<_> = rows
+                .iter()
+                .map(|row| row.spans.iter().map(|span| span.text.as_str()).collect::<Vec<_>>())
+                .collect();
+            assert_eq!(cells, [["RAM", "1.5 GB"], ["Commit", "3.5 GB"]]);
+        }
+
+        #[test]
+        fn unavailable_memory_is_distinct_from_a_zero_reading() {
+            let unavailable = process_memory_rows(None);
+            assert!(unavailable.iter().all(|row| row.spans[1].text == "-"));
+            let zero = process_memory_rows(Some(&PROCESS_MEMORY_COUNTERS::default()));
+            assert!(zero.iter().all(|row| row.spans[1].text == "0.0 GB"));
+        }
+
+        #[test]
+        fn panel_keeps_ram_and_commit_on_separate_rows() {
+            let s = Sampler {
+                session: 0,
+                last: Instant::now(),
+                times: VecDeque::new(),
+                minute: VecDeque::new(),
+                minute_ms: 0.0,
+                refreshed: None,
+                presents: VecDeque::new(),
+                columns: COLUMNS,
+            };
+            let panel = s.panel().fit(COLUMNS);
+            let labels: Vec<_> = panel
+                .rows
+                .iter()
+                .filter_map(|row| row.spans.first().map(|s| s.text.as_str()))
+                .collect();
+            assert!(
+                labels.windows(2).any(|pair| pair == ["RAM", "Commit"]),
+                "RAM and Commit must both be visible, on adjacent rows: {labels:?}"
+            );
         }
     }
 }
