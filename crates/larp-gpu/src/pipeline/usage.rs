@@ -47,7 +47,9 @@ impl History {
         {
             return Self::default();
         }
-        let mut lines = text.lines();
+        // Keep complete records only, while accepting legacy CRLF files.
+        let complete = text.rfind('\n').map_or(0, |i| i + 1);
+        let mut lines = text[..complete].lines();
         if lines.next() != Some(TAG) {
             return Self::default();
         }
@@ -190,6 +192,21 @@ mod tests {
         assert!(h.keys.contains(&format!("{:032x}", 0)));
         assert!(!h.keys.contains(&format!("{:032x}", 1)));
         assert_eq!(h.order.len(), LIMIT);
+    }
+
+    #[test]
+    fn truncated_journal_suffix_is_not_a_warm_hint() {
+        let dir = std::env::temp_dir().join(format!("zlarp-pso-torn-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let complete = "123456789abcdef0123456789abcdef0";
+        let suffix = "ffffffffffffffffffffffffffffffff";
+        for (newline, tail) in [("\n", suffix), ("\n", &suffix[..16]), ("\r\n", suffix)] {
+            std::fs::write(dir.join(FILE), format!("{TAG}{newline}{complete}{newline}{tail}")).unwrap();
+            let h = History::read(&dir);
+            assert!(h.keys.contains(complete));
+            assert_eq!(h.keys.len(), 1);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

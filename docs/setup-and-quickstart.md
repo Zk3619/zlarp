@@ -26,7 +26,7 @@ Larp\
 ├── controls.ini          (optional — see docs/controls.example.ini)
 ├── game-dir.txt          (created by configure.cmd)
 ├── mods\                 (optional — drop .dll / .asi trainers here)
-├── mfg\                  (optional — drop MFGUnlocker winmm.dll here)
+├── mfg\                  (optional — external winmm.dll / MFGUnlocker.dll; enable LARP_MFG_UNLOCKER=1 and provide the complete Streamline runtime; see environment-variables.md)
 ├── scripts\
 │   └── runtime\
 │       ├── launch.ps1

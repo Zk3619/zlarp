@@ -82,3 +82,9 @@
 已拉取并适配 56e8ad0 → 6ef5191 的 29 个提交、47 个路径。#1549 保留本地 bounded backfill 防饥饿；#1640 quad 异步/常驻接入本地 commit guard；#1585 音频、#1436 3D 纹理、#1769 着色器分析、#1679 替换键、#1629 默认关闭的等待轮询，以及提交/回收热路径已适配。TAA 撤销自动关闭，九语言描述同步。详情和完整历史差异见 [本轮报告](community-main-6ef5191-2026-12-07.md) 与 [逐路径清单](community-main-6ef5191-decisions.json)。
 
 此节记录固定 main 来源的功能适配；未重新获取 GitHub open PR 清单，不把此前 PR inventory 的采集时间或分支合并状态冒充本轮实时状态。实际游戏和硬件验收仍开放。
+
+## 社区 main eb85fe3 新一轮兼容整合
+
+社区由 6ef5191 前进到 eb85fe3：63 提交、63 路径。描述符锁/槽位释放、heap 缓存析构、对象空表快路径、shader cache miss 合并、NVIDIA 采样器顺序、XAsync 终止/结果竞争、输入及诊断已按本地模型适配；复杂面板保持 RAM 与 Commit 分行。部分采样器预热失败额外使用本次运行缓存键。俄语缺本地键而延期，社区 BAT/治理不覆盖本地。历史延期实现继续逐路径保留复核。
+
+独立候选 772 passed / 32 ignored；本地组合树 814 passed / 36 ignored；两者 diagnostics 检查和 Release 通过。独立打包通过，本地并行打包因 window_topmost 未被启动脚本接受而失败，排除文件原样保留。详见[本轮报告](community-main-eb85fe3-2026-12-07.md)及[全历史差异清单](community-main-eb85fe3-decisions.json)。此前 PR API 快照不是本轮实时状态。

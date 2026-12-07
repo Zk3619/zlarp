@@ -249,7 +249,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .or_else(|| text.trim().parse::<u32>().ok()
                 .filter(|r| *r <= 1000).map(f64::from)),
         // One of the option's own values, by its text, or its number; off
-        // also leaves the title's upscaler unhooked
+        // (`off` or `0`) also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
         Target::Upscaler | Target::FrameGenerator => match text.trim() {
             "0" if s.target == Target::Upscaler => Some(0.0),
@@ -1234,4 +1234,5 @@ mod tests {
             assert_eq!(apply(Some(i)), (Some(c.value), Some(TITLE)), "taa {}", c.text);
         }
     }
+
 }

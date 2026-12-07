@@ -7,10 +7,14 @@
 //! - Natural PC GTA keybinds + customizable `controls.ini` beside `larp`
 //! - Auto cursor capture on window click (when in `mnk` mode or no controller used),
 //!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
+//! - In gamepad-only mode, hide the OS cursor only over the client area while
+//!   the game window is foreground; keep title-bar and resize cursors visible
 //! - While captured, the OS cursor is centre-locked (`ClipCursor` 1×1) so relative
 //!   Raw Input look does not stall at the window edges (#1063)
 //! - On the world map the mouse is let go and drives the map (`crate::mapmouse`:
-//!   click = waypoint, drag = pan, wheel = zoom); it is taken back when the map closes
+//!   click = waypoint, drag = pan, wheel = zoom); it is taken back when the map closes.
+//!   With `LARP_MAP_MOUSE=wheel` it stays captured there (no cursor): the wheel
+//!   zooms and the buttons press what they press in play
 
 mod extended;
 pub(crate) use extended::{extra_about, extra_choice, extra_count, extra_label, extra_value, set_extra, share_snapshot, share_import, effective_sensitivity};
@@ -1368,6 +1372,12 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
 // Background/helper windows must not replace the input owner or release its
 // capture. A foreground replacement may take over after the old owner releases.
 #[cfg(any(windows, test))]
+fn should_hide_pad_cursor(message: u32, lparam: isize, foreground: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    message == wm::WM_SETCURSOR && foreground && (lparam as u16) == wm::HTCLIENT as u16
+}
+
+#[cfg(any(windows, test))]
 fn accepts_window_message(current: usize, candidate: usize, foreground: usize, captured: bool) -> bool {
     candidate != 0 && (candidate == current || (!captured && candidate == foreground))
 }
@@ -1443,6 +1453,11 @@ pub fn handle_window_message(
         if CAPTURED.load(Ordering::Relaxed) {
             set_capture(hwnd, false);
         }
+        let foreground = unsafe { wm::GetForegroundWindow() == hwnd };
+        if should_hide_pad_cursor(message, lparam, foreground) {
+            unsafe { wm::SetCursor(std::ptr::null_mut()) };
+            return true;
+        }
         return false;
     }
     if !REGISTERED.load(Ordering::Relaxed) {
@@ -1465,7 +1480,16 @@ pub fn handle_window_message(
     } else {
         crate::mapmouse::is_map_active()
     };
-    if on_map {
+    if on_map && crate::mapmouse::wheel_only() {
+        // Preserve the local input owner, menu/focus handling and capture routing.
+        // Only the wheel goes to the map; other input keeps the normal pad path.
+        if message == wm::WM_MOUSEWHEEL {
+            if crate::mapmouse::on_message(hwnd, message, wparam, lparam) {
+                super::note_kbm_activity();
+            }
+            return false;
+        }
+    } else if on_map {
         let pad_active = super::pad_last_active();
         if CAPTURED.load(Ordering::Relaxed) && !pad_active {
             set_capture(hwnd, false);
@@ -1906,6 +1930,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
     // holding `right_stick_mouse` (Alt) for minigames it stays here.
     let (rx, ry) = if dragging || was_rs_mouse && !rs_mouse_held || !rs_mouse_held && crate::mousehook::camera_live() {
+        (0.0, 0.0)
+    } else if crate::mapmouse::wheel_only() && MAP_OPEN_HINT.load(Ordering::Relaxed) {
+        // On the map with `LARP_MAP_MOUSE=wheel` the mouse moves nothing.
         (0.0, 0.0)
     } else {
         smooth_mouse_stick(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed))

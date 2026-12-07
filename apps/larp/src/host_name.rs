@@ -66,9 +66,9 @@ fn rename_main_module(_name: &str) -> Option<()> {
 
 /// Keeps the main module under `LARP_HOST_NAME` until dropped (see `apply`).
 pub struct Guard {
+    /// Held for its drop, which restores the main module's name.
     #[cfg(windows)]
-    #[expect(dead_code, reason = "held for its Drop implementation")]
-    renamed: Option<imp::Renamed>,
+    _renamed: Option<imp::Renamed>,
     name: Option<String>,
 }
 
@@ -89,7 +89,7 @@ pub fn apply() -> Guard {
     let Some(name) = configured() else {
         return Guard {
             #[cfg(windows)]
-            renamed: None,
+            _renamed: None,
             name: None,
         };
     };
@@ -102,7 +102,7 @@ pub fn apply() -> Guard {
     Guard {
         name: renamed.is_some().then_some(name),
         #[cfg(windows)]
-        renamed,
+        _renamed: renamed,
     }
 }
 

@@ -74,6 +74,14 @@ Two possibilities:
 
 ### What changed in the December 7 performance integration?
 
-Community changes through `6ef5191` reduce repeated GPU submission bookkeeping, shader analysis, audio scratch allocation and texture decoding work. DirectStorage retains zlarp's bounded backfill fairness while adding RAM-based automatic decompression limits. These changes passed source-level checks; gameplay FPS, audio quality, GPU validation and Wine behavior still require machine-specific testing. See the [integration report](community-main-6ef5191-2026-12-07.md).
+Community changes through `eb85fe3` reduce repeated GPU submission bookkeeping, shader analysis, audio scratch allocation and texture decoding work. DirectStorage retains zlarp's bounded backfill fairness while adding RAM-based automatic decompression limits. These changes passed source-level checks; gameplay FPS, audio quality, GPU validation and Wine behavior still require machine-specific testing. See the [integration report](community-main-eb85fe3-2026-12-07.md).
 
 `LARP_WAIT_SPIN_US` is an optional latency experiment, disabled by default. Its polling phase can extend finite wait timeouts. TAA is no longer automatically disabled by an external upscaler; choose the TAA setting explicitly if needed.
+
+
+- **If an NVIDIA device-removal crash persists after correcting the shader heap:** follow the [D3D12 device-removal diagnostics](troubleshooting-and-crashes.md#2-detailed-fixes-for-common-errors). `LARP_D3D12_DRED=1` requests command-list breadcrumbs and faulting GPU addresses where the driver provides them. In older logs, `no breadcrumbs (0x887A0004)` means DRED data was unavailable; it is not necessarily the device-removal reason.
+
+---
+
+### 9. Can I disable lens flares or the vignette effect?
+There is currently no confirmed setting that disables the title's vignette or lens-flare effects. The settings menu exposes an **Untested** option named **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`); its description says it divides the flare resolution by a power of two. This is a resolution control, not an on/off switch, and the project marks it untested, so it is not a verified fix for HDR or frame-generation artifacts. If you experiment with it, change only this value at a time and restore the original value if the image gets worse. For a useful bug report, include the Larp build, GPU/driver, HDR state, frame-generation mode, and a comparison with HDR or frame generation disabled.
