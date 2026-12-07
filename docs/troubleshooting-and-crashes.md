@@ -164,3 +164,7 @@ If your issue isn't solved above, bundle your logs with the following steps. The
    - Whether you launched **`series-s.cmd`** or **`series-x.cmd`**
 
 A log saying `host GPU has no mesh shaders (or no shader model 6.6)` identifies a missing pipeline capability. Reinstalling textures cannot add a D3D12 hardware feature. Distinguish this from corrupted assets using the actual adapter and driver capabilities.
+
+## zlarp DXR startup check (0d5e92c compatibility)
+
+A device with no DXR now stops during GPU creation with exit code 78 and `host device: unsupported GPU` in the log. `LARP_ALLOW_NO_RT=1` is an explicit diagnostic bypass, with host ray tracing disabled; 3D gameplay may stall or crash. DXR tier 1.0 starts with a warning and host RT off; tier 1.1 is required for host RT. Under Wine, inspect vkd3d-proton's reported capabilities and any `VKD3D_CONFIG=nodxr` setting. Clearing caches cannot add missing GPU features.

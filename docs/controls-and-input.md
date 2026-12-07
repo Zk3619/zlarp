@@ -99,3 +99,9 @@ Enhanced `larp.exe` loads `.dll` and `.asi` mods natively at startup — no `xin
 ### Wheel-only map mouse
 
 `LARP_MAP_MOUSE=wheel` keeps mouse capture on the map and uses wheel notches for trigger-based zoom. Keyboard navigation and the normal pad button mappings remain available; direct mouse pan/click gestures are disabled in this mode. Focus loss, F10 and active-controller transitions still use the local input router and release rules. USB/Bluetooth and real game map behavior require runtime acceptance.
+
+## zlarp live DualSense settings (0d5e92c compatibility)
+
+F10 → Controls adds adaptive-trigger intensity (Strong/Medium/Weak/Off), lightbar (Dynamic/Off/Blue/Red/Amber/Magenta/White), USB haptics and gain. All labels and descriptions are translated into the ten supported UI languages. These use the local settings save/import transaction and respect environment locks. Haptics changes require restart if the native audio hook is unavailable; USB actuator audio does not work over Bluetooth. Existing controller/keyboard routing and focus ownership remain in place.
+
+F10 closing now waits for held menu inputs to be released and ignores neutral-stick drift before handing control back. Mouse capture is restored only after observing an open→closed menu transition, with focus/map/suspension checks. Real controller and game verification remains required.

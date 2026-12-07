@@ -86,7 +86,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
             ("look.section.camera", &["first_person", "+keyboard_driving", "+vehicle_auto_center"]),
-            ("look.section.pad", &["+prompts", "+ds_triggers"]),
+            ("look.section.pad", &["+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
         ],
     ),
     (
@@ -1700,6 +1700,32 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_layout_and_start_choices_have_localized_messages() {
+        let require = |key: &str| {
+            assert!(
+                larp_core::i18n::lookup(key).is_some_and(|text| !text.trim().is_empty()),
+                "missing menu translation: {key}"
+            );
+        };
+        for &(tab, sections) in LAYOUT {
+            require(tab);
+            for &(section, _) in sections {
+                require(section);
+            }
+        }
+        for option in super::super::extra::STARTS {
+            for suffix in ["label", "about"] {
+                require(&format!("look.start.{}.{suffix}", option.key));
+            }
+            for &(_, text) in option.values {
+                if text.starts_with("look.") || text.starts_with("menu.") {
+                    require(text);
+                }
+            }
+        }
+    }
 
     #[test]
     fn untested_tabs() {

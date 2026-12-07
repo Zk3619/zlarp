@@ -85,3 +85,7 @@ Community changes through `eb85fe3` reduce repeated GPU submission bookkeeping, 
 
 ### 9. Can I disable lens flares or the vignette effect?
 There is currently no confirmed setting that disables the title's vignette or lens-flare effects. The settings menu exposes an **Untested** option named **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`); its description says it divides the flare resolution by a power of two. This is a resolution control, not an on/off switch, and the project marks it untested, so it is not a verified fix for HDR or frame-generation artifacts. If you experiment with it, change only this value at a time and restore the original value if the image gets worse. For a useful bug report, include the Larp build, GPU/driver, HDR state, frame-generation mode, and a comparison with HDR or frame generation disabled.
+
+## DXR capability and current community compatibility
+
+zlarp requires DXR tier 1.1 for host ray tracing. Tier 1.0 runs with a warning and host RT disabled; a device reporting no DXR stops with exit 78 unless `LARP_ALLOW_NO_RT=1` explicitly bypasses the check. The bypass is for diagnosis and does not establish playable support. New performance options remain opt-in where documented; see [the 0d5e92c integration record](community-main-0d5e92c-2026-12-07.md) for actual coverage and tests.

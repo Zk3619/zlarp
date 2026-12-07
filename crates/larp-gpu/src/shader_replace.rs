@@ -303,7 +303,12 @@ fn folder() -> Result<PathBuf, String> {
 /// from `target\<profile>` (`cargo build`) and from
 /// `target\<target>\<profile>` (`cargo build --target`).
 fn looked_for(at: &Path) -> Vec<PathBuf> {
-    let dirs = [Some(at), at.parent(), at.parent().and_then(Path::parent)];
+    let parent = at.parent();
+    let is_triple = parent.and_then(Path::file_name).is_some_and(|n| {
+        let n = n.to_string_lossy();
+        n.contains("-pc-windows-") || n.contains("-unknown-linux-") || n.contains("-apple-darwin")
+    });
+    let dirs = [Some(at), parent.filter(|_| !is_triple), at.parent().and_then(Path::parent)];
     dirs.into_iter()
         .flatten()
         .map(|d| d.join("shader-replace"))
@@ -1219,6 +1224,15 @@ mod tests {
         assert!(with_target.contains(&PathBuf::from(r"C:\repo\target\shader-replace")));
     }
 
+    #[test]
+    fn stale_target_triple_folder_is_skipped_but_custom_target_root_is_kept() {
+        let root = Path::new("custom-output");
+        let explicit = root.join("x86_64-pc-windows-msvc").join("release");
+        assert_eq!(looked_for(&explicit), vec![explicit.join("shader-replace"), root.join("shader-replace")]);
+        let plain = root.join("release");
+        assert_eq!(looked_for(&plain)[1], root.join("shader-replace"));
+    }
+
     use super::{NvidiaShadowPolicy, nvidia_shadow_policy};
 
     #[test]
@@ -1240,7 +1254,7 @@ mod tests {
         // `--target x86_64-pc-windows-msvc`: target\<target>\release\larp.exe,
         // two levels up, as before.
         let explicit = target.join("x86_64-pc-windows-msvc").join("release");
-        assert_eq!(super::looked_for(&explicit)[2], target.join("shader-replace"));
+        assert_eq!(super::looked_for(&explicit)[1], target.join("shader-replace"));
     }
 
     #[test]

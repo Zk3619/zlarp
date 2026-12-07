@@ -72,8 +72,7 @@ macro_rules! once {
 
 /// Whether a backend value selects Streamline (or its `sl` alias).
 fn is_streamline_backend(value: &str) -> bool {
-    let value = value.trim();
-    value.eq_ignore_ascii_case("streamline") || value.eq_ignore_ascii_case("sl")
+    matches!(larp_core::switch::word_in("LARP_FG_BACKEND", Some(std::ffi::OsStr::new(value)), &["ngx", "streamline", "sl"]), Some("streamline" | "sl"))
 }
 
 /// Whether DLSS frame generation goes through Streamline: only with

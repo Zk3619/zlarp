@@ -23,6 +23,14 @@ impl<T> UploadQueue<T> {
         self.pending.push(value);
     }
 
+    pub(super) fn last_mut(&mut self) -> Option<&mut T> {
+        self.pending.last_mut()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     pub(super) fn take(&mut self) -> Vec<T> {
         std::mem::replace(&mut self.pending, std::mem::take(&mut self.spare))
     }

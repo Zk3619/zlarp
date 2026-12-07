@@ -148,3 +148,11 @@ Larp does not require an external launcher, but if you want to build and launch 
 4. Note that when launching outside `Larp\bin\`, you must also point `LARP_SHADER_REPLACE`, `LARP_DLSS_PATH`, and `LARP_FSR_PATH` to the folders from the Larp runtime package.
 
 When no stream budget is explicitly configured, cards below 10 GiB dedicated VRAM automatically use one third of the smaller physical VRAM/process budget, aligned to 64 KiB. An 8 GiB card with sufficient process budget therefore gets about 2731 MiB; a configured 2500 MiB remains an explicit choice.
+
+## zlarp MFG and Streamline compatibility
+
+For an external MFG Unlocker, use `LARP_MFG_UNLOCKER=1` (or an explicit `LARP_MFG_UNLOCKER_DLL`), provide the Streamline DLL set, and choose DLSS frame generation. When the backend is unset, a successfully loaded external unlocker plus available Streamline files can select Streamline automatically; an explicit `LARP_FG_BACKEND=ngx|streamline|sl` wins. Review startup logs for the selected backend and missing files. Configure shell variables before launch or use the supported F10 startup settings; local launcher/config precedence is documented separately.
+
+Keep `sl.interposer.dll`, `sl.common.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll` and `nvngx_dlssg.dll` together in `LARP_STREAMLINE_DIR` or a discovered streamline/dlss directory. The Super Resolution model `nvngx_dlss.dll` may remain in `LARP_DLSS_PATH`, which is also supplied as a model/plugin search path. External unlockers have their own menu (commonly Backspace), where they may control the multiplier.
+
+The built-in unlocker retains zlarp's actual adapter/LUID, Ada/Blackwell, model/provider and safe multiplier checks. The presence of winmm.dll or an external menu does not prove that a requested multiplier works. RTX 20/30 external detours can interfere with Super Resolution even when Streamline FG works; DLL/driver and hardware acceptance remains open. This guide does not promise unrestricted 2x–6x support on every NVIDIA card.

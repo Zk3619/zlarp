@@ -1379,10 +1379,13 @@ pub fn render_phases_create(blake3_hex: &str, base: usize) {
             &PHASES_CREATE,
         )
     } {
-        Ok(()) => tracing::debug!(
-            "hook: frame_render_phases_create at title+{:#x} (held until every pipeline is made)",
-            f.rva
-        ),
+        Ok(()) => {
+            larp_hle::modules::d3d12x::render_phases_hooked();
+            tracing::debug!(
+                "hook: frame_render_phases_create at title+{:#x} (held until every pipeline is made)",
+                f.rva
+            )
+        },
         Err(e) => tracing::warn!(
             "hook: frame_render_phases_create at title+{:#x} not placed: {e}; {WITHOUT}",
             f.rva
