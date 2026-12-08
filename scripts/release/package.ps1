@@ -9,7 +9,9 @@ param(
     [ValidateSet('Both', 'FULL', 'UPDATE')][string]$Package = 'Both',
     [string]$OutputDirectory,
     [string]$ExecutablePath,
-    [string]$ShaderDirectory
+    [string]$ShaderDirectory,
+    # Defaults to <repo>/packaging (private submodule). Tests may pass a fixture tree.
+    [string]$PackagingRoot
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -78,11 +80,16 @@ foreach ($file in $shaderFiles) {
     $relative = $file.FullName.Substring($ShaderDirectory.TrimEnd('\').Length + 1).Replace('\', '/')
     $shared["Larp/bin/shader-replace/$relative"] = $file.FullName
 }
+if (-not $PackagingRoot) { $PackagingRoot = Join-Path $root 'packaging' }
+$PackagingRoot = [IO.Path]::GetFullPath($PackagingRoot)
+$runtimeManifestPath = Join-Path $PackagingRoot 'windows\runtime-manifest.json'
+if (-not (Test-Path -LiteralPath $runtimeManifestPath -PathType Leaf)) {
+    throw "Missing packaging runtime manifest: $runtimeManifestPath. Run git submodule update --init and git lfs pull in packaging/, or pass -PackagingRoot."
+}
 $shared['Larp/controls.example.ini'] = Join-Path $root 'docs\controls.example.ini'
 $shared['Larp/LICENSE'] = Join-Path $root 'LICENSE'
-$shared['Larp/RUNTIME-NOTICE.md'] = Join-Path $root 'packaging\windows\RUNTIME-NOTICE.md'
+$shared['Larp/RUNTIME-NOTICE.md'] = Join-Path $PackagingRoot 'windows\RUNTIME-NOTICE.md'
 
-$runtimeManifestPath = Join-Path $root 'packaging\windows\runtime-manifest.json'
 $shared['Larp/runtime-manifest.json'] = $runtimeManifestPath
 $runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw | ConvertFrom-Json
 $runtime = [ordered]@{}
@@ -90,7 +97,7 @@ foreach ($file in $runtimeManifest.files) {
     if ($file.path -notmatch '^bin/(D3D12|dlss|fsr|streamline)/[^/]+\.dll$|^bin/(msvcp140|vcruntime140|vcruntime140_1)\.dll$|^bin/xess/[^/]+$|^bin/anr/dlssg/.+$') {
         throw "Unexpected runtime manifest path: $($file.path)"
     }
-    $path = Join-Path $root "packaging\windows\runtime\$($file.path)"
+    $path = Join-Path $PackagingRoot "windows\runtime\$($file.path)"
     if ((Get-Item -LiteralPath $path).Length -ne $file.bytes -or
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $file.sha256) {
         throw "Runtime asset differs from runtime-manifest.json: $path"
@@ -193,7 +200,7 @@ try {
         foreach ($name in $shared.Keys) { $files[$name] = $shared[$name] }
         if ($kind -eq 'FULL') {
             foreach ($name in $runtime.Keys) { $files[$name] = $runtime[$name] }
-            $files['Larp/options.ini'] = Join-Path $root 'packaging\windows\options.ini'
+            $files['Larp/options.ini'] = Join-Path $PackagingRoot 'windows\options.ini'
         }
         $records = @()
         $output = $outputs[$index]

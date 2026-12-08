@@ -20,8 +20,45 @@ function Entry-Hash($Entry) {
     try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
     finally { $hash.Dispose(); $stream.Dispose() }
 }
+function New-FixturePackaging([string]$Dir) {
+    # Tiny stand-in for the private packaging submodule so public CI does not need LFS secrets.
+    $required = @(
+        'bin/D3D12/D3D12Core.dll', 'bin/D3D12/d3d12SDKLayers.dll',
+        'bin/dlss/nvngx_dlss.dll', 'bin/dlss/nvngx_dlssd.dll', 'bin/dlss/nvngx_dlssg.dll',
+        'bin/dlss/nvngx_dlssnr.dll', 'bin/dlss/nvngxruntime.dll',
+        'bin/fsr/amd_fidelityfx_loader_dx12.dll', 'bin/fsr/amd_fidelityfx_framegeneration_dx12.dll',
+        'bin/fsr/amd_fidelityfx_upscaler_dx12.dll', 'bin/msvcp140.dll', 'bin/vcruntime140.dll', 'bin/vcruntime140_1.dll',
+        'bin/streamline/sl.interposer.dll', 'bin/streamline/sl.common.dll', 'bin/streamline/sl.dlss.dll',
+        'bin/streamline/sl.dlss_g.dll', 'bin/streamline/sl.reflex.dll', 'bin/streamline/sl.pcl.dll',
+        'bin/xess/libxess_fg.dll', 'bin/xess/libxell.dll', 'bin/anr/dlssg/anr_fg.dll'
+    )
+    $records = @()
+    foreach ($rel in $required) {
+        $path = Join-Path $Dir ('windows\runtime\' + ($rel -replace '/', '\'))
+        New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+        $bytes = [Text.Encoding]::ASCII.GetBytes("fixture:$rel")
+        [IO.File]::WriteAllBytes($path, $bytes)
+        $records += [ordered]@{
+            path = $rel
+            bytes = $bytes.Length
+            sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
+    New-Item -ItemType Directory -Path (Join-Path $Dir 'windows') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $Dir 'windows\RUNTIME-NOTICE.md'), "fixture RUNTIME-NOTICE`n")
+    [IO.File]::WriteAllText((Join-Path $Dir 'windows\options.ini'), "stream_budget = default`nblock_ime = on`n")
+    $manifest = [ordered]@{
+        source = 'package-test-fixture'
+        source_sha256 = ('0' * 64)
+        files = $records
+    }
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText((Join-Path $Dir 'windows\runtime-manifest.json'),
+        (($manifest | ConvertTo-Json -Depth 6) + "`n"), $utf8)
+}
 try {
-    New-Item -ItemType Directory -Path "$work\shaders\heap-2097152", "$work\empty", "$work\game folder" -Force | Out-Null
+    New-Item -ItemType Directory -Path "$work\shaders\heap-2097152", "$work\empty", "$work\game folder", "$work\packaging" -Force | Out-Null
+    New-FixturePackaging "$work\packaging"
     [IO.File]::WriteAllText("$work\larp.exe", 'fixture executable - never run')
     [IO.File]::WriteAllText("$work\shaders\0123456789abcdef.compute.dxil", 'fixture shader')
     [IO.File]::WriteAllText("$work\shaders\heap-2097152\0123456789abcdef.compute.dxil", 'wide heap shader')
@@ -29,6 +66,7 @@ try {
     [IO.File]::WriteAllText("$work\shaders\ignore.tmp", 'must not ship')
     [IO.File]::WriteAllText("$work\game folder\game_scarlett_master.exe", 'fixture game - never run')
     $packager = Join-Path $root 'scripts\release\package.ps1'
+    $packaging = "$work\packaging"
     # Missing build outputs must stop packaging with an actionable build hint.
     foreach ($case in @(
         @{ ExecutablePath = "$work\missing.exe"; ShaderDirectory = "$work\shaders"; Error = 'Missing release executable:*' },
@@ -38,7 +76,8 @@ try {
         $failed = $false
         try {
             & $packager -Version '1.2.0-test' -ExecutablePath $case.ExecutablePath `
-                -ShaderDirectory $case.ShaderDirectory -OutputDirectory "$work\missing-output"
+                -ShaderDirectory $case.ShaderDirectory -OutputDirectory "$work\missing-output" `
+                -PackagingRoot $packaging
         } catch {
             $failed = $_.Exception.Message -like $case.Error -and
                 $_.Exception.Message.Contains('Build first: run .\scripts\build\build.ps1')
@@ -48,7 +87,7 @@ try {
     }
     foreach ($version in @('1.2.3-test', '1.2.4-test')) {
         & $packager -Version $version -ExecutablePath "$work\larp.exe" `
-            -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+            -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output" -PackagingRoot $packaging
     }
     $previousNames = @{}
     $firstPackageDirectory = $null
@@ -113,7 +152,8 @@ try {
     }
     # Repack the same version twice, preserving every previous ZIP and checksum.
     foreach ($count in @(2, 3)) {
-        & $packager -Version '1.2.4-test' -Package UPDATE -ExecutablePath "$work\larp.exe" -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+        & $packager -Version '1.2.4-test' -Package UPDATE -ExecutablePath "$work\larp.exe" `
+            -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output" -PackagingRoot $packaging
         $backups = @(Get-ChildItem "$work\output" -Directory -Filter '*-bak')
         Assert ($backups.Count -eq $count) 'Repeated packaging reused a backup directory'
         Assert ([IO.File]::ReadAllText("$work\output\keep.txt") -eq 'unrelated output') 'Unrelated file moved'
@@ -126,18 +166,22 @@ try {
         }
     }
     $failed = $false
-    try { & $packager -Version '1.2.5-test' -Package UPDATE -ExecutablePath "$work\larp.exe" -ShaderDirectory "$work\empty" -OutputDirectory "$work\output" }
+    try {
+        & $packager -Version '1.2.5-test' -Package UPDATE -ExecutablePath "$work\larp.exe" `
+            -ShaderDirectory "$work\empty" -OutputDirectory "$work\output" -PackagingRoot $packaging
+    }
     catch { $failed = $_.Exception.Message -like '*No compiled replacement shaders*' }
     Assert $failed 'Empty shader set accepted'
     Assert (@(Get-ChildItem "$work\output" -Directory -Filter '*-bak').Count -eq 3) 'Failed validation moved existing releases'
     Assert (Test-Path "$work\output\zlarp-v1.2.4-test-windows-nvidia-UPDATE.zip") 'Failed validation removed current release'
     Assert (-not (Test-Path "$work\output\zlarp-v1.2.5-test-windows-nvidia-UPDATE.zip")) 'Failed package left a ZIP'
     # Single-kind output and v-prefixed versions must use the same version everywhere.
-    & $packager -Version 'v1.2.5-test' -Package UPDATE -ExecutablePath "$work\larp.exe" -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+    & $packager -Version 'v1.2.5-test' -Package UPDATE -ExecutablePath "$work\larp.exe" `
+        -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output" -PackagingRoot $packaging
     Assert (Test-Path "$work\output\zlarp-v1.2.5-test-windows-nvidia-UPDATE.zip") 'Single UPDATE / version normalization failed'
     # Optional -Rc / -Gpu attachments: rc.n in the version, amd or omitted vendor segment.
     & $packager -Version '1.2.6' -Rc 1 -Gpu amd -Package UPDATE -ExecutablePath "$work\larp.exe" `
-        -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+        -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output" -PackagingRoot $packaging
     $rcAmd = "$work\output\zlarp-v1.2.6-rc.1-windows-amd-UPDATE.zip"
     Assert (Test-Path $rcAmd) 'Rc + amd naming failed'
     $rcZip = [IO.Compression.ZipFile]::OpenRead($rcAmd)
@@ -146,7 +190,7 @@ try {
         Assert ($rcManifest.version -eq '1.2.6-rc.1' -and $rcManifest.gpu -eq 'amd') 'Rc/amd manifest mismatch'
     } finally { $rcZip.Dispose() }
     & $packager -Version '1.2.7' -Rc 2 -Gpu '' -Package UPDATE -ExecutablePath "$work\larp.exe" `
-        -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+        -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output" -PackagingRoot $packaging
     $rcPlain = "$work\output\zlarp-v1.2.7-rc.2-windows-UPDATE.zip"
     Assert (Test-Path $rcPlain) 'Rc without GPU segment failed'
     $plainZip = [IO.Compression.ZipFile]::OpenRead($rcPlain)
@@ -158,7 +202,7 @@ try {
     $failed = $false
     try {
         & $packager -Version '1.2.8-rc.1' -Rc 2 -Package UPDATE -ExecutablePath "$work\larp.exe" `
-            -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+            -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output" -PackagingRoot $packaging
     } catch { $failed = $_.Exception.Message -like '*already includes a prerelease*' }
     Assert $failed 'Combined Version prerelease and -Rc was accepted'
 

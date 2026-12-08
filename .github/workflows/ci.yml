@@ -44,6 +44,7 @@ jobs:
             $null = Get-Content -Raw -Encoding utf8 $_.FullName | ConvertFrom-Json -ErrorAction Stop
           }
 
+      # Uses an in-test packaging fixture; does not require the private packaging submodule / LFS.
       - name: Validate release packaging and launchers
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tests/package.Tests.ps1
 
