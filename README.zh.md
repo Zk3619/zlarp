@@ -67,7 +67,7 @@ Copy-Item .\target\release\larp.exe 'D:\Larp\bin\larp.exe' -Force
 Copy-Item .\target\shader-replace\* 'D:\Larp\bin\shader-replace\' -Recurse -Force
 ```
 
-基础包运行库现维护在 `packaging/windows/runtime/`，附带来源及哈希清单。可直接从本仓库构建并打包完整发布包与更新包，包含配套[启动入口](scripts/launchers/README.md)：
+基础包运行库位于私有 Git 子模块 `packaging/`（[Zk3619/zlarp-runtime](https://github.com/Zk3619/zlarp-runtime)，Git LFS）。请使用 `--recurse-submodules` 克隆，并在 `packaging/` 内执行 `git lfs install` 与 `git lfs pull`。可直接从本仓库构建并打包完整发布包与更新包，包含配套[启动入口](scripts/launchers/README.md)：
 
 ```powershell
 .\scripts\build\build.ps1

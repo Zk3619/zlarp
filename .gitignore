@@ -13,8 +13,8 @@ target/
 *.lib
 *.dll
 
-# The base runtime DLLs are maintained as repository assets.
-!/packaging/windows/runtime/bin/**/*.dll
+# Windows runtime binaries live in the private packaging submodule
+# (https://github.com/Zk3619/zlarp-runtime) via Git LFS — not in this public tree.
 
 # Release packages and checksums
 dist/

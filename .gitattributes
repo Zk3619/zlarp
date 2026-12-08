@@ -6,4 +6,3 @@ crates/larp-gpu/src/shader_cache.rs text eol=lf
 # Windows launchers are installed verbatim in release archives.
 scripts/**/*.bat text eol=crlf
 scripts/**/*.cmd text eol=crlf
-packaging/**/*.dll binary

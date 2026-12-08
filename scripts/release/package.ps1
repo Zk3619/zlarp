@@ -100,6 +100,7 @@ foreach ($file in $runtimeManifest.files) {
 }
 foreach ($required in @('bin/D3D12/D3D12Core.dll', 'bin/D3D12/d3d12SDKLayers.dll',
         'bin/dlss/nvngx_dlss.dll', 'bin/dlss/nvngx_dlssd.dll', 'bin/dlss/nvngx_dlssg.dll',
+        'bin/dlss/nvngx_dlssnr.dll', 'bin/dlss/nvngxruntime.dll',
         'bin/fsr/amd_fidelityfx_loader_dx12.dll', 'bin/fsr/amd_fidelityfx_framegeneration_dx12.dll',
         'bin/fsr/amd_fidelityfx_upscaler_dx12.dll', 'bin/msvcp140.dll', 'bin/vcruntime140.dll', 'bin/vcruntime140_1.dll',
         'bin/streamline/sl.interposer.dll', 'bin/streamline/sl.common.dll', 'bin/streamline/sl.dlss.dll',

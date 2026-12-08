@@ -67,7 +67,10 @@ Copy-Item .\target\release\larp.exe 'D:\Larp\bin\larp.exe' -Force
 Copy-Item .\target\shader-replace\* 'D:\Larp\bin\shader-replace\' -Recurse -Force
 ```
 
-The base package's runtime DLLs are maintained in `packaging/windows/runtime/` with a hash manifest. Create complete and update release ZIPs, including the [launchers](scripts/launchers/README.md), from this checkout:
+The base package's runtime DLLs live in the private Git submodule `packaging/`
+([Zk3619/zlarp-runtime](https://github.com/Zk3619/zlarp-runtime), Git LFS). Clone with
+`--recurse-submodules`, then `git lfs install` and `git lfs pull` inside `packaging/`.
+Create complete and update release ZIPs, including the [launchers](scripts/launchers/README.md), from this checkout:
 
 ```powershell
 .\scripts\build\build.ps1

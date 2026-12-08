@@ -11,10 +11,12 @@
 - `release/`：生成发布包；不上传、不创建 Git 标签、不修改版本文件。
 - `tests/`：打包、运行目录集成验证；不启动游戏、不修改系统设置。
 
-`packaging/windows/runtime/` 纳入基础包的 DLL（含 `bin/streamline`、`bin/xess` XeFG、`bin/anr/dlssg` ANR）；`runtime-manifest.json`
-记录来源压缩包及逐文件哈希。维护库版本时替换 DLL，并更新清单中的
-`bytes` / `sha256` 和来源信息，打包会严格核验。基础包原有程序和着色器
-使用本仓库构建产物替代；配置、入口、README 由仓库统一维护。
+`packaging/` 是私有子模块 [Zk3619/zlarp-runtime](https://github.com/Zk3619/zlarp-runtime)
+（Git LFS）。其中 `windows/runtime/` 纳入基础包 DLL（含 `bin/streamline`、`bin/xess` XeFG、
+`bin/anr/dlssg` ANR、`bin/dlss/nvngx_dlssnr.dll` NR 等）；`runtime-manifest.json`
+记录来源压缩包及逐文件哈希。克隆后需 `git submodule update --init` 并在子模块内
+`git lfs pull`。维护库版本时在私有仓库替换 DLL 并更新清单；打包会严格核验。
+基础包原有程序和着色器使用本仓库构建产物替代；配置、入口、README 由仓库统一维护。
 第三方库说明见 [RUNTIME-NOTICE.md](../packaging/windows/RUNTIME-NOTICE.md)。
 
 帧率上限统一在 F10 中设置并保存，默认无限制。启动脚本清除继承的 `LARP_FRAME_RATE`，
