@@ -367,7 +367,7 @@ fn drawn_enabled(value: Option<&str>, preload: Option<&str>) -> bool {
     if preload.is_some_and(|v| v != "0") {
         return false;
     }
-    !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
+    value.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
 }
 
 impl DrawnResidency {
@@ -2135,9 +2135,11 @@ mod tests {
 
     #[test]
     fn drawn_residency_respects_switch_and_offline_preload() {
-        assert!(drawn_enabled(None, None));
+        assert!(!drawn_enabled(None, None));
+        assert!(drawn_enabled(Some("on"), None));
+        assert!(drawn_enabled(Some("1"), None));
         assert!(drawn_enabled(Some("on"), Some("0")));
-        for value in ["0", "off", "FALSE", " no "] { assert!(!drawn_enabled(Some(value), None)); }
+        for value in ["0", "off", "FALSE", " no ", "", "2"] { assert!(!drawn_enabled(Some(value), None)); }
         assert!(!drawn_enabled(None, Some("1")));
     }
 

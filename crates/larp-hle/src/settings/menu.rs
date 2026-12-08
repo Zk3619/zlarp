@@ -13,7 +13,7 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mouse;
 
-use super::{Pick, QUEUED, State, extra, file, save, state};
+use super::{Selection, Pick, QUEUED, State, extra, file, save, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -330,11 +330,11 @@ mod preset_tests {
 
 /// Where `pick` stands in an option's picks: the default first.
 pub(super) fn index(pick: Pick) -> usize {
-    pick.map_or(0, |i| i + 1)
+    match pick { Some(Selection::Preset(i)) => i + 1, _ => 0 }
 }
 
 pub(super) fn pick(index: usize) -> Pick {
-    index.checked_sub(1)
+    index.checked_sub(1).map(Selection::Preset)
 }
 
 /// Whether the menu is shown (the map's mouse stays out of the way while it is).
@@ -435,8 +435,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if let Some((started, until)) = s.menu.dialog_release {
         let dialog_held = held != 0 || pad_buttons != 0 || !raw_vks.is_empty();
         s.menu.dialog_release = release_step_bounded(started, until, now, dialog_held).map(|next| (started, next));
-        // Whatever was down at the end counts as released: nothing fires from it.
-        s.menu.held = if s.menu.dialog_release.is_some() { held } else { 0 };
+        // The wait can end by the cap with a key still down: remember it as
+        // held, so the next poll does not take it for a fresh press.
+        s.menu.held = held;
         return true;
     }
     // While listening for a keybind press, capture the next keyboard key.
@@ -520,7 +521,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
     {
         // Its choices are off, on.
-        change(s, o, Some(usize::from(!crate::firstperson::on())));
+        change(s, o, Some(Selection::Preset(usize::from(!crate::firstperson::on()))));
         if s.menu.open {
             show(s);
         }
@@ -529,6 +530,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             close(s);
         } else {
+            super::reload_resolution(s);
             s.menu.open = true;
             super::set_menu_open(true);
             s.menu.swallow = None;
@@ -837,7 +839,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         s.menu.note = Some("Setting changed externally; review the file before changing it here".into());
         return;
     }
-    file.set(def.key, to.map_or("default", |i| def.choices[i].text), def.page);
+    file.set(def.key, &to.map_or_else(|| "default".to_owned(), |pick| pick.text(def)), def.page);
     if let Err(e) = super::save_checked(&s.path, &file.text(), Some(&fresh_text)) {
         s.menu.note = Some(format!("Settings were not saved: {e}"));
         return;
@@ -852,9 +854,14 @@ pub(super) fn apply_change(s: &mut State, o: usize, to: Pick) {
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let when = match opt.when(s.live) {
+        When::Reset if matches!(def.target, Target::OutputSize { .. }) => {
+            opt.queued = Some(to);
+            super::OUTPUT_QUEUED.store(true, std::sync::atomic::Ordering::Release);
+            "at the render-frame boundary, with back-buffer recreation".to_owned()
+        }
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
-            super::ours(def.target, to.map(|i| def.choices[i].value));
+            super::ours(def.target, to.map(|i| i.value(def)));
             if w == When::Now {
                 "at once, by the layer"
             } else {
@@ -872,7 +879,13 @@ pub(super) fn apply_change(s: &mut State, o: usize, to: Pick) {
             }
             .to_owned()
         }
-        When::Start(why) => format!("at the next start ({why})"),
+        When::Start(why) => {
+            if matches!(def.target, Target::OutputSize { .. }) {
+                opt.queued = None;
+                super::OUTPUT_QUEUED.store(false, std::sync::atomic::Ordering::Release);
+            }
+            format!("at the next start ({why})")
+        }
     };
     println!(
         "settings       menu: {} {} -> {}, {when}; written",
@@ -1430,6 +1443,67 @@ mod translation_tests {
     }
 
     #[test]
+    fn topmost_choice_is_saved_and_applied_without_a_frame_reset() {
+        let dir = std::env::temp_dir().join(format!("zlarp-topmost-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("options.ini");
+        let initial = "[picture]\nwindow_topmost = default\n; keep user comments\n";
+        std::fs::write(&path, initial).unwrap();
+        let def = larp_game::settings::SETTINGS.iter().find(|s| s.target == Target::WindowTopmost).unwrap();
+        assert_eq!(def.target.layer_default(), Some("off"));
+        let mut s = State {
+            path: path.clone(), file: file::File::parse(initial),
+            opts: vec![super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None }],
+            menu: Menu::default(), manager: None, live: false, applied: true,
+        };
+        assert!(on_page(&s, TAB_PICTURE).contains(&0));
+        assert_eq!(s.opts[0].when(false), When::Now);
+        for choice in ["on", "off", "on", "default"] {
+            let pick = super::super::parse(def, choice).unwrap();
+            change(&mut s, 0, pick);
+            assert_eq!(s.opts[0].running, pick);
+            assert_eq!(s.opts[0].queued, None);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("; keep user comments"));
+            let loaded = file::File::parse(&text);
+            assert_eq!(super::super::parse(def, loaded.get(def.key).unwrap()), Some(pick));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ime_choice_is_saved_and_applied_without_a_frame_reset() {
+        let _serial = crate::modules::lifecycle::ime_test_lock();
+        let dir = std::env::temp_dir().join(format!("zlarp-ime-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("options.ini");
+        let initial = "[picture]\nblock_ime = default\n; keep user comments\n";
+        std::fs::write(&path, initial).unwrap();
+        let def = larp_game::settings::SETTINGS.iter().find(|s| s.target == Target::BlockIme).unwrap();
+        assert_eq!(def.target.layer_default(), Some("on"));
+        let mut s = State {
+            path: path.clone(), file: file::File::parse(initial),
+            opts: vec![super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None }],
+            menu: Menu::default(), manager: None, live: false, applied: true,
+        };
+        assert!(on_page(&s, TAB_PICTURE).contains(&0));
+        assert_eq!(s.opts[0].when(false), When::Now);
+        for choice in ["on", "off", "on", "default"] {
+            let pick = super::super::parse(def, choice).unwrap();
+            change(&mut s, 0, pick);
+            assert_eq!(s.opts[0].running, pick);
+            assert_eq!(s.opts[0].queued, None);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("; keep user comments"));
+            let loaded = file::File::parse(&text);
+            assert_eq!(super::super::parse(def, loaded.get(def.key).unwrap()), Some(pick));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn every_setting_has_translated_label_and_description() {
         for setting in larp_game::settings::SETTINGS {
             for field in ["label", "about"] {
@@ -1559,5 +1633,51 @@ mod swallow_tests {
         let sw = Swallow::start(TOGGLE, 0, &[0x79], t0);
         assert!(sw.active(TOGGLE, 0, &[0x79], t0 + Duration::from_secs(1)));
         assert!(!sw.active(TOGGLE, 0, &[0x79], t0 + SWALLOW_MAX));
+    }
+}
+
+#[cfg(test)]
+mod dialog_cap_tests {
+    use super::*;
+
+    fn install(menu: Menu) {
+        *super::super::state() = Some(super::super::State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts: vec![],
+            menu,
+            manager: None,
+            live: false,
+            applied: false,
+        });
+    }
+
+    fn take_state() -> super::super::State {
+        let s = super::super::state().take().expect("the installed state");
+        super::super::set_menu_open(false);
+        s
+    }
+
+    /// The wait after the dialog ends at its cap while a key is still down:
+    /// that key was never released, so the polls after it must not read it as
+    /// a new press.
+    #[test]
+    fn a_key_still_held_when_the_dialog_wait_hits_its_cap_does_not_fire() {
+        let _serial = super::super::test_state_lock();
+        for (action, vks) in [(TOGGLE, &[0x79u8][..]), (CONFIRM, &[0x0Du8][..])] {
+            let mut menu = Menu::default();
+            let now = Instant::now();
+            let started = now - SWALLOW_MAX - Duration::from_millis(1);
+            menu.dialog_release = Some((started, now));
+            menu.held = action;
+            install(menu);
+            // Past the cap on the first poll, the key down through both.
+            input_with_state(action, 0, vks);
+            input_with_state(action, 0, vks);
+            let s = take_state();
+            assert_eq!(s.menu.held, action, "a held key was forgotten");
+            assert!(!s.menu.open, "a held key opened the menu: {action:#x}");
+            assert!(s.menu.dialog_release.is_none());
+        }
     }
 }

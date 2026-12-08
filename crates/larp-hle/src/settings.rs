@@ -16,7 +16,9 @@
 //! field of the title's restart list, as restart-pending with a frame
 //! reset asked for, which the render thread commits at its next frame
 //! boundary before it makes the renderer's resources again
-//! (`larp_game::settings::When::Reset`).
+//! (`larp_game::settings::When::Reset`). Output resolution has a separate
+//! queue: the render thread requests its reset and commits the dimensions
+//! through [`output_resetting`] while the title's jobs are stopped.
 
 mod extra;
 mod file;
@@ -28,7 +30,7 @@ mod transaction;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
@@ -42,7 +44,17 @@ pub(crate) use menu::{SWALLOW_MAX, Swallow};
 
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).
-type Pick = Option<usize>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selection { Preset(usize), Resolution(u32, u32) }
+impl Selection {
+    fn value(self, setting: &Setting) -> f64 {
+        match self { Self::Preset(i) => setting.choices[i].value, Self::Resolution(w, h) => size(w, h) }
+    }
+    fn text(self, setting: &Setting) -> String {
+        match self { Self::Preset(i) => setting.choices[i].text.to_owned(), Self::Resolution(w, h) => format!("{w}x{h}") }
+    }
+}
+type Pick = Option<Selection>;
 
 struct Opt {
     def: &'static Setting,
@@ -52,8 +64,8 @@ struct Opt {
     /// an option that takes effect at the next start, the last one given to
     /// the title for one that takes effect at once.
     running: Pick,
-    /// A change of an option that takes effect at once, waiting for the
-    /// manager's next update.
+    /// A pending choice, consumed by the manager update or, for output
+    /// resolution, by the stopped render-frame reset.
     queued: Option<Pick>,
     /// The title's own value as its blocks carry it where ours is not in
     /// them (read at its first apply for every option).
@@ -69,13 +81,24 @@ impl Opt {
         self.env
             .as_ref()
             .map(|e| e.1)
-            .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            .or_else(|| self.running.map(|i| i.value(self.def)))
     }
 
     /// When a change takes effect in this run. One of the layer's own
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
         match self.def.when {
+            _ if matches!(self.def.target, Target::OutputSize { .. }) => {
+                let desired = self.wanted.map(|i| i.value(self.def)).or(self.title).map(size_of);
+                if LIVE_OUTPUT.load(Ordering::Acquire)
+                    && live
+                    && desired.is_some_and(live_output_size)
+                {
+                    When::Reset
+                } else {
+                    When::Start("the live resolution hooks or requested dimensions are unavailable")
+                }
+            }
             _ if matches!(self.def.target, Target::HudPlacement | Target::HudScale)
                 && larp_gpu::hud_layout::virtual_hud() =>
             {
@@ -97,7 +120,7 @@ impl Opt {
 
     fn text(&self, pick: Pick) -> String {
         match pick {
-            Some(i) => self.def.choices[i].text.to_owned(),
+            Some(i) => i.text(self.def),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
@@ -109,7 +132,7 @@ impl Opt {
     /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
     fn display_text(&self, pick: Pick) -> String {
         match pick {
-            Some(i) => display_choice(self.def.target, self.def.choices[i].text),
+            Some(i) => display_choice(self.def.target, &i.text(self.def)),
             None if matches!(self.def.key, "frame_rate" | "sync_interval") => {
                 let value = if self.def.key == "frame_rate" { "menu.choice.unlimited" } else { "menu.choice.off" };
                 format!("{} ({})", larp_core::i18n::text("menu.value.default"), larp_core::i18n::text(value))
@@ -162,9 +185,105 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+#[cfg(test)]
+fn test_state_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
+// Resolution changes bypass the update-thread manager set: its reset byte
+// must be raised only by the render thread at the beginning of a frame.
+static OUTPUT_QUEUED: AtomicBool = AtomicBool::new(false);
+static LIVE_OUTPUT: AtomicBool = AtomicBool::new(false);
+static OUTPUT_MANAGER: AtomicUsize = AtomicUsize::new(0);
+
+pub fn live_output_size(size: (u32, u32)) -> bool {
+    (320..=16384).contains(&size.0) && (200..=16384).contains(&size.1)
+}
+
+/// Enable only after the frame-begin, reset and back-buffer hooks exist.
+pub fn enable_live_output() {
+    LIVE_OUTPUT.store(true, Ordering::Release);
+}
+
+/// Remember the manager after its original apply has made the block current.
+pub fn output_manager_applied(manager: usize) {
+    OUTPUT_MANAGER.store(manager, Ordering::Release);
+}
+
+pub fn output_pending() -> bool {
+    OUTPUT_QUEUED.load(Ordering::Acquire) && OUTPUT_MANAGER.load(Ordering::Acquire) != 0
+}
+
+/// Commit only at the stopped frame boundary, before the title recomputes
+/// render dimensions and recreates its pools and back buffers.
+///
+/// # Safety
+/// The title's update/render jobs have finished and no other thread accesses
+/// the manager's current settings block until the reset callbacks complete.
+/// `video` is the active title video block (at least 0x20C writable bytes).
+pub unsafe fn output_resetting(video: *mut u8) -> Option<(u32, u32)> {
+    let mut guard = state();
+    let s = guard.as_mut()?;
+    let layout = s.manager?;
+    let manager = OUTPUT_MANAGER.load(Ordering::Acquire);
+    if !s.applied || manager == 0 || !LIVE_OUTPUT.load(Ordering::Acquire) { return None; }
+    let opt = s.opts.iter_mut().find(|o| matches!(o.def.target, Target::OutputSize { .. }))?;
+    // SAFETY: manager identity from the apply hook; table offsets for this build.
+    let block = (manager + layout.current_at) as *mut u8;
+    let changed = unsafe { commit_output(opt, block) };
+    OUTPUT_QUEUED.store(false, Ordering::Release);
+    let output = changed?;
+    // SAFETY: same stopped, writable current block.
+    unsafe {
+        ui_layout(block, false);
+        sync_output_video(block, video);
+    }
+    Some(output)
+}
+
+// Copy only the output/UI fields; preserve all unrelated active video state.
+unsafe fn sync_output_video(block: *const u8, video: *mut u8) {
+    unsafe {
+        video.add(0x1e8).write(block.add(0x638).read());
+        for offset in [0x63c, 0x640, 0x654, 0x658] {
+            let value = (block.add(offset) as *const u32).read_unaligned();
+            (video.add(offset - 0x450) as *mut u32).write_unaligned(value);
+        }
+    }
+}
+
+unsafe fn commit_output(opt: &mut Opt, block: *mut u8) -> Option<(u32, u32)> {
+    let pick = opt.queued.take()?;
+    let value = opt.env.as_ref().map(|e| e.1)
+        .or_else(|| pick.map(|i| i.value(opt.def))).or(opt.title)?;
+    let output = size_of(value);
+    if !live_output_size(output) { return None; }
+    opt.running = pick;
+    // SAFETY: the caller supplies a writable, stopped settings block.
+    unsafe {
+        if get(block, opt.def.target) == Some(value) { return None; }
+        put(block, opt.def.target, value);
+    }
+    Some(output)
+}
+/// Import a valid externally edited custom output on opening F10.
+fn reload_resolution(s: &mut State) {
+    let Ok(text) = std::fs::read_to_string(&s.path) else { return };
+    let file = file::File::parse(&text);
+    let Some(o) = s.opts.iter().position(|o| matches!(o.def.target, Target::OutputSize { .. })) else { return };
+    if s.opts[o].env.is_some() || file.get(s.opts[o].def.key) == s.file.get(s.opts[o].def.key) { return; }
+    let Some(pick) = file.get(s.opts[o].def.key).and_then(|v| parse(s.opts[o].def, v)) else {
+        tracing::warn!("resolution: ignoring invalid externally edited dimensions");
+        return;
+    };
+    s.file = file;
+    menu::apply_change(s, o, pick);
+}
+
 /// Whether the F10 settings menu overlay is currently open (lock-free read).
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -173,7 +292,11 @@ pub(super) fn menu_open() -> bool {
 }
 
 fn effective_block_value(key: &str, explicit: Option<f64>) -> Option<f64> {
-    explicit.or_else(|| matches!(key, "frame_rate" | "sync_interval").then_some(0.0))
+    explicit.or_else(|| match key {
+        "frame_rate" | "sync_interval" => Some(0.0),
+        "async_compute_enabled" => Some(u8::from(larp_game::settings::ASYNC_COMPUTE_DEFAULT) as f64),
+        _ => None,
+    })
 }
 
 pub(super) fn set_menu_open(open: bool) {
@@ -222,13 +345,19 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .iter()
         .position(|c| c.text.eq_ignore_ascii_case(lookup))
     {
-        return Some(Some(i));
+        return Some(Some(Selection::Preset(i)));
+    }
+    if matches!(s.target, Target::OutputSize { .. }) {
+        let normalized = lookup.replace(['X', '×'], "x");
+        let (w, h) = normalized.split_once('x')?;
+        let (w, h) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+        return live_output_size((w, h)).then_some(Some(Selection::Resolution(w, h)));
     }
     let n = value.parse::<f64>().ok()?;
     s.choices
         .iter()
         .position(|c| (c.value - n).abs() < 1e-4)
-        .map(Some)
+        .map(|i| Some(Selection::Preset(i)))
 }
 
 /// The environment's value for `s`, if a variable fixes it.
@@ -250,6 +379,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     };
     let value = match s.target {
         Target::UpscalerScale => parse_upscaler_scale(s, &text),
+        Target::SkipIntro | Target::WindowTopmost | Target::BlockIme => match text.trim() {
+            "0" => Some(0.0),
+            "1" => Some(1.0),
+            _ => None,
+        },
         Target::Field { .. } => s.choices.iter()
             .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
             .map(|c| c.value)
@@ -290,8 +424,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         // One of the title's sizes, by its text (`2560x1440`) or shorthand (`1440p`).
         Target::OutputSize { .. } => {
-            let key = output_size_alias(&text);
-            s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(key)).map(|c| c.value)
+            parse(s, &text).flatten().map(|pick| pick.value(s))
         }
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
@@ -316,6 +449,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                     .map(|c| c.value)
             }
         }
+        Target::RecordingWorkers => s.choices.iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -349,6 +485,10 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::WindowTopmost => larp_gpu::set_window_topmost(value == Some(1.0)),
+        Target::BlockIme => crate::modules::lifecycle::set_block_ime(value != Some(0.0)),
+        // Applied before imports are bound; F10 changes are for the next run.
+        Target::SkipIntro => {},
         Target::Language => {
             const LANG_TAGS: [&str; 9] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR"];
@@ -358,6 +498,8 @@ fn ours(target: Target, value: Option<f64>) {
             };
             larp_core::i18n::set_language(tag);
         }
+        // Used by run startup when native worker pools are created.
+        Target::RecordingWorkers => {}
         Target::Field { .. } | Target::OutputSize { .. } => {}
     }
 }
@@ -405,11 +547,51 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
-        Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::Language | Target::RecordingWorkers | Target::FirstPerson | Target::SkipIntro | Target::WindowTopmost | Target::BlockIme | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
 pub use extra::{set_by_menu, shader_heap_is};
+
+/// Read the saved intro choice before the title's Bink imports are bound.
+/// Environment overrides are resolved by the Bink wrapper at binding time.
+pub fn skip_intro_at_start(settings: &Path) -> bool {
+    let Some(def) = SETTINGS.iter().find(|s| s.target == Target::SkipIntro) else { return false; };
+    let Ok(text) = std::fs::read_to_string(settings) else { return false; };
+    file::File::parse(&text).entries()
+        .filter(|entry| entry.key == def.key)
+        .filter_map(|entry| parse(def, entry.value))
+        .last()
+        .flatten()
+        .is_some_and(|pick| pick.value(def) == 1.0)
+}
+
+/// Resolve the same saved choice as the F10 menu before native queue creation.
+/// Invalid entries are ignored; a later `default` resets an earlier override.
+pub fn async_compute_at_start(settings: &Path) -> bool {
+    let default = larp_game::settings::ASYNC_COMPUTE_DEFAULT;
+    let Some(def) = SETTINGS.iter().find(|s| s.key == "async_compute_enabled") else { return default; };
+    let Ok(text) = std::fs::read_to_string(settings) else { return default; };
+    file::File::parse(&text).entries()
+        .filter(|entry| entry.key == def.key)
+        .filter_map(|entry| parse(def, entry.value))
+        .last()
+        .flatten()
+        .map_or(default, |pick| pick.value(def) == 1.0)
+}
+
+/// The saved F10 recording-worker choice. `None` selects the maximum this
+/// title build supports; async-compute compatibility is resolved by startup.
+pub fn recording_workers_at_start(settings: &Path) -> Option<usize> {
+    let Some(def) = SETTINGS.iter().find(|s| s.target == Target::RecordingWorkers) else { return None; };
+    let Ok(text) = std::fs::read_to_string(settings) else { return None; };
+    file::File::parse(&text).entries()
+        .filter(|entry| entry.key == def.key)
+        .filter_map(|entry| parse(def, entry.value))
+        .last()
+        .flatten()
+        .map(|pick| pick.value(def) as usize)
+}
 
 /// The menu's own file beside the settings file (`menu::menu_file`).
 fn menu_path(settings: &Path) -> PathBuf {
@@ -540,7 +722,7 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
                 .env
                 .as_ref()
                 .map(|(_, v)| *v)
-                .or_else(|| o.running.map(|i| o.def.choices[i].value));
+                .or_else(|| o.running.map(|i| i.value(o.def)));
             if let Some(v) = val {
                 return Some(size_of(v));
             }
@@ -664,7 +846,7 @@ pub fn load(path: PathBuf) {
         }
         let given = match (&o.env, o.running) {
             (Some((_, v)), _) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
-            (None, Some(i)) => format!("{} from {}", o.def.choices[i].text, path.display()),
+            (None, Some(i)) => format!("{} from {}", i.text(o.def), path.display()),
             (None, None) => "the title's own, its saved setting".to_owned(),
         };
         println!("resolution     the title's output size this run: {given}");
@@ -837,7 +1019,11 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
-            | Target::Language => None,
+            | Target::SkipIntro
+            | Target::WindowTopmost
+            | Target::BlockIme
+            | Target::Language
+            | Target::RecordingWorkers => None,
         }
     }
 }
@@ -869,7 +1055,11 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
-            | Target::Language => {}
+            | Target::Language
+            | Target::SkipIntro
+            | Target::WindowTopmost
+            | Target::BlockIme
+            | Target::RecordingWorkers => {}
         }
     }
 }
@@ -892,12 +1082,19 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        let effective = effective_block_value(o.def.key, o.written());
+        // Preserve the original console default when returning from an override.
+        // A later copied block already contains our previous resolution.
+        let written = o.written().or_else(|| {
+            if !first && matches!(o.def.target, Target::OutputSize { .. }) { o.title } else { None }
+        });
+        let effective = effective_block_value(o.def.key, written)
+            .or_else(|| (!first && o.def.key == "taa").then_some(o.title).flatten());
         if o.def.key == "sync_interval" {
             larp_gpu::set_sync_interval(effective.unwrap_or(was) as u32);
         }
         match effective {
-            None => o.title = Some(was),
+            None if first || o.def.key != "taa" => o.title = Some(was),
+            None => {},
             Some(v) => {
                 if first {
                     o.title = Some(was);
@@ -934,19 +1131,16 @@ pub unsafe fn applying(block: *mut u8) {
     }
 }
 
-/// The output size this run's first settings apply made current: the size
-/// the title makes its targets at, once (`(0, 0)` before it).
+/// The committed output size; updated only at startup or a renderer reset.
+/// `(0, 0)` before the first apply.
 static RUN_OUTPUT: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
 
-/// Called once with the run's output size at the first settings apply,
-/// before the title makes its back buffers ([`on_output`]).
+/// Called when a committed output size changes, before target allocation.
 static ON_OUTPUT: std::sync::OnceLock<Box<dyn Fn(u32, u32) + Send + Sync>> = std::sync::OnceLock::new();
 
-/// `f` is called once with the run's output size, at the title's first
-/// settings apply: the size whichever way it was chosen (the environment,
-/// or the title's own saved one), for what must be sized from it
-/// before the title makes its back buffers (`apps/larp` hooks'
-/// `backbuffer_budget`).
+/// `f` receives the initial size and later committed sizes at the frame
+/// reset, before the title allocates its UI pool and back buffers.
+/// The callback must not acquire the settings state lock.
 pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
     let _ = ON_OUTPUT.set(Box::new(f));
 }
@@ -958,9 +1152,8 @@ pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
 /// output other than 4K it is on at 4K (or the community virtual HUD size),
 /// as the back-buffer budget sized for
 /// that output expects (`apps/larp` hooks' `backbuffer_budget`); at 4K it is
-/// off, as the stock budget expects (a flag the title saved from a run at
-/// another size would otherwise stay on). The size is the run's, from its
-/// first apply: the title makes its back buffers once.
+/// off, as the stock budget expects. Live resolution changes recompute the
+/// layout before forcing the title's back-buffer recreation path.
 ///
 /// # Safety
 /// `block` must be the title's settings block, writable.
@@ -974,8 +1167,12 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
     let mut run = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: inside the block (the table), by the caller.
     unsafe {
-        if first {
-            *run = (read(block, width_at, Kind::U32) as u32, read(block, height_at, Kind::U32) as u32);
+        let output = (read(block, width_at, Kind::U32) as u32, read(block, height_at, Kind::U32) as u32);
+        if first || *run != output {
+            *run = output;
+            if LIVE_OUTPUT.load(Ordering::Acquire) {
+                larp_gpu::set_present_size(output.0, output.1);
+            }
             println!(
                 "ui layout      output {}x{}; the title's UI plane as it came: on {}, {}x{}",
                 run.0,
@@ -1067,12 +1264,19 @@ pub unsafe fn asking(manager: usize) {
     };
     let mut given = Vec::new();
     for o in &mut s.opts {
+        // A simultaneous ordinary settings transaction must not consume
+        // the resolution reserved for the stopped render-frame boundary.
+        if matches!(o.def.target, Target::OutputSize { .. }) { continue; }
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = effective_block_value(o.def.key, pick.map(|i| o.def.choices[i].value)).or(o.title)
+            && let Some(v) = effective_block_value(
+                o.def.key,
+                pick.map(|i| i.value(o.def)),
+            )
+            .or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1127,6 +1331,193 @@ fn thread() -> String {
 mod tests {
     use super::*;
 
+    fn resolution_opt() -> Opt {
+        Opt {
+            def: SETTINGS.iter().find(|s| matches!(s.target, Target::OutputSize { .. })).unwrap(),
+            wanted: None, running: None, queued: None,
+            title: Some(size(3840, 2160)), env: None,
+        }
+    }
+
+    #[test]
+    fn resolution_commits_latest_pick_only_at_reset_and_can_return_to_console_default() {
+        let mut opt = resolution_opt();
+        let mut storage = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = storage.as_mut_ptr().cast::<u8>();
+        unsafe { put(block, opt.def.target, opt.title.unwrap()) };
+        let hd = parse(opt.def, "1080p").unwrap();
+        let qhd = parse(opt.def, "1440p").unwrap();
+        opt.queued = Some(hd);
+        opt.queued = Some(qhd);
+        assert_eq!(opt.running, None);
+        assert_eq!(unsafe { get(block, opt.def.target) }, Some(size(3840, 2160)));
+        assert_eq!(unsafe { commit_output(&mut opt, block) }, Some((2560, 1440)));
+        assert_eq!(opt.running, qhd);
+        assert_eq!(unsafe { commit_output(&mut opt, block) }, None);
+        opt.queued = Some(None);
+        assert_eq!(unsafe { commit_output(&mut opt, block) }, Some((3840, 2160)));
+        assert_eq!(opt.running, None);
+        assert_eq!(opt.title, Some(size(3840, 2160)));
+    }
+
+    #[test]
+    fn resolution_reset_synchronizes_active_video_without_changing_other_fields() {
+        let mut block = vec![0u8; BLOCK_SIZE];
+        let mut video = vec![0xa5u8; 0x20c];
+        block[0x638] = 1;
+        for (at, value) in [(0x63c, 3840u32), (0x640, 2160), (0x654, 2560), (0x658, 1440)] {
+            block[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        unsafe { sync_output_video(block.as_ptr(), video.as_mut_ptr()) };
+        for (i, &byte) in video.iter().enumerate() {
+            let offset = i + 0x450;
+            if offset == 0x638 || (0x63c..0x644).contains(&offset) || (0x654..0x65c).contains(&offset) {
+                assert_eq!(byte, block[offset]);
+            } else {
+                assert_eq!(byte, 0xa5);
+            }
+        }
+    }
+
+    #[test]
+    fn resolution_reset_accepts_custom_sizes_and_respects_environment_override() {
+        let mut opt = resolution_opt();
+        let mut storage = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = storage.as_mut_ptr().cast::<u8>();
+        unsafe { put(block, opt.def.target, opt.title.unwrap()) };
+        opt.queued = Some(parse(opt.def, "3440x1440").unwrap());
+        assert_eq!(unsafe { commit_output(&mut opt, block) }, Some((3440, 1440)));
+        assert_eq!(unsafe { get(block, opt.def.target) }, Some(size(3440, 1440)));
+        opt.env = Some(("1080p".into(), size(1920, 1080)));
+        opt.queued = Some(parse(opt.def, "1440p").unwrap());
+        assert_eq!(unsafe { commit_output(&mut opt, block) }, Some((1920, 1080)));
+        for output in [(0, 0), (319, 200), (320, 199), (16385, 2160)] {
+            assert!(!live_output_size(output));
+        }
+    }
+
+    #[test]
+    fn reopening_menu_imports_custom_file_resolution_without_rewriting_or_accepting_invalid_values() {
+        let dir = std::env::temp_dir().join(format!("zlarp-resolution-reload-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        let initial = "[picture]\nresolution = 1080p\n; keep user comments\n";
+        let mut opt = resolution_opt();
+        opt.wanted = parse(opt.def, "1080p").unwrap();
+        opt.running = opt.wanted;
+        let running = opt.running;
+        let mut s = State {
+            path: path.clone(), file: file::File::parse(initial), opts: vec![opt],
+            menu: menu::Menu::default(), manager: None, live: false, applied: true,
+        };
+        let custom = initial.replace("1080p", "2560x1600");
+        std::fs::write(&path, &custom).unwrap();
+        reload_resolution(&mut s);
+        assert_eq!(s.opts[0].wanted, Some(Selection::Resolution(2560, 1600)));
+        assert_eq!(s.opts[0].running, running); // Reading alone never changes native resources.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
+        std::fs::write(&path, custom.replace("2560x1600", "0x1600")).unwrap();
+        reload_resolution(&mut s);
+        assert_eq!(s.opts[0].wanted, Some(Selection::Resolution(2560, 1600)));
+        s.opts[0].env = Some(("1080p".into(), size(1920, 1080)));
+        std::fs::write(&path, custom.replace("2560x1600", "3440x1440")).unwrap();
+        reload_resolution(&mut s);
+        assert_eq!(s.opts[0].wanted, Some(Selection::Resolution(2560, 1600)));
+        s.opts[0].env = None;
+        std::fs::write(&path, custom.replace("2560x1600", "default")).unwrap();
+        reload_resolution(&mut s);
+        assert_eq!(s.opts[0].wanted, None);
+        assert_eq!(s.opts[0].running, running);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn intro_menu_choice_is_saved_for_next_start_only() {
+        let dir = std::env::temp_dir().join(format!("zlarp-intro-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        assert!(!skip_intro_at_start(&path));
+        let initial = "[picture]\nskip_intro = default\n; keep user comments\n";
+        std::fs::write(&path, initial).unwrap();
+        let def = SETTINGS.iter().find(|s| s.target == Target::SkipIntro).unwrap();
+        let mut s = State {
+            path: path.clone(), file: file::File::parse(initial),
+            opts: vec![Opt { def, wanted: None, running: None, queued: None, title: None, env: None }],
+            menu: menu::Menu::default(), manager: None, live: false, applied: true,
+        };
+        for choice in ["on", "off", "on", "default"] {
+            menu::change(&mut s, 0, parse(def, choice).unwrap());
+            assert_eq!(skip_intro_at_start(&path), choice == "on");
+            assert_eq!(s.opts[0].running, None);
+            assert_eq!(s.opts[0].queued, None);
+            assert!(std::fs::read_to_string(&path).unwrap().contains("; keep user comments"));
+        }
+        for (text, expected) in [("skip_intro=1", true), ("skip_intro=0", false),
+            ("skip_intro=ON\nskip_intro=invalid", true), ("skip_intro=on\nskip_intro=off", false)] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(skip_intro_at_start(&path), expected);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn async_compute_menu_choice_is_saved_for_next_start_only() {
+        let dir = std::env::temp_dir().join(format!("zlarp-async-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        let initial = "[untested]\nasync_compute_enabled = off\n; keep user comments\n";
+        std::fs::write(&path, initial).unwrap();
+        let def = SETTINGS.iter().find(|s| s.key == "async_compute_enabled").unwrap();
+        let running = parse(def, "off").unwrap();
+        let mut s = State {
+            path: path.clone(), file: file::File::parse(initial),
+            opts: vec![Opt { def, wanted: running, running, queued: None, title: None, env: None }],
+            menu: menu::Menu::default(), manager: None, live: true, applied: true,
+        };
+        menu::change(&mut s, 0, parse(def, "on").unwrap());
+        assert!(async_compute_at_start(&path));
+        assert_eq!(s.opts[0].running, running, "queue topology must stay fixed until restart");
+        assert_eq!(s.opts[0].queued, None, "must not enqueue a live settings-block change");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("; keep user comments"));
+        for (text, expected) in [("async_compute_enabled=1", true), ("async_compute_enabled=0", false),
+            ("async_compute_enabled=ON\nasync_compute_enabled=invalid", true),
+            ("async_compute_enabled=on\nasync_compute_enabled=off", false),
+            ("async_compute_enabled=on\nasync_compute_enabled=default", larp_game::settings::ASYNC_COMPUTE_DEFAULT)] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(async_compute_at_start(&path), expected);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recording_worker_choice_defaults_to_auto_and_is_saved_for_next_start() {
+        let dir = std::env::temp_dir().join(format!("zlarp-workers-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        assert_eq!(recording_workers_at_start(&path), None);
+        let initial = "[untested]\nrecording_workers = default\n; keep user comments\n";
+        std::fs::write(&path, initial).unwrap();
+        let def = SETTINGS.iter().find(|s| s.target == Target::RecordingWorkers).unwrap();
+        let mut s = State {
+            path: path.clone(), file: file::File::parse(initial),
+            opts: vec![Opt { def, wanted: None, running: None, queued: None, title: None, env: None }],
+            menu: menu::Menu::default(), manager: None, live: false, applied: true,
+        };
+        menu::change(&mut s, 0, parse(def, "6").unwrap());
+        assert_eq!(recording_workers_at_start(&path), Some(6));
+        assert_eq!(s.opts[0].running, None, "worker pools are fixed until restart");
+        menu::change(&mut s, 0, parse(def, "default").unwrap());
+        assert_eq!(recording_workers_at_start(&path), None);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("; keep user comments"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn default_display_timing_is_uncapped_and_explicit_limits_win() {
         for key in ["frame_rate", "sync_interval"] {
@@ -1135,7 +1526,7 @@ mod tests {
             assert_eq!(effective_block_value(key, Some(2.0)), Some(2.0));
             let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
             let choice = parse(def, "0").flatten().expect("off/unlimited choice");
-            assert_eq!(def.choices[choice].value, 0.0);
+            assert_eq!(choice.value(def), 0.0);
         }
     }
 
@@ -1172,7 +1563,7 @@ mod tests {
         let parsed_dims = |raw: &str| {
             parse(res, raw)
                 .flatten()
-                .map(|idx| size_of(res.choices[idx].value))
+                .map(|pick| size_of(pick.value(res)))
         };
         assert_eq!(parsed_dims("2560x1440"), Some((2560, 1440)));
         assert_eq!(parsed_dims("1440p"), Some((2560, 1440)));
@@ -1182,7 +1573,13 @@ mod tests {
         assert_eq!(parsed_dims("4k"), Some((3840, 2160)));
         assert_eq!(parsed_dims("2160p"), Some((3840, 2160)));
         assert_eq!(parse(res, "default"), Some(None));
-        assert_eq!(parse(res, "800x600"), None);
+        for (text, expected) in [("800x600", (800, 600)), ("2560X1600", (2560, 1600)),
+            (" 3440 × 1440 ", (3440, 1440)), ("5120x1440", (5120, 1440))] {
+            assert_eq!(parsed_dims(text), Some(expected));
+        }
+        for invalid in ["0x1080", "319x200", "320x199", "16385x2160", "NaNx600", "1920x1080x2"] {
+            assert_eq!(parse(res, invalid), None, "{invalid}");
+        }
     }
 
     #[test]
@@ -1194,10 +1591,11 @@ mod tests {
     /// The title's first [`applying`] of a block holding its own `taa`:
     /// with `taa` at default the block keeps the title's value (nothing of
     /// ours goes in); an explicit 0, 1 or 2 is written over it. Either way
-    /// the title's value is read first. The only test of this module that
-    /// sets [`super::STATE`].
+    /// the title's value is read first. Tests that install [`super::STATE`]
+    /// share a serialization lock.
     #[test]
     fn taa_at_default_leaves_the_titles_value_untouched() {
+        let _serial = test_state_lock();
         let taa = SETTINGS
             .iter()
             .find(|s| s.key == "taa")
@@ -1238,7 +1636,7 @@ mod tests {
         };
         assert_eq!(apply(None), (Some(TITLE), Some(TITLE)));
         for (i, c) in taa.choices.iter().enumerate() {
-            assert_eq!(apply(Some(i)), (Some(c.value), Some(TITLE)), "taa {}", c.text);
+            assert_eq!(apply(Some(Selection::Preset(i))), (Some(c.value), Some(TITLE)), "taa {}", c.text);
         }
     }
 

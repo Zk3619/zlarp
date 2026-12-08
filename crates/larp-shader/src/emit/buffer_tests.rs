@@ -463,6 +463,24 @@ mod gpu {
     /// read zeros (the table's descriptor is the raw view at heap slot 0),
     /// but the table of strides, which holds `typed`'s.
     fn run(host: &Host, shader: &HostShader, cases: &[[u32; 4]], typed: Option<Typed>) -> Result<Vec<u32>, String> {
+        run_with_raw(host, shader, cases, typed, None)
+    }
+
+    #[derive(Clone, Copy)]
+    struct RawRead {
+        slot: u32,
+        words: [u32; 16],
+        len: u32,
+        shift: u32,
+    }
+
+    fn run_with_raw(
+        host: &Host,
+        shader: &HostShader,
+        cases: &[[u32; 4]],
+        typed: Option<Typed>,
+        raw: Option<RawRead>,
+    ) -> Result<Vec<u32>, String> {
         let (root, pso) = host.compute_pipeline(shader)?;
         let device = &host.device;
         let n = cases.len() as u64;
@@ -549,7 +567,35 @@ mod gpu {
                     }
                 }
             }
+            if let Some(r) = raw {
+                p.cast::<u32>().add(r.slot as usize).write(4);
+                let b = buffer(device, 256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                let mut q = std::ptr::null_mut();
+                b.Map(0, None, Some(&mut q)).map_err(|e| e.to_string())?;
+                std::ptr::write_bytes(q.cast::<u8>(), 0, 256);
+                std::ptr::copy_nonoverlapping(r.words.as_ptr(), q.cast::<u32>(), r.words.len());
+                b.Unmap(0, None);
+                let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32_TYPELESS,
+                    ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_SRV { NumElements: r.len, Flags: D3D12_BUFFER_SRV_FLAG_RAW, ..Default::default() },
+                    },
+                };
+                let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + r.slot as usize * step };
+                device.CreateShaderResourceView(&b, Some(&view), at);
+                _source = Some(b);
+            }
             strides.Unmap(0, None);
+            let shifts = buffer(device, 1 << 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+            let mut q = std::ptr::null_mut();
+            shifts.Map(0, None, Some(&mut q)).map_err(|e| e.to_string())?;
+            std::ptr::write_bytes(q.cast::<u8>(), 0, 1 << 16);
+            if let Some(r) = raw {
+                q.cast::<u32>().add(r.slot as usize).write(r.shift);
+            }
+            shifts.Unmap(0, None);
             list.SetDescriptorHeaps(&[Some(heap.clone())]);
             list.SetComputeRootSignature(&root);
             list.SetPipelineState(&pso);
@@ -572,6 +618,9 @@ mod gpu {
                     0 => list.SetComputeRootConstantBufferView(param, zero_va),
                     1 if slot == super::super::SLOT_STRIDES => {
                         list.SetComputeRootShaderResourceView(param, strides.GetGPUVirtualAddress())
+                    }
+                    1 if slot == super::super::SLOT_SHIFTS => {
+                        list.SetComputeRootShaderResourceView(param, shifts.GetGPUVirtualAddress())
                     }
                     1 => list.SetComputeRootShaderResourceView(param, zero_va),
                     _ => {
@@ -655,6 +704,77 @@ mod gpu {
             let got = run(&host, shader, cases, typed).unwrap_or_else(|e| panic!("{label}: {e}"));
             for (case, got) in cases.iter().zip(got) {
                 check(label, *case, got);
+            }
+            ran += 1;
+        }
+        assert!(ran > 0, "no SM 6.6 device");
+    }
+
+    #[test]
+    fn constant_scalar_buffer_vectors_preserve_each_word_at_bounds_and_wraps() {
+        let _serial = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let words = std::array::from_fn(|i| 0xA51C_0000 | (i as u32 * 0x103));
+        let mut backends = 0;
+        for warp in [false, true] {
+            let Ok(dev) = device(warp) else { continue };
+            backends += 1;
+            let backend = if warp { "WARP" } else { "hardware" };
+            for (op, count) in [(0x09u32, 2u32), (0x0A, 4), (0x0B, 8), (0x0C, 16)] {
+                for offset in [0u32, 4, 48, 60, 0xFFFF_FFFC] {
+                    for word in 0..count {
+                        let mut body = vec![s_mov_b32(7, 0x80)];
+                        body.extend(s_load_dwordx4_at(12, 6, 3));
+                        body.extend([0x3D << 26 | op << 18 | 16 << 6 | 6,
+                            125 << 25 | (offset & 0x1F_FFFF)]);
+                        body.push(vop1(0x001, 0, (16 + word) as u16));
+                        let shader = build_cs(&body, true);
+                        for (len, shift) in [(16u32, 0u32), (13, 4), (16, 0xFFFF_FFFC)] {
+                            let read = RawRead { slot: 3, words, len, shift };
+                            let got = run_with_raw(&dev, &shader, &[[0, 0, 0, 32 * 3]], None, Some(read)).expect(backend)[0];
+                            let a = offset.wrapping_add(4 * word);
+                            let biased = a.wrapping_add(shift);
+                            let a = if biased < shift { a } else { biased };
+                            let want = if a / 4 < len { words[(a / 4) as usize] } else { 0 };
+                            assert_eq!(got, want, "{backend}: x{count}, offset {offset:#x}, word {word}, shift {shift:#x}, len {len}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(backends > 0, "no D3D12 backend available");
+    }
+
+    #[test]
+    fn scalar_buffer_vectors_preserve_each_word_at_bounds_and_wraps() {
+        let _one = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ran = 0;
+        let words = std::array::from_fn(|i| 0xA51C_0000 | (i as u32 * 0x103));
+        for (label, warp) in [("hardware", false), ("warp", true)] {
+            let host = match device(warp) {
+                Ok(host) => host,
+                Err(e) => { eprintln!("no SM 6.6 {label} device ({e}); skipped"); continue; }
+            };
+            for (op, count) in [(0x08, 1), (0x09, 2), (0x0A, 4), (0x0B, 8), (0x0C, 16)] {
+                for word in 0..count {
+                    let mut body = vec![s_mov_b32(7, 0x80)];
+                    body.extend(s_load_dwordx4_at(12, 6, 3));
+                    body.extend([0x3D << 26 | op << 18 | 16 << 6 | (12 >> 1), 0]);
+                    body.push(vop1(0x001, 0, sgpr(16 + word as u8)));
+                    let shader = build_cs(&body, true);
+                    for (len, shift) in [(16, 0), (13, 4), (16, 0xFFFF_FFFC)] {
+                        let raw = RawRead { slot: 3, words, len, shift };
+                        let cases: Vec<_> = [0, 4, 40, 48, 52, 60, 64, 0xFFFF_FFC0, 0xFFFF_FFFC]
+                            .into_iter().map(|offset| [offset, 0, 0, 32 * raw.slot]).collect();
+                        let got = run_with_raw(&host, &shader, &cases, None, Some(raw)).expect(label);
+                        for (case, got) in cases.iter().zip(got) {
+                            let a = case[0].wrapping_add(4 * word);
+                            let biased = a.wrapping_add(shift);
+                            let a = if biased < shift { a } else { biased };
+                            let want = if a / 4 < len { words[(a / 4) as usize] } else { 0 };
+                            assert_eq!(got, want, "{label}: count={count} word={word} len={len} shift={shift:#x} offset={:#x}", case[0]);
+                        }
+                    }
+                }
             }
             ran += 1;
         }
@@ -800,6 +920,41 @@ mod gpu {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn root_constant_descriptor_index_has_finite_table_reads() {
+        let mut body = Vec::from(s_load_dwordx4_at(12, 4, 3));
+        body.extend(buffer_store_dword(1, 12, 0));
+        let shader = build_cs(&body, false);
+        assert_eq!(shader.root_indexed_views, vec![resource::RootIndexedView {
+            table_slot: 1, constant_slot: 0, constant_dword: 3, byte_offset: 0, shift: 0,
+        }]);
+        assert!(shader.slot_views.contains(&(1, 0)), "the fixed output still reads entry zero");
+        assert!(!shader.slot_views.contains(&(1, super::super::EVERY_ENTRY)), "{:?}", shader.slot_views);
+    }
+
+    #[test]
+    fn unproven_descriptor_index_keeps_full_table_reads() {
+        // s_add_u32 s6, s2, s3: this expression is not covered by RootIndexedView.
+        let mut body = vec![0x8000_0000 | 6 << 16 | 3 << 8 | 2];
+        body.extend(s_load_dwordx4_at(12, 4, 6));
+        body.extend(buffer_store_dword(1, 12, 0));
+        let shader = build_cs(&body, false);
+        assert!(shader.root_indexed_views.is_empty());
+        assert!(shader.slot_views.contains(&(1, super::super::EVERY_ENTRY)), "{:?}", shader.slot_views);
+    }
+
+    #[test]
+    fn proven_index_does_not_hide_an_unproven_load_from_the_same_table() {
+        let mut body = Vec::from(s_load_dwordx4_at(12, 4, 3));
+        body.extend(buffer_store_dword(1, 12, 0));
+        body.push(0x8000_0000 | 6 << 16 | 3 << 8 | 2);
+        body.extend(s_load_dwordx4_at(12, 4, 6));
+        body.extend(buffer_store_dword(1, 12, 0));
+        let shader = build_cs(&body, false);
+        assert_eq!(shader.root_indexed_views.len(), 1);
+        assert!(shader.slot_views.contains(&(1, super::super::EVERY_ENTRY)), "{:?}", shader.slot_views);
     }
 
     const VCC_LO: u32 = 106;

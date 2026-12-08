@@ -96,27 +96,39 @@ static SERVED: AtomicBool = AtomicBool::new(false);
 /// Whether the extended PC keycap palette (`100..=155`) was successfully appended.
 static PALETTE_READY: AtomicBool = AtomicBool::new(false);
 
-/// Live per-scene icon resolver registered by `larp-hle` (`orig_id -> palette_id`).
-static WRAPPED_AFTER: AtomicUsize = AtomicUsize::new(0);
+static TOKEN_AFTER: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
-    static WRAPPED_RETURNS: RefCell<Vec<(u64, *mut u32, u32)>> = const { RefCell::new(Vec::new()) };
+    static TOKEN_RETURNS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
-// The caller owns this info structure. Restore it before returning so cached
-// controller IDs survive a keyboard disable, rebind or input-device switch.
-unsafe fn take_wrapped_icon(regs: &mut larp_loader::callhook::Regs, id: *mut u32, mapped: u32, stub: usize) {
-    let original = unsafe { id.read_unaligned() };
-    WRAPPED_RETURNS.with(|stack| stack.borrow_mut().push((regs.ret, id, original)));
-    unsafe { id.write_unaligned(mapped) };
+unsafe extern "C" fn token_before(regs: *mut larp_loader::callhook::Regs) {
+    let stub = TOKEN_AFTER.load(Ordering::Acquire);
+    if stub == 0 { return; }
+    // The verified token renderer reads the C string at *(const char**)rdx.
+    // Read only through its terminator, bounded to a token-sized buffer.
+    let regs = unsafe { &mut *regs };
+    let token = unsafe { (regs.rdx as *const *const u8).read_unaligned() };
+    let mut bytes = Vec::new();
+    if !token.is_null() {
+        for i in 0..128 {
+            let byte = unsafe { token.add(i).read() };
+            if byte == 0 { break; }
+            bytes.push(byte);
+        }
+    }
+    if super::preview::is_on_foot_diagram_token(&bytes) {
+        super::context::push(super::context::PromptContext::OnFoot);
+    } else {
+        super::context::push_token(&bytes);
+    }
+    TOKEN_RETURNS.with(|stack| stack.borrow_mut().push(regs.ret));
     regs.ret = stub as u64;
 }
 
-unsafe extern "C" fn wrapped_icon_after(_: u64, ret: *mut u64) {
-    let (original_return, id, original_id) = WRAPPED_RETURNS.with(|stack| stack.borrow_mut().pop()).expect("wrapped icon return");
-    unsafe {
-        id.write_unaligned(original_id);
-        ret.write(original_return);
-    }
+unsafe extern "C" fn token_after(_: u64, ret: *mut u64) {
+    let original = TOKEN_RETURNS.with(|stack| stack.borrow_mut().pop()).expect("token return");
+    super::context::pop();
+    unsafe { ret.write(original); }
 }
 
 static LIVE_RESOLVER: OnceLock<fn(u32) -> Option<u32>> = OnceLock::new();
@@ -124,6 +136,12 @@ static LIVE_RESOLVER: OnceLock<fn(u32) -> Option<u32>> = OnceLock::new();
 /// Registers the live per-scene button icon resolver (`orig_id -> palette_id`).
 pub fn set_live_icon_resolver(resolver: fn(u32) -> Option<u32>) {
     let _ = LIVE_RESOLVER.set(resolver);
+}
+
+fn resolve_property_icon(icon: u32) -> Option<u32> {
+    PALETTE_READY.load(Ordering::Acquire)
+        .then(|| LIVE_RESOLVER.get().and_then(|resolve| resolve(icon)))
+        .flatten()
 }
 
 unsafe extern "C" fn button_id_before(regs: *mut larp_loader::callhook::Regs) {
@@ -142,28 +160,30 @@ unsafe extern "C" fn button_id_before(regs: *mut larp_loader::callhook::Regs) {
     }
 }
 
-unsafe extern "C" fn wrapped_icon_before(regs: *mut larp_loader::callhook::Regs) {
-    if !PALETTE_READY.load(Ordering::Acquire) {
-        return;
+fn map_animated_icon(
+    regs: &mut larp_loader::callhook::Regs,
+    palette_ready: bool,
+    resolver: Option<&fn(u32) -> Option<u32>>,
+) {
+    // Native dirty updates pass -1 to retain the current icon. Semantic
+    // resolvers can ignore the physical ID, so reject this before resolving.
+    if palette_ready && regs.rdx as u32 != u32::MAX {
+        if let Some(mapped) = resolver.and_then(|resolve| resolve(regs.rdx as u32)) {
+            // Change only the argument being copied into the UI call builder.
+            // The native icon object and its cached controller ID stay intact.
+            regs.rdx = u64::from(mapped);
+        }
     }
-    let Some(resolver) = LIVE_RESOLVER.get() else {
-        return;
-    };
-    // SAFETY: `regs` points to saved volatile registers on the thunk stack;
-    // `rdx` is `&info` (`[rsp+0x58]` in caller) with `u32 icon_id` at `+8`.
+}
+
+unsafe extern "C" fn animated_icon_before(regs: *mut larp_loader::callhook::Regs) {
+    // SAFETY: the call-site thunk supplies valid saved volatile registers.
     unsafe {
-        let info = (*regs).rdx as usize;
-        if info < 0x1_0000 || (info >> 47) != 0 || (info & 3) != 0 {
-            return;
-        }
-        let id_ptr = (info + 8) as *mut u32;
-        let orig = id_ptr.read_unaligned();
-        if let Some(mapped) = resolver(orig) {
-            let stub = WRAPPED_AFTER.load(Ordering::Acquire);
-            if stub != 0 {
-                take_wrapped_icon(&mut *regs, id_ptr, mapped, stub);
-            }
-        }
+        map_animated_icon(
+            &mut *regs,
+            PALETTE_READY.load(Ordering::Acquire),
+            LIVE_RESOLVER.get(),
+        );
     }
 }
 
@@ -227,6 +247,10 @@ fn kept() -> MutexGuard<'static, Kept> {
 pub enum Refused {
     #[error("the pointer does not lead to code of the image")]
     NotATitlePointer,
+    #[error("the integer UI property bridge does not match the checked build")]
+    PropertyBridgeMismatch,
+    #[error("the native hotkey formatter does not match the checked build")]
+    FooterBridgeMismatch,
     #[error("the hook is already placed")]
     AlreadyPlaced,
     #[error(transparent)]
@@ -271,6 +295,54 @@ pub unsafe fn install(
     let hook: BuildAddress = movie_address;
     // SAFETY: no title thread runs, per the caller.
     unsafe { image.write_pointer(slot, hook as usize) }?;
+    if matches!(style, Style::KeyCaps | Style::KeyCapsPlayStation) {
+        // SAFETY: startup precedes title threads. These reads validate both
+        // addresses as aligned data inside the identified title image.
+        unsafe {
+            image.read_pointer(offsets.controller_preview_instance.0)?;
+            image.read_pointer(offsets.controller_preview_metadata.0)?;
+        }
+        if !super::preview::bind(
+            image.base() + offsets.controller_preview_instance.0 as usize,
+            image.base() + offsets.controller_preview_metadata.0 as usize,
+        ) {
+            return Err(Refused::AlreadyPlaced);
+        }
+        tracing::info!("prompts: native on-foot settings preview context bound");
+        // SAFETY: the build and pre-thread installation contract are inherited.
+        unsafe { super::property::install(image, offsets, resolve_property_icon) }?;
+        // Keep canonical confirmation actions in cached footer text. Physical
+        // A/B pictures alone cannot identify their owner after an Esc round trip.
+        unsafe { super::footer::install(image, offsets.footer) }?;
+    }
+    if matches!(style, Style::KeyCaps | Style::KeyCapsPlayStation) {
+        match larp_loader::callhook::after_stub(token_after) {
+            Ok(stub) => {
+                TOKEN_AFTER.store(stub, Ordering::Release);
+                for site in offsets.token_render_calls {
+                    let site = image.code_address(site.0)?;
+                    let target = image.code_address(offsets.token_render_target.0)?;
+                    match unsafe { larp_loader::callhook::redirect_call(site, target, token_before) } {
+                        Ok(()) => tracing::info!(site = site - image.base(), "prompts: token context hook installed"),
+                        Err(e) => tracing::warn!(error = %e, "prompts: token context hook skipped"),
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "prompts: token return hook unavailable"),
+        }
+    }
+    if matches!(style, Style::KeyCaps | Style::KeyCapsPlayStation) {
+        for site in offsets.animated_icon_calls {
+            let site = image.code_address(site.0)?;
+            let target = image.code_address(offsets.animated_icon_target.0)?;
+            // SAFETY: no title thread runs yet. Each exact call target is
+            // verified before patching; only the icon argument write is hooked.
+            match unsafe { larp_loader::callhook::redirect_call(site, target, animated_icon_before) } {
+                Ok(()) => tracing::info!(site = site - image.base(), "prompts: live animated icon hook installed"),
+                Err(e) => tracing::warn!(error = %e, "prompts: live animated icon hook skipped"),
+            }
+        }
+    }
     if matches!(style, Style::KeyCaps | Style::KeyCapsPlayStation)
         && offsets.button_format_call.0 != 0
         && offsets.button_format_target.0 != 0
@@ -287,29 +359,9 @@ pub unsafe fn install(
             Err(e) => tracing::warn!(error = %e, "prompts: live button icon hook skipped"),
         }
     }
-    if matches!(style, Style::KeyCaps | Style::KeyCapsPlayStation)
-        && offsets.wrapped_icon_call.0 != 0
-        && offsets.wrapped_icon_target.0 != 0
-    {
-        let stub = larp_loader::callhook::after_stub(wrapped_icon_after);
-        if let Ok(stub) = stub {
-            WRAPPED_AFTER.store(stub, Ordering::Release);
-        } else {
-            tracing::warn!("prompts: could not allocate wrapped icon return hook");
-            return Ok(());
-        }
-        // SAFETY: no title thread runs yet; `redirect_call` verifies the 5-byte call instruction.
-        match unsafe {
-            larp_loader::callhook::redirect_call(
-                image.base() + offsets.wrapped_icon_call.0 as usize,
-                image.base() + offsets.wrapped_icon_target.0 as usize,
-                wrapped_icon_before,
-            )
-        } {
-            Ok(()) => tracing::info!("prompts: live wrapped icon hook installed"),
-            Err(e) => tracing::warn!(error = %e, "prompts: live wrapped icon hook skipped"),
-        }
-    }
+    // Never rewrite the wrapped constructor's info+8: it copies the ID into
+    // a persistent native pool before returning. Map only the final builder
+    // arguments above, while the initial token scope is still active.
     Ok(())
 }
 
@@ -601,23 +653,71 @@ extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location
 #[cfg(test)]
 mod tests {
     #[test]
-    fn wrapped_icon_ids_are_restored_after_nested_calls() {
-        let mut id = 30u32;
+    fn token_render_callbacks_restore_nested_context_and_return_addresses() {
+        use super::super::context::{self, PromptContext};
+        let previous = super::TOKEN_AFTER.swap(999, std::sync::atomic::Ordering::AcqRel);
+        let outer_token = c"INPUT_DUCK".as_ptr();
+        let inner_token = c"INPUT_FRONTEND_CANCEL".as_ptr();
         let mut outer: larp_loader::callhook::Regs = unsafe { std::mem::zeroed() };
         outer.ret = 111;
+        outer.rdx = (&outer_token as *const *const c_char) as u64;
         let mut inner = outer;
         inner.ret = 222;
+        inner.rdx = (&inner_token as *const *const c_char) as u64;
         let mut ret = 0;
         unsafe {
-            super::take_wrapped_icon(&mut outer, &mut id, 100, 999);
-            assert_eq!(id, 100);
-            super::take_wrapped_icon(&mut inner, &mut id, 101, 999);
-            assert_eq!(id, 101);
-            super::wrapped_icon_after(0, &mut ret);
-            assert_eq!((id, ret), (100, 222));
-            super::wrapped_icon_after(0, &mut ret);
+            super::token_before(&mut outer);
+            assert_eq!(context::current(), PromptContext::OnFoot);
+            super::token_before(&mut inner);
+            assert_eq!(context::current(), PromptContext::Frontend);
+            super::token_after(0, &mut ret);
+            assert_eq!((context::current(), ret), (PromptContext::OnFoot, 222));
+            super::token_after(0, &mut ret);
         }
-        assert_eq!((id, ret, outer.ret, inner.ret), (30, 111, 999, 999));
+        assert_eq!((context::current(), ret, outer.ret, inner.ret), (PromptContext::Automatic, 111, 999, 999));
+        super::TOKEN_AFTER.store(previous, std::sync::atomic::Ordering::Release);
+    }
+
+    #[test]
+    fn animated_direction_prompts_map_only_the_icon_argument() {
+        let resolver: fn(u32) -> Option<u32> = |id| match id {
+            15 => super::super::palette_icon_for_vk(b'D'),
+            23 => super::super::palette_icon_for_vk(b'J'),
+            _ => None,
+        };
+        for (id, key) in [(15, b'D'), (23, b'J')] {
+            let original = larp_loader::callhook::Regs {
+                r11: 11, r10: 10, r9: 9, r8: 8, rdx: id, rcx: 1,
+                rax: 2, flags: 0x202, ret: 3,
+            };
+            let mut regs = original;
+            super::map_animated_icon(&mut regs, true, Some(&resolver));
+            assert_eq!(regs.rdx, u64::from(super::super::palette_icon_for_vk(key).unwrap()));
+            regs.rdx = original.rdx;
+            assert_eq!(format!("{regs:?}"), format!("{original:?}"));
+
+            // No palette, no resolver, or real-controller mode: preserve the
+            // native ID, including the -1 sentinel meaning no icon.
+            let native: fn(u32) -> Option<u32> = |_| None;
+            for (ready, resolve) in [(false, Some(&resolver)), (true, None), (true, Some(&native))] {
+                super::map_animated_icon(&mut regs, ready, resolve);
+                assert_eq!(regs.rdx, id);
+            }
+            regs.rdx = u64::from(u32::MAX);
+            super::map_animated_icon(&mut regs, true, Some(&resolver));
+            assert_eq!(regs.rdx, u64::from(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn animated_no_update_sentinel_never_reaches_semantic_resolver() {
+        let resolver: fn(u32) -> Option<u32> = |_| panic!("-1 means retain the existing icon");
+        for sentinel in [u64::from(u32::MAX), u64::MAX] {
+            let mut regs: larp_loader::callhook::Regs = unsafe { std::mem::zeroed() };
+            regs.rdx = sentinel;
+            super::map_animated_icon(&mut regs, true, Some(&resolver));
+            assert_eq!(regs.rdx, sentinel);
+        }
     }
 
     use std::ffi::{CStr, c_char, c_void};

@@ -16,7 +16,8 @@
 //!   game, then waits for the render thread and builds the frame's draws.
 //! - The submission begins where the title's submit thread begins a frame
 //!   (the origin event, [`crate::frame`]) and ends at its present; the
-//!   present's markers stand around the layer's present of it. With frame
+//!   present's markers travel with the job and bracket its actual DXGI call,
+//!   not its enqueue on the submit thread. With classic frame
 //!   generation that is where the frame is handed over: the driver puts the
 //!   number on the swap chain's next present, whichever picture that shows.
 //!
@@ -520,32 +521,45 @@ pub(crate) fn submit_begin() {
     mark(api, frame, Kind::SubmitStart);
 }
 
-/// The title presents: the frame its submission ends and its present
-/// begins with, for [`present_end`]; 0 without the mode.
-pub(crate) fn present_begin() -> u64 {
-    let Some(api) = api() else { return 0 };
+/// End title submission, carrying its frame and marker backend to the thread
+/// which actually presents it. Enqueueing work is not a Present call.
+pub(crate) fn submitted() -> Present {
+    let Some(api) = api() else { return Present { api: None, frame: 0, begun: false } };
     let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
     mark(api, frame, Kind::SubmitEnd);
-    mark(api, frame, Kind::PresentStart);
-    PRESENTING.store(frame, Relaxed);
-    frame
+    Present::new(api, frame)
 }
 
-/// The number of the frame being presented (0: none, Reflex inactive), for
-/// Streamline's tags of it (`crate::slfg`).
-static PRESENTING: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn presenting() -> u64 {
-    if ACTIVE.load(Relaxed) { PRESENTING.load(Relaxed) } else { 0 }
+/// Owned by the present job, not its submitter. Dropping an unstarted job
+/// emits no phantom Present markers; a started pair uses the same API/frame
+/// even if the user changes Reflex mode before completion.
+pub(crate) struct Present {
+    api: Option<&'static Api>,
+    frame: u64,
+    begun: bool,
 }
 
-/// The present [`present_begin`] opened has been made.
-pub(crate) fn present_end(frame: u64) {
-    if frame != 0
-        && let Some(api) = api()
-    {
-        mark(api, frame, Kind::PresentEnd);
+impl Present {
+    fn new(api: &'static Api, frame: u64) -> Self {
+        Self { api: Some(api), frame, begun: false }
+    }
+
+    pub(crate) fn frame(&self) -> u64 { self.frame }
+
+    pub(crate) fn begin(&mut self) {
+        if !self.begun && let Some(api) = self.api {
+            mark(api, self.frame, Kind::PresentStart);
+            self.begun = true;
+        }
+    }
+}
+
+impl Drop for Present {
+    fn drop(&mut self) {
+        if self.begun && let Some(api) = self.api {
+            mark(api, self.frame, Kind::PresentEnd);
+        }
     }
 }
 
@@ -620,6 +634,51 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::parse_sleep_enabled;
+
+    #[test]
+    fn async_present_markers_follow_execution_and_cancellation() {
+        use super::*;
+        use std::sync::mpsc;
+        static EVENTS: Mutex<Vec<(u64, u32, std::thread::ThreadId)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn marker(_: *mut c_void, marker: *mut Marker) -> i32 {
+            // SAFETY: mark() supplies a live Marker for this synchronous call.
+            let marker = unsafe { &*marker };
+            EVENTS.lock().unwrap().push((marker.frame, marker.kind, std::thread::current().id()));
+            0
+        }
+        unsafe extern "C" fn mode(_: *mut c_void, _: *mut SleepMode) -> i32 { 0 }
+        unsafe extern "C" fn sleep(_: *mut c_void) -> i32 { 0 }
+        static TEST_API: Api = Api { streamline: false, device: 0, set_sleep_mode: mode, sleep, marker };
+        EVENTS.lock().unwrap().clear();
+        let present = Present::new(&TEST_API, 41);
+        let (send, receive) = mpsc::channel::<Present>();
+        let (run, ready) = mpsc::channel();
+        let (entered, began) = mpsc::channel();
+        let (finish, ending) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut present = receive.recv().unwrap();
+            ready.recv().unwrap();
+            present.begin();
+            present.begin(); // A classic-FG handoff followed by native fallback must not double-start.
+            entered.send(std::thread::current().id()).unwrap();
+            ending.recv().unwrap(); // Model a blocked DXGI Present.
+            drop(present);
+        });
+        send.send(present).unwrap();
+        // The submitter returned and the job has not yet executed.
+        assert!(EVENTS.lock().unwrap().is_empty(), "queued work must not mark PresentStart/End");
+        run.send(()).unwrap();
+        let thread = began.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(*EVENTS.lock().unwrap(), [(41, Kind::PresentStart as u32, thread)]);
+        finish.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(*EVENTS.lock().unwrap(), [
+            (41, Kind::PresentStart as u32, thread), (41, Kind::PresentEnd as u32, thread),
+        ]);
+        EVENTS.lock().unwrap().clear();
+        drop(Present::new(&TEST_API, 42)); // Skipped/cancelled before execution.
+        assert!(EVENTS.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn reflex_sleep_defaults_on_and_honors_disable_values() {

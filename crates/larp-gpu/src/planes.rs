@@ -339,6 +339,19 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     aspect_viewport_for(buf, win)
 }
 
+// Fit the authored 16:9 interface inside either a wide or a tall output.
+// The viewport may already account for the window's own aspect ratio.
+fn interface_viewport(mut viewport: D3D12_VIEWPORT, output: [u32; 2]) -> D3D12_VIEWPORT {
+    let ratio = (output[1] as f32 * 16.0 / 9.0) / output[0] as f32;
+    let width = viewport.Width * ratio.min(1.0);
+    let height = viewport.Height * ratio.recip().min(1.0);
+    viewport.TopLeftX += (viewport.Width - width) * 0.5;
+    viewport.TopLeftY += (viewport.Height - height) * 0.5;
+    viewport.Width = width;
+    viewport.Height = height;
+    viewport
+}
+
 pub(crate) fn record(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
@@ -394,12 +407,10 @@ pub(crate) fn record(
             MaxDepth: 1.0,
         });
         if blend && !crate::hud_layout::active()
-            && larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
+            && larp_core::NATIVE_OUTPUT.get() == Some((size[0], size[1])) {
             let source = plane.GetDesc();
             if source.Height > 0 && source.Width * 9 == u64::from(source.Height) * 16 {
-                let width = vp.Width * (size[1] as f32 * 16.0 / 9.0) / size[0] as f32;
-                vp.TopLeftX += (vp.Width - width) * 0.5;
-                vp.Width = width;
+                vp = interface_viewport(vp, size);
             }
         }
         if !blend && window_viewport.is_some() {
@@ -417,6 +428,24 @@ pub(crate) fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_stays_inside_wide_tall_and_portrait_outputs() {
+        for output in [[3440, 1440], [5120, 1440], [2560, 1600], [1080, 1920], [1920, 1080]] {
+            let original = D3D12_VIEWPORT {
+                TopLeftX: 11.0, TopLeftY: 19.0,
+                Width: output[0] as f32, Height: output[1] as f32,
+                MinDepth: 0.0, MaxDepth: 1.0,
+            };
+            let fitted = interface_viewport(original, output);
+            assert!(fitted.TopLeftX >= original.TopLeftX && fitted.TopLeftY >= original.TopLeftY);
+            assert!(fitted.TopLeftX + fitted.Width <= original.TopLeftX + original.Width + 0.01);
+            assert!(fitted.TopLeftY + fitted.Height <= original.TopLeftY + original.Height + 0.01);
+            assert!((fitted.Width / fitted.Height - 16.0 / 9.0).abs() < 0.001);
+            assert!((2.0 * (fitted.TopLeftX - original.TopLeftX) + fitted.Width - original.Width).abs() < 0.01);
+            assert!((2.0 * (fitted.TopLeftY - original.TopLeftY) + fitted.Height - original.Height).abs() < 0.01);
+        }
+    }
 
     #[test]
     fn aspect_viewport_matches_16_9_and_letterboxes_16_10_and_21_9() {

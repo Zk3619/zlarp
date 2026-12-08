@@ -123,6 +123,7 @@ pub(crate) fn srv(
     element: u64,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) {
+    let _cpu = crate::cputimes::sample(crate::cputimes::Phase::ByteSrv);
     let Some(by_offset) = by_offset(device).filter(|_| element > 0) else {
         // SAFETY: a live buffer and a slot of a heap of ours.
         unsafe { device.CreateShaderResourceView(buffer, Some(desc), at) };

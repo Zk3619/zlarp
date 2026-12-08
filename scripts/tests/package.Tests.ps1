@@ -66,6 +66,15 @@ try {
                 Assert (($names | Select-Object -Unique).Count -eq $names.Count) 'Duplicate ZIP entries'
                 Assert (-not ($names | Where-Object { $_ -notlike 'Larp/*' -and $_ -ne 'INSTALL-UPDATE.txt' })) 'Unexpected root'
                 Assert (-not ($names -match '(^|/)(data|cache|logs|mods)/|game-dir\.txt$|/controls\.ini$|ignore\.tmp$')) 'Private or temporary files shipped'
+                $rootScripts = @($names | Where-Object { $_ -match '^Larp/[^/]+\.(cmd|bat|ps1)$' })
+                Assert (-not (Compare-Object @('Larp/configure.cmd', 'Larp/series-s.cmd', 'Larp/series-x.cmd') $rootScripts)) 'Unexpected root script layout'
+                foreach ($layer in @('launchers', 'maintenance', 'diagnostics', 'runtime')) {
+                    foreach ($source in Get-ChildItem -LiteralPath (Join-Path $root "scripts\$layer") -File | Where-Object {
+                        $_.Extension -in '.cmd', '.bat', '.ps1' -and $_.Name -notin 'configure.cmd', 'series-x.cmd', 'series-s.cmd'
+                    }) {
+                        Assert ($names -contains "Larp/scripts/$layer/$($source.Name)") "Missing layered script: $layer/$($source.Name)"
+                    }
+                }
                 if ($previousNames.ContainsKey($kind)) {
                     Assert (-not (Compare-Object $previousNames[$kind] $names)) 'Version changed internal layout'
                 }
@@ -81,7 +90,7 @@ try {
                 }
             }
             Assert ($null -ne $full.GetEntry('Larp/options.ini')) 'FULL missing default options'
-            Assert ((Entry-Text $full 'Larp/options.ini') -match 'frame_rate = default') 'Unexpected default cap'
+            Assert ((Entry-Text $full 'Larp/options.ini') -notmatch '(?m)^\s*frame_rate\s*=') 'Default options still configure a launcher cap'
             Assert ($null -eq $update.GetEntry('Larp/options.ini')) 'UPDATE overwrites user options'
             Assert ($null -eq $update.GetEntry('Larp/bin/dlss/nvngx_dlss.dll')) 'UPDATE unexpectedly ships DLLs'
             Assert ((Entry-Text $update 'INSTALL-UPDATE.txt').Contains("v$version")) 'Wrong update version'
@@ -125,9 +134,10 @@ try {
     & $packager -Version 'v1.2.5-test' -Package UPDATE -ExecutablePath "$work\larp.exe" -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
     Assert (Test-Path "$work\output\zlarp-v1.2.5-test-windows-nvidia-UPDATE.zip") 'Single UPDATE / version normalization failed'
 
-    # Exercise scripts at installed paths, including whitespace in game paths.
-    [IO.Compression.ZipFile]::ExtractToDirectory("$firstPackageDirectory\zlarp-v1.2.3-test-windows-nvidia-FULL.zip", "$work\installed")
-    $installed = "$work\installed\Larp"
+    # Exercise scripts at installed paths, including whitespace in installation/game paths.
+    $installationParent = "$work\installed with spaces"
+    [IO.Compression.ZipFile]::ExtractToDirectory("$firstPackageDirectory\zlarp-v1.2.3-test-windows-nvidia-FULL.zip", $installationParent)
+    $installed = "$installationParent\Larp"
     & "$installed\scripts\runtime\configure.ps1" -GameDir "$work\game folder"
     foreach ($profile in @('auto', 'mnk', 'xbox', 'playstation')) {
         foreach ($seriesS in @($false, $true)) {
@@ -143,29 +153,43 @@ try {
     }
     [IO.File]::WriteAllText("$installed\options.ini", "frame_rate = 144`nstream_budget = default`n")
     $selection = & "$installed\scripts\runtime\launch.ps1" -CardTimes -ValidateOnly
-    Assert ($selection.FrameRate -eq '144' -and $selection.CardTimes -eq '1' -and $selection.Filter -eq 'info') 'Explicit launch options lost'
+    Assert ([string]::IsNullOrEmpty($selection.FrameRate) -and $selection.CardTimes -eq '1' -and $selection.Filter -eq 'info') 'Legacy cap overrides F10 or diagnostics options lost'
+    # Reproduce upgrading a community FULL with the old default still in options.ini.
+    [IO.File]::WriteAllText("$installed\options.ini", "frame_rate = 60`nstream_budget = default`n")
     [IO.File]::WriteAllText("$installed\controls.ini", 'user bindings')
     $zip = [IO.Compression.ZipFile]::OpenRead("$firstPackageDirectory\zlarp-v1.2.3-test-windows-nvidia-UPDATE.zip")
     try {
         foreach ($entry in $zip.Entries) {
-            $destination = Join-Path "$work\installed" $entry.FullName
+            $destination = Join-Path $installationParent $entry.FullName
             New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $true)
         }
     } finally { $zip.Dispose() }
-    Assert ([IO.File]::ReadAllText("$installed\options.ini").Contains('144')) 'Update overwrote options'
+    Assert ([IO.File]::ReadAllText("$installed\options.ini").Contains('60')) 'Update overwrote options'
+    $env:LARP_FRAME_RATE = '60'
+    $selection = & "$installed\scripts\runtime\launch.ps1" -ValidateOnly
+    Assert ([string]::IsNullOrEmpty($selection.FrameRate)) 'UPDATE retained the legacy 60 FPS environment override'
     Assert ([IO.File]::ReadAllText("$installed\controls.ini") -eq 'user bindings') 'Update overwrote bindings'
     Assert (Test-Path "$installed\game-dir.txt") 'Update removed game directory selection'
     # Check the real BAT/CMD quoting and relative references, not just direct PS invocation.
-    foreach ($entrypoint in Get-ChildItem -LiteralPath (Join-Path $root 'scripts\launchers') -File | Where-Object {
-        $_.Extension -in '.bat', '.cmd' -and $_.Name -notin 'configure.cmd', '1-Select-Game-Folder.bat'
-    }) {
-        $installedEntry = Join-Path $installed $entrypoint.Name
-        $null = & $env:ComSpec /d /c "call `"$installedEntry`" -ValidateOnly"
-        Assert ($LASTEXITCODE -eq 0) "Entrypoint failed: $($entrypoint.Name)"
-    }
-    $null = & $env:ComSpec /d /c "call `"$installed\series-x-gpu-times.cmd`" -ValidateOnly"
-    Assert ($LASTEXITCODE -eq 0) 'GPU timing entrypoint failed'
+    Push-Location -LiteralPath "$work\empty"
+    try {
+        foreach ($entrypoint in Get-ChildItem -LiteralPath (Join-Path $root 'scripts\launchers') -File | Where-Object {
+            $_.Extension -in '.bat', '.cmd'
+        }) {
+            $relative = if ($entrypoint.Name -in 'configure.cmd', 'series-x.cmd', 'series-s.cmd') {
+                $entrypoint.Name
+            } else { "scripts\launchers\$($entrypoint.Name)" }
+            $installedEntry = Join-Path $installed $relative
+            $arguments = if ($entrypoint.Name -in 'configure.cmd', '1-Select-Game-Folder.bat') {
+                "-GameDir `"$work\game folder`""
+            } else { '-ValidateOnly' }
+            $null = & $env:ComSpec /d /c "call `"$installedEntry`" $arguments"
+            Assert ($LASTEXITCODE -eq 0) "Entrypoint failed: $relative"
+        }
+        $null = & $env:ComSpec /d /c "call `"$installed\scripts\diagnostics\series-x-gpu-times.cmd`" -ValidateOnly"
+        Assert ($LASTEXITCODE -eq 0) 'GPU timing entrypoint failed'
+    } finally { Pop-Location }
     Write-Host 'PASS: release versions, automatic backups, repeated packaging, FULL/UPDATE hashes, config preservation, failures and installed entrypoints.'
 } finally {
     Get-ChildItem Env:LARP_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }

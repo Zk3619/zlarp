@@ -9436,6 +9436,15 @@ impl<'a> Lower<'a> {
             if rp.root != RootType::Table {
                 continue;
             }
+            // The CPU evaluates precisely this load's index from the draw's
+            // root constants before binding. A different dynamic load (including
+            // a waterfall revisiting this site) still needs the whole table.
+            if matches!(leaf, Source::Loaded { .. })
+                && !self.x.res.waterfall.loads.contains(load)
+                && self.x.res.root_indexed_sources.contains(&(*load, *first))
+            {
+                continue;
+            }
             let fixed = matches!(leaf, Source::Loaded { .. })
                 && a.dynamic.is_none()
                 && !self.x.res.waterfall.loads.contains(load);

@@ -74,9 +74,10 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
         &[
-            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
+            ("look.section.output", &["*console", "+display_mode", "window_topmost", "resolution", "frame_rate", "sync_interval"]),
             ("look.section.image", &["gamma", "exposure"]),
             ("look.section.language", &["language"]),
+            ("look.section.startup", &["skip_intro"]),
             ("look.section.output", &["+stretch"]),
             ("look.section.menu", &["*style", "*see", "*text", "*import", "*export", "*restart"]),
         ],
@@ -85,6 +86,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.controls",
         &[
             ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
+            ("look.section.keyboard", &["block_ime"]),
             ("look.section.camera", &["first_person", "+keyboard_driving", "+vehicle_auto_center"]),
             ("look.section.pad", &["+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
         ],
@@ -133,6 +135,7 @@ fn untested_tab(key: &str) -> usize {
         || key.contains("mip")
         || key.contains("cull")
         || key.contains("decoration")
+        || key == "object_detail_distance"
     {
         2
     } else {
@@ -192,6 +195,7 @@ fn tabs(s: &State) -> Vec<Tab> {
         ("controls.group.on_foot", "move_up", "look_right"),
         ("controls.group.navigation", "dpad_up", "menu_move_right"),
         ("controls.group.vehicle", "accelerate", "vehicle_look_behind"),
+        ("controls.group.bicycle", "bike_pedal", "bike_bell"),
         ("controls.group.aircraft", "aircraft_accelerate", "aircraft_action"),
         ("controls.group.extras", "right_stick_mouse", "right_stick_drag"),
     ] {
@@ -256,7 +260,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         Item::Input(i) => { if let Err(e) = mouse::set_extra(i, to) { s.menu.note = Some(e); } }
         Item::Share(_) => {},
         Item::Opt(o) => {
-            if menu::index(s.opts[o].wanted) != to {
+            if s.opts[o].wanted != menu::pick(to) {
                 menu::change(s, o, menu::pick(to));
             }
         }
@@ -662,16 +666,16 @@ fn view(s: &State) -> View {
                         },
                         None => {
                             let values: Vec<String> = std::iter::once(opt.display_text(None))
-                                .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
+                                .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(super::Selection::Preset(i)))))
                                 .collect();
                             let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
                             let control = match opt.wanted {
-                                Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
+                                Some(super::Selection::Preset(i)) if texts == ["off", "on"] => Control::Switch(i == 1),
                                 _ => Control::Choice,
                             };
                             let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
                             pending_any |= pending;
-                            let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
+                            let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1).map(super::Selection::Preset), v)).collect();
                             let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
                             Line::Row { label, value, values, control, dim: unused(s, opt), pending }
                         }
@@ -777,7 +781,7 @@ fn view(s: &State) -> View {
                 _ => whose.to_owned(),
             };
             let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
-            options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
+            options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(super::Selection::Preset(i)), opt.display_text(Some(super::Selection::Preset(i)))), opt.wanted == Some(super::Selection::Preset(i)))));
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
@@ -862,11 +866,11 @@ fn opt_of<'a>(s: &'a State, key: &str) -> Option<&'a super::Opt> {
 fn value_of(opt: &super::Opt) -> Option<f64> {
     match &opt.env {
         Some((_, v)) => Some(*v),
-        None => opt.wanted.map(|i| opt.def.choices[i].value),
+        None => opt.wanted.map(|i| i.value(opt.def)),
     }
 }
 
-/// The output size chosen (at the next start), else the console's default.
+/// The requested output size (at reset when supported), else the console's default.
 fn output_size(s: &State) -> (u32, u32) {
     match opt_of(s, "resolution").and_then(value_of) {
         Some(v) => larp_game::settings::size_of(v),
@@ -891,12 +895,13 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
 
 /// The render size of a value of the render scale or of the upscaler's mode,
 /// after its name: "2/3 · 1280 × 720".
-fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> String {
+fn with_size(s: &State, opt: &super::Opt, pick: super::Pick, text: String) -> String {
     let (w, h) = output_size(s);
     let size = match opt.def.key {
         "scaling_mode" => {
             let i = match pick {
-                Some(i) => Some(i),
+                Some(super::Selection::Preset(i)) => Some(i),
+                Some(super::Selection::Resolution(..)) => None,
                 None => opt.title.map(|v| v as usize),
             };
             i.and_then(|i| opt.def.choices.get(i)).and_then(|c| {
@@ -908,7 +913,7 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
         "upscaler_mode" => {
             let r = match &opt.env {
                 Some((_, v)) => *v,
-                None => pick.map_or(0.5, |i| opt.def.choices[i].value),
+                None => pick.map_or(0.5, |i| i.value(opt.def)),
             };
             let side = |x: u32| (((x as f64 * r) / 16.0).round() as u32 * 16).max(16);
             Some((side(w), side(h)))
@@ -1732,7 +1737,8 @@ mod tests {
         assert_eq!(untested_tab("shadow_soft_shadows"), 1);
         assert_eq!(untested_tab("rt_local_shadows"), 1);
         assert_eq!(untested_tab("water_quality"), 3);
-        assert_eq!(untested_tab("tex_lod_scale_hd"), 2);
+        assert_eq!(untested_tab("texture_distance_hd_models"), 2);
+        assert_eq!(untested_tab("object_detail_distance"), 2);
         assert_eq!(untested_tab("lighting_quality"), 0);
     }
 

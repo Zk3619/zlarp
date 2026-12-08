@@ -225,7 +225,10 @@ A view declared with `positions` adds to the interface:
 - `u252 space1`, the counters: the replacement may add to the 16 dwords from byte 34000
   (`crate::rt::POSITION_COUNTS_AT`): per block b (0 to 3) at dword 3b lanes at its position test, 3b + 1 lanes
   with positions, 3b + 2 normals of length 0; at 12 lanes at the facing test, at 13 lanes passing it. The
-  diagnostics report prints them per frame.
+  diagnostics report prints them per frame. The six hand-written ray-query replacements compile these
+  counters out by default: they are diagnostic output only, and their shared global atomics add contention
+  inside the candidate loops. Compile explicitly with `-D LARP_REPLACEMENT_RT_COUNTS=1` to collect them.
+  A host built with `diagnostics` also needs these instrumented replacements for nonzero position counts.
 
 All three are root UAVs (`RWByteAddressBuffer`), read only but the counters: the pool is written on one list
 and read on others, on both queues, so it stays in unordered access. Root views have no bounds: read an
@@ -283,6 +286,18 @@ dxc with the build script's flags (validated, so the container's digest is set, 
 reflection stripped). A container compiled without
 validation (`-Vd`, digest zero) is accepted: the layer sets the digest native D3D12 checks and says so in the
 log line.
+
+For example, to enable the position counters for a single replacement in a separate output folder:
+
+```powershell
+dxc -nologo -T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug `
+  -D LARP_REPLACEMENT_RT_COUNTS=1 -D LARP_VIEW_HEAP_SIZE=2097152u `
+  shaders/replace/6d7fe7745ab9c6d8.compute.hlsl -Fo <output>/6d7fe7745ab9c6d8.compute.dxil
+```
+
+Use the heap size matching the run (`1000000u` for the default heap). These counter-enabled containers
+are for targeted diagnosis; normal builds keep the counters disabled. The game's own UAV atomics,
+ray-query traversal, candidate tests and output writes remain enabled in both variants.
 
 ## What the log says
 

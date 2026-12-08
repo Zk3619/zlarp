@@ -176,6 +176,7 @@ pub enum Seat {
     BoatDriver,
     AircraftPilot,
     Passenger,
+    BicycleRider,
 }
 
 fn ptr_ok(at: u64) -> bool {
@@ -621,6 +622,7 @@ unsafe fn is_driver_of(base: usize, veh: u64, player: u64) -> bool {
 
 fn classify_driver_seat(veh_type: Option<u32>) -> Seat {
     match veh_type {
+        Some(8) => Seat::BicycleRider,
         Some(t) if t <= 31 && (VEH_TYPE_AIRCRAFT_MASK >> t) & 1 != 0 => Seat::AircraftPilot,
         Some(t) if t <= 31 && (VEH_TYPE_BOAT_MASK >> t) & 1 != 0 => Seat::BoatDriver,
         _ => Seat::Driver,
@@ -666,7 +668,8 @@ mod tests {
         for boat in [9, 10, 11] {
             assert_eq!(classify_driver_seat(Some(boat)), Seat::BoatDriver);
         }
-        for land in [0, 2, 7, 8, 12, 13] {
+        assert_eq!(classify_driver_seat(Some(8)), Seat::BicycleRider);
+        for land in [0, 2, 7, 12, 13] {
             assert_eq!(classify_driver_seat(Some(land)), Seat::Driver);
         }
         assert_eq!(classify_driver_seat(None), Seat::Driver);

@@ -93,18 +93,20 @@ pub(crate) fn viewport(
     minimap: bool,
 ) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT> {
     if !active() { return None; }
-    let &(width, height) = larp_core::NATIVE_OUTPUT.get()?;
+    let (width, height) = larp_core::NATIVE_OUTPUT.get()?;
     let (stage_width, stage_height) = virtual_size((width, height), false, 1.0)?;
     let ratio = (height as f32 * stage_width as f32) / (width as f32 * stage_height as f32);
     let scale = if minimap { f32::from_bits(SCALE.load(Ordering::Relaxed)) } else { 1.0 };
     let edges = minimap && EDGES.load(Ordering::Relaxed);
     virtual_size((width, height), edges, scale)?;
-    let left = if edges { 0.0 } else { 1920.0 * (1.0 - ratio) };
+    let horizontal = ratio.min(1.0);
+    let vertical = ratio.recip().min(1.0);
+    let left = if edges { 0.0 } else { 1920.0 * (1.0 - horizontal) };
     Some(windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT {
         TopLeftX: left,
-        TopLeftY: 2160.0 * (1.0 - scale),
-        Width: 3840.0 * ratio * scale,
-        Height: 2160.0 * scale,
+        TopLeftY: 1080.0 * (1.0 - vertical) + 2160.0 * vertical * (1.0 - scale),
+        Width: 3840.0 * horizontal * scale,
+        Height: 2160.0 * vertical * scale,
         ..original
     })
 }

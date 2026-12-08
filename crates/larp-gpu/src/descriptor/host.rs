@@ -3443,6 +3443,7 @@ fn sampler_in_views(view: &View, place: &'static str) -> bool {
 /// entry in its heap's table of shifts must say ([`HostHeap::set_shift`]);
 /// or `None` if it cannot.
 pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept, u32)> {
+    let _cpu = crate::cputimes::sample(crate::cputimes::Phase::DescriptorMake);
     let host = host()?;
     let device = &host.device;
     match view {

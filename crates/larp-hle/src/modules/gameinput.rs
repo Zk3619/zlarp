@@ -25,6 +25,10 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
+
+pub fn semantic_control(hash: u32, native_frame: u32) -> Option<larp_game::controls::Sample> {
+    mouse::semantic::query(hash, native_frame)
+}
 mod haptics;
 mod taps;
 mod playstation;
@@ -32,6 +36,9 @@ mod ps5_trigger;
 mod script;
 mod sdl;
 mod stats;
+mod key_edges;
+
+static KEY_EDGES: key_edges::KeyEdges = key_edges::KeyEdges::new();
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
 pub fn playstation_pad_present() -> bool {
@@ -1024,13 +1031,19 @@ impl State {
         }
         let any_pad = pads.iter().any(Option::is_some);
         let mapped = !blocked && maps_keys();
+        // Inspect genuine host readings before keyboard stand-in buttons merge.
+        // An active controller keeps the complete original semantic query path.
+        mouse::semantic::ownership(mapped, pads.iter().flatten().any(|pad| {
+            pad.buttons != 0 || pad.left_trigger > 0.05 || pad.right_trigger > 0.05
+                || pad.left_x.abs() > 0.2 || pad.left_y.abs() > 0.2
+                || pad.right_x.abs() > 0.2 || pad.right_y.abs() > 0.2
+        }));
         if std::mem::replace(&mut self.mapped, mapped) != mapped {
             // Relative mouse packets received during the other device's turn
             // must not all become one turn of the camera on hand-off.
             mouse::discard_motion();
         }
         let typed = if mapped { fallback(&keys) } else { PadState::default() };
-        let capture = mapped && mouse::mouse_captured();
         let fallback = (!any_pad).then(PadState::default);
         for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
             // The keyboard also presses every connected pad: hosts list
@@ -1038,7 +1051,9 @@ impl State {
             // interface, a virtual copy of a pad), and with one listed the
             // stand-in is gone, so a title waiting on "its" pad (at its
             // start screen) never heard the keyboard.
-            let keys = self.taps[slot].poll(typed, capture && pad.is_some(), now);
+            // Menu confirmation also needs to survive a short key press. Mouse
+            // capture is not a prerequisite for keyboard input on the frontend.
+            let keys = self.taps[slot].poll(typed, mapped && pad.is_some(), now);
             let pad = pad.map(|p| with_keys(p, &keys));
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
@@ -1908,12 +1923,14 @@ mod host {
 
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
+        let edges = super::KEY_EDGES.take();
         if !focused() { return Vec::new(); }
         // Left/right modifiers only, no mouse buttons; build KeyState directly.
         let held = (0x08..=0xFE_u8)
             .filter(|vk| !(0x10..=0x12).contains(vk))
             // SAFETY: plain queries.
-            .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0);
+            .filter(|&vk| edges[usize::from(vk) / 64] & (1 << (vk % 64)) != 0
+                || unsafe { GetAsyncKeyState(i32::from(vk)) } < 0);
         key_states(held)
     }
 

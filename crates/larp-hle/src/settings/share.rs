@@ -66,6 +66,13 @@ fn parse(text: &str) -> Result<Import, String> {
         }
         let (k, v) = line.split_once('=').ok_or(larp_core::i18n::text("settings.share.malformed"))?;
         let k = k.trim().to_ascii_lowercase();
+        // Resolve aliases before duplicate detection: old and current names
+        // address the same option, including in community-format imports.
+        let k = if section == "settings" {
+            larp_game::settings::renamed_key(&k).unwrap_or(&k).to_owned()
+        } else {
+            k
+        };
         let v = v.trim().to_owned();
         if k.is_empty() || all.insert((section.clone(), k), v).is_some() {
             return Err(larp_core::i18n::text("settings.share.duplicate_key").into());
@@ -374,6 +381,18 @@ mod tests {
     fn reject_duplicate_and_future() {
         assert!(parse(&format!("{H}[controls]\njump=W\njump=Q\n")).is_err());
         assert!(parse(&H.replace("version=1", "version=2")).is_err());
+    }
+    #[test]
+    fn renamed_settings_imports_are_canonical_and_collisions_are_rejected() {
+        for &(old, new) in larp_game::settings::RENAMED_KEYS {
+            let p = parse(&format!("{H}[settings]\n{old}=default\n")).unwrap();
+            assert_eq!(p.settings.get(new).map(String::as_str), Some("default"));
+            assert!(!p.settings.contains_key(old));
+            for keys in [format!("{old}=default\n{new}=default"), format!("{new}=default\n{old}=default")] {
+                assert!(parse(&format!("{H}[settings]\n{keys}\n")).is_err());
+                assert!(parse(&format!("[larp-settings]\nformat=larp-settings\nversion=1\n[settings]\n{keys}\n")).is_err());
+            }
+        }
     }
     #[test]
     fn backup_and_paths_are_excluded() {

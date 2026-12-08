@@ -60,19 +60,23 @@ pub fn is_call_to(code: &[u8], site: usize, target: usize) -> bool {
 /// The thunk: saves, calls `before`, restores, runs `replaced`, jumps to
 /// `resume`. Position independent.
 fn before_thunk(before: usize, replaced: &[u8], resume: usize) -> Vec<u8> {
+    register_thunk(before, replaced, resume, 0x88)
+}
+
+fn register_thunk(before: usize, replaced: &[u8], resume: usize, frame: u8) -> Vec<u8> {
     let mut c = vec![0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53];
-    c.extend([0x48, 0x81, 0xEC, 0x88, 0, 0, 0]); // sub rsp, 0x88
+    c.extend([0x48, 0x81, 0xEC, frame, 0, 0, 0]);
     for x in 0..6u8 {
         c.extend([0xF3, 0x0F, 0x7F, 0x44 | x << 3, 0x24, 0x20 + 0x10 * x]); // movdqu [rsp+..], xmmN
     }
-    c.extend([0x48, 0x8D, 0x8C, 0x24, 0x88, 0, 0, 0]); // lea rcx, [rsp+0x88]: the saved registers
+    c.extend([0x48, 0x8D, 0x8C, 0x24, frame, 0, 0, 0]); // saved registers
     c.extend([0x48, 0xB8]);
     c.extend((before as u64).to_le_bytes()); // mov rax, before
     c.extend([0xFF, 0xD0]); // call rax
     for x in 0..6u8 {
         c.extend([0xF3, 0x0F, 0x6F, 0x44 | x << 3, 0x24, 0x20 + 0x10 * x]); // movdqu xmmN, [rsp+..]
     }
-    c.extend([0x48, 0x81, 0xC4, 0x88, 0, 0, 0]); // add rsp, 0x88
+    c.extend([0x48, 0x81, 0xC4, frame, 0, 0, 0]);
     c.extend([0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58, 0x9D]);
     c.extend(replaced);
     c.extend([0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
@@ -160,6 +164,23 @@ pub unsafe fn redirect_call(site: usize, target: usize, before: Before) -> Resul
     unsafe { write_code(site, &call) }
 }
 
+/// Replaces one verified direct call, preserving its arguments and return ABI.
+/// The near thunk only jumps; `replacement` returns directly to the caller.
+///
+/// # Safety
+/// The title is stopped, `site` is mapped code, and `replacement` has exactly
+/// the same calling convention, parameters and result as `target`.
+pub unsafe fn replace_call(site: usize, target: usize, replacement: usize) -> Result<()> {
+    // SAFETY: the caller guarantees the mapped instruction and stopped title.
+    let found = unsafe { std::slice::from_raw_parts(site as *const u8, 5) };
+    if !is_call_to(found, site, target) {
+        bail!("bytes at {site:#x} are {found:02x?}, not a call to {target:#x}");
+    }
+    let old: [u8; 5] = found.try_into().expect("verified five-byte call");
+    // Shared near relays preserve all integer/SIMD ABI registers.
+    unsafe { crate::call_site(site, &old, replacement) }.map_err(Into::into)
+}
+
 /// Turns the function entry at `entry`, whose first bytes must be
 /// `prologue` (whole instructions, position independent, at least 5
 /// bytes), into a jump to a thunk that runs `before`, then the prologue,
@@ -184,6 +205,25 @@ pub unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Resul
     jump.resize(prologue.len(), 0x90);
     // SAFETY: the caller's promise.
     unsafe { write_code(entry, &jump) }
+}
+
+/// Observe a verified instruction boundary inside a function whose current RSP
+/// is 16-byte aligned. Unlike entry hooks there is no pushed return address:
+/// `Regs::ret` is the first stack word at the site and MUST NOT be changed.
+///
+/// # Safety
+/// No title thread runs yet. The full position-independent instructions in
+/// `expected` can move to a thunk; no branch enters their middle. RSP is 0 mod
+/// 16 at this site (not the 8 mod 16 of a Win64 function entry).
+pub unsafe fn hook_aligned_body(site: usize, expected: &[u8], before: Before) -> Result<()> {
+    if expected.len() < 5 { bail!("body hook needs at least five instruction bytes"); }
+    let found = unsafe { std::slice::from_raw_parts(site as *const u8, expected.len()) };
+    if found != expected { bail!("body hook bytes at {site:#x} do not match"); }
+    let thunk = place(site, &register_thunk(before as usize, expected, site + expected.len(), 0x80))?;
+    let mut jump = vec![0xe9];
+    jump.extend(rel32(site + 5, thunk)?);
+    jump.resize(expected.len(), 0x90);
+    unsafe { write_code(site, &jump) }
 }
 
 /// Writes `new` over the code at `at` if the bytes there are `expected`
@@ -230,6 +270,29 @@ mod tests {
     static ENTRY_SEEN: Mutex<Vec<Regs>> = Mutex::new(Vec::new());
     static RETURNED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
     static STUB: AtomicUsize = AtomicUsize::new(0);
+    static BODY_VALUE: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn body_value(regs: *mut Regs) {
+        BODY_VALUE.store(unsafe { (*regs).rax } as usize, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn an_aligned_body_hook_preserves_result_stack_and_relocated_instruction() {
+        // Entry RSP=8 mod16; sub28 makes the body aligned. The displaced ADD
+        // must still execute once, after observing the preceding LEA result.
+        let mut code = vec![0x48,0x83,0xec,0x28, 0x48,0x8d,0x04,0x11];
+        let body = [0x48,0x83,0xc0,0x01,0x90];
+        code.extend(body);
+        code.extend([0x48,0x83,0xc4,0x28,0xc3]);
+        let entry = code_page(body_value as *const () as usize, &code);
+        assert!(unsafe { hook_aligned_body(entry + 8, &[0x90;5], body_value) }.is_err());
+        unsafe { hook_aligned_body(entry + 8, &body, body_value) }.unwrap();
+        let f: extern "C" fn(u64,u64) -> u64 = unsafe { std::mem::transmute(entry) };
+        assert_eq!(f(40,2),43);
+        assert_eq!(BODY_VALUE.load(Ordering::Relaxed),42);
+        assert_eq!(f(7,8),16);
+        assert_eq!(BODY_VALUE.load(Ordering::Relaxed),15);
+    }
 
     extern "C" fn target(a: u64, b: u64, c: u64, d: u64) -> u64 {
         a * 1000 + b * 100 + c * 10 + d
@@ -312,6 +375,26 @@ mod tests {
         assert_eq!((seen[0].rcx, seen[0].rdx, seen[0].r8, seen[0].r9), (1, 2, 3, 4));
         assert_eq!(seen[0].ret as usize, site + 5);
         assert_eq!((seen[1].rcx, seen[1].r9), (5, 8));
+    }
+
+    #[test]
+    fn a_replaced_call_preserves_arguments_and_uses_the_replacement_return() {
+        extern "C" fn replacement(a: u64, b: u64, c: u64, d: u64) -> u64 {
+            10000 + a * 1000 + b * 100 + c * 10 + d
+        }
+        let t = target as *const () as usize;
+        let mut code = vec![0x48, 0x83, 0xEC, 0x28, 0xE8, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3];
+        let probe = crate::tls::near(t, 0).unwrap() as usize;
+        code[5..9].copy_from_slice(&rel32(probe + 9, t).unwrap());
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), probe as *mut u8, code.len()) };
+        let mut old = 0;
+        unsafe { VirtualProtect(probe as _, 4096, PAGE_EXECUTE_READ, &mut old) };
+        let f: extern "C" fn(u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(probe) };
+        assert!(unsafe { replace_call(probe + 4, t + 1, replacement as *const () as usize) }.is_err());
+        assert_eq!(f(1, 2, 3, 4), 1234);
+        unsafe { replace_call(probe + 4, t, replacement as *const () as usize) }.unwrap();
+        assert_eq!(f(1, 2, 3, 4), 11234);
+        assert_eq!(f(5, 6, 7, 8), 15678);
     }
 
     #[test]

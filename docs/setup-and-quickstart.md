@@ -28,9 +28,12 @@ Larp\
 ├── mods\                 (optional — drop .dll / .asi trainers here)
 ├── mfg\                  (optional — external winmm.dll / MFGUnlocker.dll; enable LARP_MFG_UNLOCKER=1 and provide the complete Streamline runtime; see environment-variables.md)
 ├── scripts\
-│   └── runtime\
-│       ├── launch.ps1
-│       └── configure.ps1
+│   ├── runtime\
+│   │   ├── launch.ps1
+│   │   └── configure.ps1
+│   ├── launchers\        (numbered keyboard/gamepad launchers and folder selector)
+│   ├── maintenance\      (NVIDIA shader heap setup and optional Defender exclusion)
+│   └── diagnostics\      (series-x-gpu-times.cmd)
 └── bin\
     ├── larp.exe
     ├── D3D12\
@@ -96,7 +99,7 @@ your controller, keyboard, and mouse will immediately work!
 
 - **Driver updates (v1.1.7+):** Native Windows pipeline caches are automatically scoped by adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`, PR #376), so driver updates safely create a fresh folder without colliding with old blobs. You can delete older driver folders (or the legacy `cache\pipelines\blobs\` folder) to reclaim ~6 GB of disk space.
 - **Move pipeline cache to another drive (#512):** Set `LARP_PIPELINE_CACHE_DIR=D:\larp-pipelines` or add `pipeline_cache_dir = D:\larp-pipelines` in `data\7952987A\settings.ini`.
-- **Faster first compilation on Windows:** Optionally run `2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (included in Windows zips) to exclude `cache\pipelines` from real-time antivirus scans.
+- **Faster first compilation on Windows:** Optionally run `scripts/maintenance/2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (included in Windows zips) to exclude `cache\pipelines` from real-time antivirus scans.
 - **Deleting `Larp\cache` never touches your saves** — saves always live in `Larp\data\`.
 
 ---
@@ -110,9 +113,11 @@ Saves are **100% compatible** across Darner, VIctory, FoxHound, and Larp because
    - **Darner:** `%LOCALAPPDATA%\darner\data\7952987A\`
    - **VIctory / FoxHound:** `%LOCALAPPDATA%\victory\data\7952987A\`
 3. Copy **both** the **`saves`** folder and the **`storage`** folder.
-4. Paste them directly into **`Larp\data\7952987A\`** so the final paths are:
-   - `Larp\data\7952987A\saves\`
-   - `Larp\data\7952987A\storage\`
+4. Paste both folders into the active data directory's `7952987A` folder:
+   - **Bundled-launcher example** (`series-s.cmd` / `series-x.cmd`): `Larp\data\7952987A\saves\` and `Larp\data\7952987A\storage\`, because those launchers set `LARP_DATA_DIR` to the package's `data` folder.
+   - **Custom launcher / custom data directory**: `<data_dir>\7952987A\saves\` and `<data_dir>\7952987A\storage\`, where `<data_dir>` is the effective `LARP_DATA_DIR` value. Run `larp.exe config` in the same environment to see it.
+
+
 
 > [!IMPORTANT]
 > If you only copy `saves` without `storage`, or accidentally create an extra nested folder (`Larp\data\7952987A\7952987A\saves`), the game will treat the profile as empty, start from scratch, and overwrite it! Always keep a backup copy first.

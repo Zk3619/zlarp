@@ -192,7 +192,7 @@ pub struct Region {
 /// from arena `arena`, `crate::staging::Piece`), to offset `at` of the card
 /// buffer.
 pub(crate) struct Queued {
-    pub(crate) buffer: ID3D12Resource,
+    pub(crate) buffer: Arc<ID3D12Resource>,
     pub(crate) offset: u64,
     pub(crate) arena: Option<usize>,
     pub(crate) at: u64,
@@ -367,11 +367,13 @@ impl Feed {
     /// Appends a queued copy, coalescing with the previous entry when both
     /// come from the same staging arena and touch contiguously in both upload
     /// offset and card-buffer destination.
-    fn push_queued(&mut self, buffer: ID3D12Resource, offset: u64, arena: Option<usize>, at: u64, len: u64) {
+    fn push_queued(&mut self, buffer: Arc<ID3D12Resource>, offset: u64, arena: Option<usize>, at: u64, len: u64) {
         if let Some(prev) = self.queued.last_mut()
-            && prev.buffer == buffer
             && let Some(merged_len) =
                 can_coalesce_span(prev.arena, prev.offset, prev.at, prev.len, prev.pieces, arena, offset, at, len)
+            // Pieces of one arena share this exact allocation. Pointer
+            // identity avoids COM QueryInterface while the feed is locked.
+            && Arc::ptr_eq(&prev.buffer, &buffer)
         {
             prev.len = merged_len;
             prev.pieces += 1;
@@ -557,14 +559,20 @@ pub fn written(address: usize, len: usize, event: Event) {
     let mut made: Option<Made> = None;
     // Whether this announcement is counted among those refused in part.
     let mut refused = false;
+    // These counters are consumed only by the debug frame report. Small
+    // write-backs include every draw packet: avoid clocks and contended
+    // atomic writes in their serialized upload path when that report is off.
+    let reporting = tracing::enabled!(tracing::Level::DEBUG);
     loop {
         let mut feed = feed();
-        let held = std::time::Instant::now();
+        let held = reporting.then(std::time::Instant::now);
         let Some(heap) = &feed.heap else {
             drop(feed);
             drop(made);
-            count(DROPPED, 1);
-            count(DROPPED + 1, len as u64);
+            if reporting {
+                count(DROPPED, 1);
+                count(DROPPED + 1, len as u64);
+            }
             return;
         };
         let (start, from, to) = (heap.start, at.max(heap.start), end.min(heap.end));
@@ -577,8 +585,10 @@ pub fn written(address: usize, len: usize, event: Event) {
                 match feed.queue(start, a, b, &mut made) {
                     Ok(()) => {
                         kept += b - a;
-                        count(2 * event as usize, 1);
-                        count(2 * event as usize + 1, (b - a) as u64);
+                        if reporting {
+                            count(2 * event as usize, 1);
+                            count(2 * event as usize + 1, (b - a) as u64);
+                        }
                         // With the check: the differing runs this covers are stated.
                         #[cfg(feature = "diagnostics")]
                         if let Feed { follow, model: Some(model), .. } = &mut *feed {
@@ -593,7 +603,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             }
             // The card's own bytes passed over in this section.
             let passed = wanted.as_ref().map_or(to, |w| w.1) - from;
-            if kept < passed {
+            if reporting && kept < passed {
                 if !refused {
                     count(REFUSED, 1);
                     refused = true;
@@ -602,7 +612,9 @@ pub fn written(address: usize, len: usize, event: Event) {
             }
         }
         drop(feed);
-        count(HELD_US, held.elapsed().as_micros() as u64);
+        if let Some(held) = held {
+            count(HELD_US, held.elapsed().as_micros() as u64);
+        }
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
         let Some((want, a)) = wanted else { return };
@@ -1755,6 +1767,77 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires D3D12; exercises real concurrent upload snapshots"]
+    fn concurrent_uploads_keep_each_snapshot_and_its_queue_order() {
+        use windows::Win32::Graphics::Direct3D12::D3D12_RANGE;
+
+        let shared = Mutex::new((Feed {
+            heap: None,
+            queued: UploadQueue::new(),
+            staging: Staging::new("concurrent upload regression", |_, _| {}),
+            cards_own: Vec::new(),
+            #[cfg(feature = "diagnostics")]
+            regions: Vec::new(),
+            #[cfg(feature = "diagnostics")]
+            model: None,
+            #[cfg(feature = "diagnostics")]
+            follow: Follow::new(),
+        }, Vec::new()));
+        std::thread::scope(|scope| {
+            for thread in 0..4u8 {
+                let shared = &shared;
+                scope.spawn(move || {
+                    for sequence in 0..64u8 {
+                        let mut source = [thread * 64 + sequence; 256];
+                        let address = source.as_ptr() as usize;
+                        let mut made = None;
+                        loop {
+                            let mut guard = shared.lock().unwrap();
+                            match guard.0.queue(address, address, address + source.len(), &mut made) {
+                                Ok(()) => {
+                                    guard.1.push(source[0]);
+                                    break;
+                                }
+                                Err(want) => {
+                                    drop(guard);
+                                    // Match production: allocation and unused-resource release
+                                    // happen outside the producer lock.
+                                    drop(made.take());
+                                    made = Some(want.make().expect("D3D12 upload allocation"));
+                                }
+                            }
+                        }
+                        // A later source write must not alter the queued snapshot.
+                        source.fill(0);
+                        std::hint::black_box(&source);
+                    }
+                });
+            }
+        });
+        let (mut feed, expected) = shared.into_inner().unwrap();
+        let queued = feed.queued.take();
+        assert_eq!(queued.len(), 256, "overlapping destinations must not coalesce");
+        let buffer = &queued[0].buffer;
+        let weak = Arc::downgrade(buffer);
+        let mut data = std::ptr::null_mut();
+        // SAFETY: all producers finished; every queued offset is within this
+        // live upload allocation. Reading write-combined memory is test-only.
+        unsafe { buffer.Map(0, None, Some(&mut data)).unwrap() };
+        for (q, value) in queued.iter().zip(expected) {
+            assert!(Arc::ptr_eq(buffer, &q.buffer));
+            assert_eq!((q.at, q.len, q.pieces), (0, 256, 1));
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(q.offset as usize), 256) };
+            assert_eq!(bytes, &[value; 256], "snapshot differs from producer queue order");
+        }
+        unsafe { buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 })) };
+        take_queued_pieces(&queued, |q| (q.arena, q.pieces), |arena| feed.staging.taken(arena, 7));
+        drop(feed);
+        assert!(weak.upgrade().is_some(), "queued copies retain their source");
+        drop(queued);
+        assert!(weak.upgrade().is_none(), "drained copies must not leak their source");
+    }
 
     fn old_outside(from: usize, to: usize, skip: &[(usize, usize)]) -> Vec<(usize, usize)> {
         let mut out = Vec::new();

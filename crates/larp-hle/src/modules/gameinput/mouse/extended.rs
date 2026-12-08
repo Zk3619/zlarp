@@ -121,6 +121,20 @@ pub(super) fn profile_entries(e: &HashMap<String, String>) -> HashMap<String, St
             }
         }
     }
+    // Preserve existing installs: an unspecified bicycle action starts with its
+    // previous vehicle binding. An explicit bicycle value (including `none`)
+    // overrides that inheritance and never adds the old key as an alternative.
+    let layout = ControllerLayout::from_entries(&out);
+    for (bike, vehicle) in [("bike_pedal", "accelerate"), ("bike_sprint", "handbrake"),
+        ("bike_jump", "vehicle_lights"), ("bike_bell", "vehicle_horn")] {
+        if !e.contains_key(bike) {
+            let keys = control_keys(&out, vehicle, layout);
+            let value = if keys.is_empty() { "none".to_owned() } else {
+                keys.iter().map(|vk| format!("0x{vk:02X}")).collect::<Vec<_>>().join(",")
+            };
+            out.insert(bike.into(), value);
+        }
+    }
     out
 }
 pub(super) fn filtered_keys(cfg: &Bindings, keys: &[KeyState]) -> Vec<KeyState> {
@@ -571,6 +585,31 @@ fn prepare_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extended_actions_keep_two_unique_keys_without_swallowing_third_alternatives() {
+        let cfg = build_bindings(&parse_ini_text(
+            "walk=G,G,H,J\nleft_stick_drag=Mouse4,Mouse4,Mouse5,Mouse3\nright_stick_drag=O,O,P,R\n",
+        ));
+        let key = |vk| KeyState { virtual_key: vk, ..Default::default() };
+        // A discarded drag alternative must remain available to its ordinary
+        // gameplay action instead of silently consuming a third input.
+        assert_eq!(filtered_buttons(&cfg, MB_X1 | MB_X2 | MB_MIDDLE), MB_MIDDLE);
+        let filtered = filtered_keys(&cfg, &[key(b'O'), key(b'P'), key(b'R')]);
+        assert_eq!(filtered.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), vec![b'R']);
+        for vk in [b'G', b'H', b'J'] {
+            let pad = keyboard_pad(&cfg, &[key(b'W'), key(vk)], 0, crate::vehicle::Seat::None, false, false);
+            let expected = if vk == b'J' { 1.0 } else { 0.4 };
+            assert!((pad.left_y.abs() - expected).abs() < 0.0001);
+        }
+        for (vk, buttons, expected) in [(b'R', MB_MIDDLE, (0.0, 0.0)),
+            (b'O', MB_X1, (0.5, 0.5)), (b'P', MB_X2, (0.5, 0.5))] {
+            let mut state = Drag::default();
+            let mut pad = PadState::default();
+            drag_frame(&mut state, &mut pad, &cfg, &[key(vk)], buttons,
+                200.0, 0.0, true, (1, 0), false);
+            assert_eq!((pad.left_x, pad.right_x), expected);
+        }
+    }
     #[test]
     fn drag_holds_and_releases() {
         let mut s = None;

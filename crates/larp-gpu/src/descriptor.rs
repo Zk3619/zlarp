@@ -1406,14 +1406,44 @@ pub(crate) struct Record {
     pub(crate) carried: [u32; 5],
 }
 
+/// One protected read of a view-heap slot. A table build uses the same
+/// snapshot for its cache identity, byte-place lookup and view translation;
+/// rereading the slot between those steps could observe different writes.
+#[derive(Clone, Copy)]
+pub(crate) struct Snapshot([u32; 8]);
+
+impl Snapshot {
+    pub(crate) fn read(handle: u64) -> Self {
+        Self(read_record::<8>(handle))
+    }
+
+    pub(crate) fn fingerprint(&self) -> [u64; 4] {
+        // Both arrays contain exactly the same 32 initialized bytes.
+        unsafe { std::mem::transmute(self.0) }
+    }
+
+    pub(crate) fn staged(&self) -> Option<Record> {
+        let [tag, i, generation, a, b, c, d, e] = self.0;
+        (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [a, b, c, d, e] })
+    }
+
+    pub(crate) fn view(&self) -> Option<View> {
+        (self.0[0] == VIEW_TAG).then(|| view_at(self.0[1], self.0[2])).flatten()
+    }
+}
+
 /// The record at `handle` (a slot of a view heap), if it names a view that
 /// is no constant buffer view (those name host memory of the draw's own):
 /// what a staged view is found by (`stage`).
 pub(crate) fn staged_record(handle: u64) -> Option<Record> {
     // (The handle is a view's descriptor slot the title passes back, 32
     // bytes.)
-    let [tag, i, generation, a, b, c, d, e] = read_record::<8>(handle);
-    (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [a, b, c, d, e] })
+    Snapshot::read(handle).staged()
+}
+
+#[cfg(test)]
+pub(crate) fn after_next_record_read(f: impl FnOnce() + 'static) {
+    read_tests::after_next_read(f);
 }
 
 /// A description of `N` words, if the title passes one.

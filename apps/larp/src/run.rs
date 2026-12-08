@@ -36,6 +36,7 @@ pub fn run(
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
     let settings = cfg.data_dir.join(format!("{:08X}", title.id)).join("settings.ini");
+    larp_hle::modules::bink::configure_intro(larp_hle::settings::skip_intro_at_start(&settings));
     let keep = larp_hle::settings::layer_value(&settings, "keep_graphics_pipelines");
     let keep_env = std::env::var_os("LARP_KEEP_GRAPHICS_PIPELINES");
     larp_hle::modules::d3d12x::configure_graphics_pipeline_residency(keep_graphics_pipelines(
@@ -112,7 +113,7 @@ pub fn run(
         dlls: &dlls,
     };
     // The title's Bink exports go through the movie skipper when
-    // LARP_SKIP_BINK / LARP_SKIP_INTRO ask for it (bound as before otherwise).
+    // the saved intro choice or LARP_SKIP_BINK / LARP_SKIP_INTRO ask for it.
     let with_dlls = larp_hle::modules::bink::SkipMovies { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
         println!(
@@ -176,6 +177,15 @@ pub fn run(
             larp_hle::modules::gameinput::install_dualsense_triggers();
         }
     }
+    // Resolve script controls by action hash so world-space phone/interaction
+    // menus can bind Cancel independently of the physical crouch button.
+    if let Some(build) = build {
+        larp_game::controls::set_resolver(larp_hle::modules::gameinput::semantic_control);
+        match unsafe { larp_game::controls::install(&image, build) } {
+            Ok(()) => println!("controls       semantic input hooks placed"),
+            Err(error) => tracing::warn!(%error, "controls: semantic input hooks unavailable"),
+        }
+    }
     // Release DualSense adaptive triggers and stop pad rumble if `run` returns
     // normally or unwinds after startup.
     struct PadReleaseGuard;
@@ -190,9 +200,20 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
-    if let Some(res) = larp_hle::settings::requested_resolution() {
-        let series_s = matches!(console, Console::SeriesS);
-        if matches!(res, (3440 | 5120, 1440)) {
+    // SAFETY: mapped original-hash-verified image, before any title thread or
+    // settings apply can install the presentation cap as a simulation step.
+    unsafe { crate::timing::install(&hash, image.base())? };
+    // All native settings and layer features share this resource reset fence.
+    unsafe { crate::frame_reset::install(&hash, image.base())? };
+    let series_s = matches!(console, Console::SeriesS);
+    let requested_output = larp_hle::settings::requested_resolution();
+    let initial_output = requested_output.unwrap_or(if series_s { (1920, 1080) } else { (3840, 2160) });
+    if larp_hle::settings::live_output_size(initial_output) {
+        // Install before the one-shot budget patches; no title thread exists yet.
+        unsafe { crate::resolution::install(&hash, image.base(), initial_output)? };
+    }
+    if let Some(res) = requested_output {
+        if u64::from(res.0) * 9 != u64::from(res.1) * 16 {
             let legacy = if larp_hle::modules::d3d12x::virtual_hud() {
                 anyhow::ensure!(!series_s, "experimental virtual HUD requires Series X");
                 let size = larp_hle::modules::d3d12x::selected_virtual_size(res)
@@ -203,10 +224,10 @@ pub fn run(
                 (3840, 2160)
             };
             // SAFETY: the mapped image is live and no title thread has started.
-            unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? };
-            let _ = larp_core::NATIVE_OUTPUT.set(res);
+            if !crate::resolution::installed() { unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? }; }
+            larp_core::NATIVE_OUTPUT.store(res);
             println!("resolution     native SDR display mode {}x{}", res.0, res.1);
-        } else {
+        } else if !crate::resolution::installed() {
             // SAFETY: the mapped image is live; no title threads have started.
             unsafe { crate::hooks::ui_pool_for_resolution(&hash, image.base(), series_s, res)? };
         }
@@ -223,7 +244,15 @@ pub fn run(
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
-    crate::subrender::recording_threads(&hash, image.base());
+    let async_compute = larp_hle::settings::async_compute_at_start(&settings);
+    let workers = crate::subrender::selected_recording_workers(
+        &hash,
+        larp_hle::settings::recording_workers_at_start(&settings),
+        async_compute,
+    );
+    crate::subrender::configure_async_compute(&hash, image.base(), async_compute, workers)
+        .map_err(anyhow::Error::msg)?;
+    crate::subrender::recording_threads(&hash, image.base(), workers);
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::audio_mix_unlock(&hash, image.base());
@@ -239,9 +268,15 @@ pub fn run(
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
     dlss(&hash, &image)?;
+    if crate::resolution::installed()
+        && let Some(mode) = larp_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
+        && crate::hooks::frame_reset_for_hud(image.base(), &mode)
+    {
+        crate::resolution::configure_live(image.base(), image.base() + mode.reset_request);
+    }
     if larp_hle::modules::d3d12x::virtual_hud()
         && let Some(mode) = larp_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
-        && let Some(&output) = larp_core::NATIVE_OUTPUT.get()
+        && let Some(output) = larp_core::NATIVE_OUTPUT.get()
         && crate::hooks::frame_reset_for_hud(image.base(), &mode)
     {
         crate::hud_virtual::configure_live(image.base(), image.base() + mode.reset_request, output);

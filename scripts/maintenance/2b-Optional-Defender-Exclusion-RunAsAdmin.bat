@@ -1,8 +1,7 @@
 @echo off
 setlocal
 title Larp - Optional: exclude the pipeline cache from Windows Defender (Run as Administrator)
-set "LARP_ROOT=%~dp0"
-if "%LARP_ROOT:~-1%"=="\" set "LARP_ROOT=%LARP_ROOT:~0,-1%"
+for %%I in ("%~dp0..\..") do set "LARP_ROOT=%%~fI"
 set "PIPELINES=%LARP_ROOT%\cache\pipelines"
 if not "%LARP_PIPELINE_CACHE_DIR%"=="" set "PIPELINES=%LARP_PIPELINE_CACHE_DIR%"
 

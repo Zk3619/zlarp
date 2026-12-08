@@ -25,6 +25,8 @@
 //! in one section of the user's lock, the cut included, so that a later
 //! copy holds later bytes whichever threads make them.
 
+use std::sync::Arc;
+
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 use crate::host::host;
@@ -38,7 +40,9 @@ const IDLE_MS: u64 = 5_000;
 /// Upload memory cut for one upload: the CPU writes the piece, and the
 /// copy of the submission that takes it reads it.
 pub(crate) struct Piece {
-    pub(crate) buffer: ID3D12Resource,
+    // One COM reference per allocation. Cloning a piece under the user's
+    // lock must not enter driver AddRef/Release on every tiny upload.
+    pub(crate) buffer: Arc<ID3D12Resource>,
     /// Where the piece begins in `buffer`.
     pub(crate) offset: u64,
     /// Where the CPU writes it (`buffer`'s mapping at `offset`).
@@ -49,7 +53,7 @@ pub(crate) struct Piece {
 
 /// One arena of upload memory.
 struct Arena {
-    buffer: ID3D12Resource,
+    buffer: Arc<ID3D12Resource>,
     data: *mut u8,
     /// Bytes cut since it was last (re)started.
     used: u64,
@@ -203,7 +207,7 @@ impl Staging {
     /// Takes spare arenas no upload has used for a while. Keep the current
     /// arena ready for the next cut. The caller drops the returned buffers
     /// outside its lock.
-    pub(crate) fn trim(&mut self, finished: u64, now: u64) -> Vec<ID3D12Resource> {
+    pub(crate) fn trim(&mut self, finished: u64, now: u64) -> Vec<Arc<ID3D12Resource>> {
         let mut released = Vec::new();
         for (i, slot) in self.arenas.iter_mut().enumerate() {
             if Some(i) != self.current && slot.as_mut().is_some_and(|a| a.usage.expired(finished, now)) {
@@ -235,13 +239,15 @@ impl Want {
             crate::host::name(&buffer, || name.into());
         }
         (self.made)(!self.own, bytes);
-        Some(Made { buffer, data, own: self.own, len: bytes })
+        // Allocate the shared ownership header here too, outside the user's
+        // lock. Cuts only clone this handle; no per-piece heap allocation.
+        Some(Made { buffer: Arc::new(buffer), data, own: self.own, len: bytes })
     }
 }
 
 /// Upload memory made for a [`Want`], for [`Staging::cut_with`].
 pub(crate) struct Made {
-    buffer: ID3D12Resource,
+    buffer: Arc<ID3D12Resource>,
     data: *mut u8,
     own: bool,
     len: u64,
@@ -250,6 +256,32 @@ pub(crate) struct Made {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires D3D12; observes real COM references on the staging hot path"]
+    fn small_cuts_do_not_enter_driver_reference_counting() {
+        use windows::core::Interface;
+        fn references(buffer: &ID3D12Resource) -> u32 {
+            let unknown: &windows::core::IUnknown = buffer.into();
+            // SAFETY: a live COM object; release exactly the temporary reference.
+            unsafe {
+                (unknown.vtable().AddRef)(unknown.as_raw());
+                (unknown.vtable().Release)(unknown.as_raw())
+            }
+        }
+        let mut staging = Staging::new("reference counting regression", |_, _| {});
+        let made = Want { len: 92, own: false, name: "reference counting regression", made: |_, _| {} }.make().unwrap();
+        let first = staging.cut_with(92, made).ok().unwrap();
+        let before = references(&first.buffer);
+        let pieces: Vec<_> = (0..512).map(|_| staging.cut(92).ok().unwrap()).collect();
+        assert_eq!(pieces[0].offset, 96);
+        assert_eq!(pieces[511].offset, 512 * 96);
+        let while_queued = references(&first.buffer);
+        for piece in &pieces { staging.taken(piece.arena, 7); }
+        drop(pieces);
+        assert_eq!(references(&first.buffer), before, "cuts must not leak COM references");
+        assert_eq!(while_queued, before, "512 small uploads must share ownership without 512 driver AddRef calls");
+    }
 
     #[test]
     fn a_spare_waits_for_every_piece_and_its_last_submission() {

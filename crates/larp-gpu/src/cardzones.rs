@@ -96,6 +96,7 @@
 //! timestamp between, and the report scales what the first took.
 
 use crate::host::HostList;
+use crate::pipeline::host::HostPipeline;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -122,9 +123,64 @@ pub(crate) const AFTER_UPSCALER: &str = "the title's work behind its upscaler di
 
 /// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`
 /// set and not 0).
-pub(crate) fn times() -> bool {
+pub fn times() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+}
+
+/// Extra boundaries around compute binding and direct/indirect dispatches.
+/// Explicitly opt-in: the additional bottom-of-pipe timestamps perturb overlap
+/// and must not be used as the ordinary release's frame-rate benchmark.
+#[inline]
+pub(crate) fn stages() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| value == "stages"))
+}
+
+/// Coarse title-phase timing: avoid a timestamp at every PSO change.
+/// Layer-owned boundaries still use `own`, including upscaling and uploads.
+#[inline]
+fn scopes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| matches!(value.as_str(), "scopes" | "scopes-compute")))
+}
+
+/// Name compute PSOs while keeping the much more numerous graphics PSOs coarse.
+/// Opt-in attribution only; benchmark frame rate with timestamps disabled.
+#[inline]
+fn scope_compute() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| value == "scopes-compute"))
+}
+
+#[inline(always)]
+pub(crate) fn pipeline_mark(list: &HostList, p: &HostPipeline) {
+    if !on() {
+        return;
+    }
+    if scopes() && !(p.compute && scope_compute()) {
+        let (key, name) = if p.compute { (2, "dispatches") } else { (4, "draws") };
+        mark(list, key, || Cow::Borrowed(name));
+    } else {
+        mark(list, p.pso.as_raw() as u64, || pipeline(p));
+    }
+}
+
+pub(crate) const COMPUTE_BIND: &str = "binding before dispatch";
+pub(crate) const AFTER_DISPATCH: &str = "commands after dispatch (including title barriers)";
+
+#[inline]
+pub(crate) fn dispatch_begin(list: &HostList, p: &HostPipeline) {
+    if stages() {
+        pipeline_mark(list, p);
+    }
+}
+
+#[inline]
+pub(crate) fn dispatch_end(list: &HostList) {
+    if stages() {
+        own(list, AFTER_DISPATCH);
+    }
 }
 
 /// Whether lists take timestamps at all in this run.
@@ -797,6 +853,54 @@ struct Sum {
 
 /// [`Sum`]s by mark name, per host queue.
 static SUMS: [Mutex<Option<std::collections::HashMap<String, Sum>>>; 2] = [const { Mutex::new(None) }; 2];
+static PHASE_SUMS: [Mutex<Option<std::collections::HashMap<String, Sum>>>; 2] =
+    [const { Mutex::new(None) }; 2];
+
+/// Exclusive totals of the marked work, before the report selects its heaviest
+/// names. Gaps and the last-stage view are separate, overlapping views and must
+/// not enter these totals. Classifying only here adds no work to recording.
+#[derive(Default)]
+struct WorkTotals {
+    ticks: [u64; 7],
+    kinds: [usize; 7],
+}
+
+impl WorkTotals {
+    fn from_sums<'a>(sums: impl IntoIterator<Item = (&'a str, &'a Sum)>) -> Self {
+        let mut totals = Self::default();
+        for (name, sum) in sums {
+            let class = work_class(name);
+            totals.ticks[class] += sum.ticks;
+            totals.kinds[class] += 1;
+        }
+        totals
+    }
+}
+
+/// Names made by `pipeline`/`program` retain their stage even when given a
+/// custom label with LARP_SHADER_NAMES. Unrecognized own work stays visible.
+fn work_class(name: &str) -> usize {
+    if name == COMPUTE_BIND {
+        5
+    } else if name == AFTER_DISPATCH {
+        6
+    } else if name == "dispatches"
+        || name.starts_with("compute ")
+        || name
+            .rsplit_once(" [")
+            .is_some_and(|(_, stage)| stage.starts_with("compute ") && stage.ends_with(']'))
+    {
+        1
+    } else if name == "draws" || name.starts_with(DRAWS) {
+        0
+    } else if name.starts_with("layer: ") {
+        2
+    } else if name == START {
+        3
+    } else {
+        4
+    }
+}
 
 /// Adds a landed list's stretches to the sums of `queue`.
 fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
@@ -811,6 +915,18 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
         s.stretches += 1;
         s.ticks += ticks;
         s.longest = s.longest.max(ticks);
+    }
+    if scopes() {
+        let mut phases = PHASE_SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
+        let phases = phases.get_or_insert_with(Default::default);
+        for (k, mark) in marks.iter().enumerate() {
+            let name = format!("{}: {}", mark.scope.unwrap_or("unnamed phase"), mark.name);
+            let ticks = t[k + 1].saturating_sub(t[k]);
+            let s = phases.entry(name).or_default();
+            s.stretches += 1;
+            s.ticks += ticks;
+            s.longest = s.longest.max(ticks);
+        }
     }
 }
 
@@ -948,7 +1064,10 @@ pub(crate) fn report() {
     }
     let frames = FRAMES.swap(0, Ordering::Relaxed).max(1) as f64;
     let mut all: Vec<(f64, f64, f64, String)> = Vec::new();
+    let mut compute = Vec::new();
+    let mut recorded_marks = 0;
     let mut queues = [(0.0, 0); 2];
+    let mut work_totals = Vec::new();
     // The draws again by the program of their last stage: one pixel
     // program is in many pipelines, each too light for the forty.
     let mut last_stage: std::collections::HashMap<String, f64> = Default::default();
@@ -967,9 +1086,49 @@ pub(crate) fn report() {
             continue;
         };
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
+        if scopes() {
+            let phases = PHASE_SUMS[queue].lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+            let mut phases: Vec<_> = phases.into_iter().collect();
+            phases.sort_by_key(|(_, sum)| std::cmp::Reverse(sum.ticks));
+            let rows: Vec<_> = phases.iter().take(40).map(|(name, sum)| {
+                format!("{name} {:.3} ({:.1}, {:.3})", ms(sum.ticks) / frames,
+                    sum.stretches as f64 / frames, ms(sum.longest))
+            }).collect();
+            tracing::info!("coarse GPU phase intervals (LARP_CARD_TIMES=scopes), queue {queue}, per frame over {frames:.0} frames, ms/frame (intervals/frame, longest ms): {}", rows.join("; "));
+        }
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
+        recorded_marks += sums.values().map(|s| s.stretches).sum::<u64>();
         let tag = ["", " (compute queue)"][queue];
+        let totals = WorkTotals::from_sums(sums.iter().map(|(name, sum)| (name.as_str(), sum)));
+        let classes = [
+            "draws (all stages together)",
+            if stages() { "dispatch command intervals" } else { "dispatches with accompanying commands" },
+            "layer",
+            "before first work",
+            "other",
+            "binding before dispatch",
+            "commands after dispatch (including title barriers)",
+        ];
+        let classes: Vec<String> = classes
+            .iter()
+            .enumerate()
+            .map(|(class, name)| {
+                format!(
+                    "{name} {:.3} ms in {} kinds",
+                    ms(totals.ticks[class]) / frames,
+                    totals.kinds[class]
+                )
+            })
+            .collect();
+        work_totals.push(format!(
+            "{} queue: {}",
+            ["graphics", "compute"][queue],
+            classes.join(", ")
+        ));
         for (name, s) in &sums {
+            if work_class(name) == 1 {
+                compute.push((ms(s.ticks) / frames, s.stretches as f64 / frames, ms(s.longest), format!("{name}{tag}")));
+            }
             if let Some(programs) = name.strip_prefix(DRAWS) {
                 let last = programs.rsplit(" + ").next().unwrap_or(programs);
                 *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
@@ -1040,6 +1199,22 @@ pub(crate) fn report() {
         last_stage.len(),
         draws.join("; ")
     );
+    tracing::info!(
+        "exclusive marked work totals (LARP_CARD_TIMES), per frame over {frames:.0} frames; includes all recorded kinds, excludes \
+         between-list gaps and duplicate last-stage views; draw totals include accompanying barriers/copies, not isolated \
+         shader stages; {:.1} marked intervals/frame, dispatch boundaries {}: {}",
+        recorded_marks as f64 / frames,
+        if stages() { "split (instrumented, not an FPS benchmark)" } else { "unsplit" },
+        work_totals.join("; ")
+    );
+    compute.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let heaviest: Vec<_> = compute.iter().take(30)
+        .map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})"))
+        .collect();
+    tracing::info!(
+        "compute intervals (LARP_CARD_TIMES), heaviest thirty of {} as ms/frame (intervals/frame, longest ms): {}",
+        compute.len(), heaviest.join("; ")
+    );
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);
@@ -1092,6 +1267,71 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
         Some(name) if times() => Cow::Owned(format!("{name} [{stage} {hash}]")),
         Some(name) => Cow::Owned(name.clone()),
         None => Cow::Owned(format!("{stage} {hash}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_totals_cover_all_marks_once_before_top_work_is_selected() {
+        let marks = [
+            ("draws: mesh a + pixel b", 700),
+            ("draws: vertex c + pixel b", 300),
+            ("draws", 100),
+            ("compute d", 400),
+            ("Lighting [compute e]", 200),
+            ("dispatches", 50),
+            ("layer: texture uploads", 30),
+            (START, 20),
+            ("DLSS evaluation", 90),
+            ("unrecognized work", 10),
+            (COMPUTE_BIND, 80),
+            (AFTER_DISPATCH, 120),
+        ];
+        let sums = marks.map(|(name, ticks)| {
+            (
+                name.to_owned(),
+                Sum {
+                    ticks,
+                    stretches: 1,
+                    longest: ticks,
+                },
+            )
+        });
+        let totals = WorkTotals::from_sums(sums.iter().map(|(name, sum)| (name.as_str(), sum)));
+        assert_eq!(totals.ticks, [1100, 650, 30, 20, 100, 80, 120]);
+        assert_eq!(
+            totals.ticks.iter().sum::<u64>(),
+            sums.iter().map(|(_, sum)| sum.ticks).sum()
+        );
+        assert_eq!(totals.kinds, [3, 3, 1, 1, 2, 1, 1]);
+
+        // Many small pipelines can outweigh every entry in the top forty.
+        let small: Vec<_> = (0..100)
+            .map(|i| {
+                (format!("draws: vertex {i} + pixel shared"), Sum { ticks: 20, ..Default::default() })
+            })
+            .collect();
+        let totals = WorkTotals::from_sums(small.iter().map(|(name, sum)| (name.as_str(), sum)));
+        assert_eq!(totals.ticks, [2000, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(totals.kinds, [100, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn custom_shader_labels_do_not_reclassify_draw_or_layer_work() {
+        assert_eq!(
+            work_class("draws: Compute lighting [mesh a] + compute debug [pixel b]"),
+            0
+        );
+        assert_eq!(work_class("layer: compute copies"), 2);
+        assert_eq!(work_class("Lighting [compute e]"), 1);
+        assert_eq!(work_class("draws: custom compute label [compute e]"), 1);
+        assert_eq!(work_class("layer: custom compute label [compute e]"), 1);
+        assert_eq!(work_class("Lighting [pixel e]"), 4);
+        assert_eq!(work_class("Lighting [compute e"), 4);
+        assert_eq!(work_class(START), 3);
     }
 }
 

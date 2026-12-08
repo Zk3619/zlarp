@@ -3775,7 +3775,7 @@ pub(crate) enum Upload {
 /// submission's lists.
 pub(crate) struct OwnedSend {
     pub(crate) copy: Arc<Shadow>,
-    pub(crate) upload: ID3D12Resource,
+    pub(crate) upload: Arc<ID3D12Resource>,
     pub(crate) offset: u64,
     pub(crate) len: u64,
     /// The upload arena it was cut from (`crate::staging::Piece`); none for
@@ -3938,7 +3938,7 @@ fn owned_upload_held(
             }
             #[cfg(not(feature = "diagnostics"))]
             {
-                if !crate::host::read_title(shadow.start as *const u8, into) {
+                if !crate::host::read_title_upload(shadow.start as *const u8, into) {
                     into.fill(0);
                 }
                 crate::bufobj::sent(object, why, into);
@@ -3954,7 +3954,7 @@ fn owned_upload_held(
                 }
                 into.copy_from_slice(&beside);
                 crate::copyback::readbacks::sent_up(rb, &beside);
-            } else if !crate::host::read_title(shadow.start as *const u8, into) {
+            } else if !crate::host::read_title_upload(shadow.start as *const u8, into) {
                 // A page not readable reads as zeros.
                 into.fill(0);
             }

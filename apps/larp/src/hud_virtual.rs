@@ -37,6 +37,10 @@ pub fn configure_live(base: usize, request: usize, output: (u32, u32)) {
     }
 }
 
+pub fn output_changed(output: (u32, u32)) {
+    OUTPUT.store(u64::from(output.0) | u64::from(output.1) << 32, Ordering::Release);
+}
+
 fn requested_stage() -> Option<((u32, u32), (u32, u32))> {
     let output = OUTPUT.load(Ordering::Acquire);
     let output = (output as u32, (output >> 32) as u32);
@@ -83,7 +87,10 @@ pub fn resetting() {
             .fetch_max(crate::hooks::ui_pool_bytes_for_layout(stage, output), Ordering::AcqRel);
         current.store(desired, Ordering::Release);
         larp_hle::modules::d3d12x::set_active_virtual_size(stage);
-        RECREATE_UI.store(1, Ordering::Release);
+        if crate::resolution::installed() {
+            crate::resolution::layout_changed(stage, output);
+            crate::resolution::request_ui_rebuild();
+        } else { RECREATE_UI.store(1, Ordering::Release); }
         tracing::info!(width = stage.0, height = stage.1, "HUD: applying stage at frame reset");
     }
 }
@@ -91,7 +98,7 @@ pub fn resetting() {
 /// Preserve the game's comparison unless a HUD resize requested a rebuild.
 /// The byte exchange consumes that request once on the render thread; the
 /// original comparison and its flags are retained for ordinary frame resets.
-fn recreate_ui_compare_stub(request: usize, title_flag: usize) -> Vec<u8> {
+pub(crate) fn recreate_ui_compare_stub(request: usize, title_flag: usize) -> Vec<u8> {
     let mut code = vec![0x52, 0x50, 0x48, 0xba]; // push rdx; push rax; mov rdx, request
     code.extend_from_slice(&(request as u64).to_le_bytes());
     code.extend_from_slice(&[0x31, 0xc0, 0x86, 0x02, 0x84, 0xc0, 0x58, 0x75, 0x0e]);
@@ -137,7 +144,11 @@ pub fn install(base: usize, hash: &str, original: &[u8], output: (u32, u32)) -> 
     let (virtual_width, virtual_height) = larp_hle::modules::d3d12x::selected_virtual_size(output)
         .context("HUD dimensions exceed supported texture limits")?;
     // SAFETY: near_data gives this process a fresh aligned writable allocation.
-    unsafe { (memory as *mut AtomicU64).write(AtomicU64::new(u64::from(virtual_width) | (u64::from(virtual_height) << 32))) };
+    unsafe {
+        (memory as *mut AtomicU64).write(AtomicU64::new(u64::from(virtual_width) | (u64::from(virtual_height) << 32)));
+        ((memory + 8) as *mut std::sync::atomic::AtomicU32).write(
+            std::sync::atomic::AtomicU32::new(crate::hooks::ui_pool_bytes_for_layout((virtual_width, virtual_height), output)));
+    }
     let mut changes = Vec::with_capacity(REFERENCES.len());
     for rva in REFERENCES {
         let file_offset = info.rva_to_file_offset(rva).context("HUD reference missing in executable")? as usize;
@@ -200,7 +211,7 @@ pub fn install(base: usize, hash: &str, original: &[u8], output: (u32, u32)) -> 
     let expected = [0x38, 0x05, 0xc5, 0x60, 0x4b, 0x08];
     let stub = recreate_ui_compare_stub(&RECREATE_UI as *const AtomicU8 as usize, base + 0x0a94_38f4);
     // SAFETY: the title image is hash-verified and no title thread runs yet.
-    unsafe { larp_loader::call_stub(compare, &expected, &stub) }?;
+    if !crate::resolution::installed() { unsafe { larp_loader::call_stub(compare, &expected, &stub) }?; }
     // SAFETY: memory remains allocated until process termination.
     let actual = unsafe { (*(memory as *const AtomicU64)).load(Ordering::Relaxed) };
     STAGE_ADDRESS.store(memory, Ordering::Release);

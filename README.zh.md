@@ -6,7 +6,7 @@
 
 本仓库提供兼容层、替换着色器及附带来源哈希清单的 Windows 基础包运行库，不包含专有游戏代码或游戏资源。游戏文件需由用户自行提供。项目与游戏开发商、发行商无隶属或背书关系。
 
-社区性能优化已兼容适配至 `6ef5191`，保留本地内存预算、防饥饿调度及设置保护。详见[本轮整合报告](docs/community-main-6ef5191-2026-12-07.md)。
+社区性能优化已兼容适配至 `6ef5191`，保留本地内存预算、防饥饿调度及设置保护。详见[本轮整合报告](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-6ef5191-2026-12-07.md)。
 
 ## 整合状态
 
@@ -79,7 +79,7 @@ Copy-Item .\target\shader-replace\* 'D:\Larp\bin\shader-replace\' -Recurse -Forc
 ## 首次启动
 
 1. 准备完整运行目录，按上节部署 zlarp 可执行文件和替换着色器。
-2. 执行运行包中的 `configure.cmd` 或 `1-Select-Game-Folder.bat`，选择包含 `game_scarlett_master.exe` 的游戏目录。手动安装启动入口时，还需将 `scripts/runtime/` 复制到 `Larp/scripts/runtime/`。
+2. 执行运行包中的 `configure.cmd` 或 `scripts/launchers/1-Select-Game-Folder.bat`，选择包含 `game_scarlett_master.exe` 的游戏目录。请保留包内完整的 `scripts/` 目录；手动安装路径参见[脚本分层说明](scripts/README.md)。
 3. NVIDIA 显卡按下节检查并配置 Shader Heap。笔记本或多显卡系统需在 Windows 图形设置中为 `Larp\bin\larp.exe` 选择高性能显卡。
 4. 通过运行包的 `series-s.cmd` / `series-x.cmd`，或对应启动模板运行。这些脚本负责设置运行库、缓存和数据路径。显存较少时可先尝试 Series S；Series X 的内存需求较高。这些仅是起步配置，不代表硬件兼容性保证。
 5. 等待首次管线预编译完成。预编译期间输入会被暂时阻止，计数到 100% 后再测试操作。

@@ -17,6 +17,7 @@
 //!   zooms and the buttons press what they press in play
 
 mod extended;
+pub(super) mod semantic;
 pub(crate) use extended::{extra_about, extra_choice, extra_count, extra_label, extra_value, set_extra, share_snapshot, share_import, effective_sensitivity};
 
 use std::collections::{HashMap, VecDeque};
@@ -191,15 +192,26 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "move_left", aliases: &["moveleft"], label: "Move left", about: "Movement stick left.", default_text: "A" },
     ControlMeta { key: "move_right", aliases: &["moveright"], label: "Move right", about: "Movement stick right.", default_text: "D" },
     ControlMeta { key: "sprint", aliases: &[], label: "Run / Fast swim", about: "On-foot run; fast swim in water. Follows the selected native on-foot layout.", default_text: "Shift" },
-    ControlMeta { key: "jump", aliases: &[], label: "Jump / Climb / Block / Surface / Open parachute", about: "One native button: jump/climb on foot, block/dodge in melee, surface in water, open parachute in air.", default_text: "Space" },
+    ControlMeta { key: "jump", aliases: &[], label: "Jump / Climb", about: "Jump/climb action. Melee block, swimming ascent and parachute deployment have independent bindings.", default_text: "Space" },
     ControlMeta { key: "crouch", aliases: &[], label: "Rest / Crouch while aiming", about: "Native rest button; crouch while aiming. Follows the selected on-foot layout.", default_text: "Ctrl" },
-    ControlMeta { key: "enter_vehicle", aliases: &[], label: "Interact / Enter / Quick weapon switch / Detach parachute", about: "Native Y: interact/enter, quick weapon switch while aiming, detach parachute.", default_text: "F" },
-    ControlMeta { key: "aim_key", aliases: &[], label: "Aim / Interact / Lock / Left parachute toggle", about: "Aim trigger: aim/interact, lock/strafe in melee or water, left parachute toggle.", default_text: "Mouse2, Z" },
-    ControlMeta { key: "shoot_key", aliases: &[], label: "Fire / Grab / Right parachute toggle", about: "Fire trigger: shoot, grab in melee, right parachute toggle.", default_text: "Mouse1, X" },
+    ControlMeta { key: "enter_vehicle", aliases: &[], label: "Enter vehicle", about: "Enter action. Quick weapon switch and parachute detachment have independent bindings.", default_text: "F" },
+    ControlMeta { key: "aim_key", aliases: &[], label: "Aim / Lock", about: "Aim/lock action. Context interaction and left parachute brake have independent bindings.", default_text: "Mouse2, Z" },
+    ControlMeta { key: "shoot_key", aliases: &[], label: "Fire", about: "Fire action. Melee grab and right parachute brake have independent bindings.", default_text: "Mouse1, X" },
     ControlMeta { key: "melee", aliases: &["reload"], label: "Melee / Punch / Kick", about: "Native melee button; follows the selected on-foot layout.", default_text: "R" },
-    ControlMeta { key: "cover", aliases: &[], label: "Take cover / Dive", about: "Native cover button; dive while swimming. Follows the selected on-foot layout.", default_text: "Q, Mouse5" },
-    ControlMeta { key: "weapon_wheel", aliases: &[], label: "Equipment / Holster while aiming", about: "Native equipment button; holster while aiming.", default_text: "Tab, Mouse4" },
+    ControlMeta { key: "cover", aliases: &[], label: "Take cover", about: "Cover action. Swimming dive has an independent binding.", default_text: "Q, Mouse5" },
+    ControlMeta { key: "weapon_wheel", aliases: &[], label: "Equipment wheel", about: "Equipment wheel action. Holstering has an independent binding.", default_text: "Tab, Mouse4" },
     ControlMeta { key: "look_behind", aliases: &[], label: "Look behind / Aim zoom / Throw trajectory", about: "Native look-behind stick click; zoom/throw trajectory while aiming.", default_text: "C, Mouse3" },
+    ControlMeta { key: "melee_block", aliases: &[], label: "Melee block", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Space" },
+    ControlMeta { key: "melee_grab", aliases: &[], label: "Melee grab", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Mouse1, X" },
+    ControlMeta { key: "swim_dive", aliases: &[], label: "Swim dive", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Q, Mouse5" },
+    ControlMeta { key: "swim_surface", aliases: &[], label: "Swim surface", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Space" },
+    ControlMeta { key: "parachute_deploy", aliases: &[], label: "Open parachute", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Space" },
+    ControlMeta { key: "parachute_detach", aliases: &[], label: "Detach parachute", about: "Independent native action; inherits the former shared keys until configured.", default_text: "F" },
+    ControlMeta { key: "parachute_left", aliases: &[], label: "Parachute left brake", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Mouse2, Z" },
+    ControlMeta { key: "parachute_right", aliases: &[], label: "Parachute right brake", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Mouse1, X" },
+    ControlMeta { key: "quick_swap_weapon", aliases: &[], label: "Quick weapon switch", about: "Independent native action; inherits the former shared keys until configured.", default_text: "F" },
+    ControlMeta { key: "holster", aliases: &[], label: "Holster weapon", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Tab, Mouse4" },
+    ControlMeta { key: "context_interact", aliases: &[], label: "Context interaction", about: "Independent native action; inherits the former shared keys until configured.", default_text: "Mouse2, Z" },
     ControlMeta { key: "look_up", aliases: &[], label: "Look up", about: "Camera stick up; mouse movement also controls the camera.", default_text: "I" },
     ControlMeta { key: "look_down", aliases: &[], label: "Look down", about: "Camera stick down; shared across gameplay contexts.", default_text: "K" },
     ControlMeta { key: "look_left", aliases: &[], label: "Look left", about: "Camera stick left; shared across gameplay contexts.", default_text: "J" },
@@ -212,6 +224,8 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "menu", aliases: &["start", "pause"], label: "Pause (Menu)", about: "Native Menu button pauses the game.", default_text: "Esc" },
     ControlMeta { key: "confirm", aliases: &[], label: "Menu confirm (A)", about: "Frontend only; does not add a second on-foot A binding.", default_text: "Enter" },
     ControlMeta { key: "cancel", aliases: &[], label: "Menu back (B)", about: "Frontend only; does not add a second on-foot B binding.", default_text: "Backspace" },
+    ControlMeta { key: "phone_cancel", aliases: &[], label: "Phone back", about: "Independent phone back action; does not press the crouch button.", default_text: "Backspace" },
+    ControlMeta { key: "interaction_cancel", aliases: &[], label: "Interaction menu back", about: "Independent back action for world interaction menus.", default_text: "Backspace" },
     ControlMeta { key: "menu_action", aliases: &[], label: "Menu action", about: "Frontend only: native X; behavior is defined by the current menu.", default_text: "R" },
     ControlMeta { key: "menu_alternate", aliases: &[], label: "Menu alternate action", about: "Frontend only: native Y; behavior is defined by the current menu.", default_text: "F" },
     ControlMeta { key: "menu_previous", aliases: &[], label: "Previous tab", about: "Frontend only: native LB; behavior is defined by the current menu.", default_text: "Q" },
@@ -224,20 +238,24 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "menu_move_down", aliases: &[], label: "Menu stick down", about: "Frontend only: left stick down.", default_text: "S" },
     ControlMeta { key: "menu_move_left", aliases: &[], label: "Menu stick left", about: "Frontend only: left stick left.", default_text: "A" },
     ControlMeta { key: "menu_move_right", aliases: &[], label: "Menu stick right", about: "Frontend only: left stick right.", default_text: "D" },
-    ControlMeta { key: "accelerate", aliases: &[], label: "Accelerate / Pedal", about: "RT: land/water accelerate; bicycle pedal.", default_text: "W" },
+    ControlMeta { key: "accelerate", aliases: &[], label: "Accelerate", about: "RT: land/water accelerate. Bicycle pedal has its own binding.", default_text: "W" },
     ControlMeta { key: "brake", aliases: &[], label: "Brake / Reverse", about: "LT: land/water brake/reverse.", default_text: "S" },
     ControlMeta { key: "steer_left", aliases: &[], label: "Steer left", about: "LS left in land/water vehicles.", default_text: "A" },
     ControlMeta { key: "steer_right", aliases: &[], label: "Steer right", about: "LS right in land/water vehicles.", default_text: "D" },
     ControlMeta { key: "lean_forward", aliases: &[], label: "Lean forward", about: "LS up in land/water vehicles.", default_text: "Shift" },
     ControlMeta { key: "lean_back", aliases: &[], label: "Lean backward", about: "LS down in land/water vehicles.", default_text: "Ctrl" },
-    ControlMeta { key: "handbrake", aliases: &[], label: "Handbrake / Bicycle sprint", about: "A: native handbrake; bicycle sprint. Water behavior is supplied by the title.", default_text: "Space" },
+    ControlMeta { key: "handbrake", aliases: &[], label: "Handbrake", about: "A: native handbrake. Bicycle sprint has its own binding. Water behavior is supplied by the title.", default_text: "Space" },
     ControlMeta { key: "vehicle_exit", aliases: &[], label: "Exit vehicle / Dismount", about: "Y in land/water vehicles.", default_text: "F" },
     ControlMeta { key: "vehicle_fire", aliases: &[], label: "Vehicle fire", about: "RB in land/water vehicles.", default_text: "Mouse1" },
     ControlMeta { key: "vehicle_melee", aliases: &[], label: "Vehicle melee / Cinematic auto drive", about: "X in land/water vehicles; cinematic auto drive uses this native contextual button.", default_text: "R" },
-    ControlMeta { key: "vehicle_lights", aliases: &[], label: "Lights / Dodge / Bicycle jump", about: "B in land/water vehicles; bicycle jump.", default_text: "H" },
-    ControlMeta { key: "vehicle_horn", aliases: &[], label: "Horn / Boost / Bicycle bell", about: "LS click in land/water vehicles.", default_text: "E" },
+    ControlMeta { key: "vehicle_lights", aliases: &[], label: "Lights / Dodge", about: "B in land/water vehicles. Bicycle jump has its own binding.", default_text: "H" },
+    ControlMeta { key: "vehicle_horn", aliases: &[], label: "Horn / Boost", about: "LS click in land/water vehicles. Bicycle bell has its own binding.", default_text: "E" },
     ControlMeta { key: "vehicle_equipment", aliases: &[], label: "Vehicle equipment", about: "LB in land/water vehicles.", default_text: "Tab, Mouse4" },
     ControlMeta { key: "vehicle_look_behind", aliases: &[], label: "Vehicle look behind", about: "RS click in land/water vehicles.", default_text: "C, Mouse3" },
+    ControlMeta { key: "bike_pedal", aliases: &[], label: "Bicycle pedal", about: "RT while riding a bicycle; independent of motor vehicle acceleration.", default_text: "W" },
+    ControlMeta { key: "bike_sprint", aliases: &[], label: "Bicycle sprint", about: "A while riding a bicycle; independent of motor vehicle handbrake.", default_text: "Space" },
+    ControlMeta { key: "bike_jump", aliases: &[], label: "Bicycle jump", about: "B while riding a bicycle; independent of motor vehicle lights/dodge.", default_text: "H" },
+    ControlMeta { key: "bike_bell", aliases: &[], label: "Bicycle bell", about: "LS click while riding a bicycle; independent of motor vehicle horn/boost.", default_text: "E" },
     ControlMeta { key: "aircraft_accelerate", aliases: &[], label: "Aircraft accelerate", about: "RT while piloting.", default_text: "Shift" },
     ControlMeta { key: "aircraft_brake", aliases: &[], label: "Aircraft decelerate", about: "LT while piloting.", default_text: "Ctrl" },
     ControlMeta { key: "aircraft_pitch_forward", aliases: &[], label: "Aircraft pitch forward", about: "LS up while piloting.", default_text: "W" },
@@ -299,10 +317,12 @@ pub(crate) fn set_controller_layout(index: usize) -> Result<PathBuf, String> {
 
 struct Bindings {
     layout: ControllerLayout,
+    semantic: [Vec<u8>; larp_game::controls::ACTION_COUNT],
     extra: extended::Extra,
     buttons: Vec<(u8, u32)>,
     frontend: ContextBindings,
     land: ContextBindings,
+    bicycle: ContextBindings,
     aircraft: ContextBindings,
     left_trigger_vk: Vec<u8>,
     right_trigger_vk: Vec<u8>,
@@ -576,6 +596,13 @@ fn parse_binding(raw: &str) -> Vec<u8> {
 }
 
 fn control_keys(entries: &HashMap<String, String>, key: &str, layout: ControllerLayout) -> Vec<u8> {
+    // Split semantic actions inherit their former shared keys until explicitly configured.
+    // Resolve identically for F10, editing, prompts and live input.
+    if !entries.contains_key(key) {
+        if let Some(parent) = larp_game::controls::ACTIONS.iter().find(|a| a.key == key).and_then(|a| a.inherit) {
+            return control_keys(entries, parent, layout);
+        }
+    }
     let meta = CONTROLS.iter().find(|m| m.key == key).expect("catalog control");
     let trigger = physical_key(key, layout);
     let raw = std::iter::once(meta.key).chain(meta.aliases.iter().copied()).chain(std::iter::once(trigger))
@@ -630,6 +657,13 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         triggers: [keys("brake"), keys("accelerate")],
         movement: [keys("lean_forward"), keys("lean_back"), keys("steer_left"), keys("steer_right")],
     };
+    let bicycle = ContextBindings {
+        buttons: buttons_for(&[("bike_sprint", A), ("bike_jump", B), ("vehicle_melee", X), ("vehicle_exit", Y),
+            ("vehicle_equipment", LEFT_SHOULDER), ("vehicle_fire", RIGHT_SHOULDER),
+            ("bike_bell", LEFT_STICK), ("vehicle_look_behind", RIGHT_STICK)]),
+        triggers: [keys("brake"), keys("bike_pedal")],
+        movement: [keys("lean_forward"), keys("lean_back"), keys("steer_left"), keys("steer_right")],
+    };
     let aircraft = ContextBindings {
         buttons: buttons_for(&[("aircraft_action", A), ("aircraft_yaw_right", B), ("aircraft_yaw_left", X), ("aircraft_exit", Y),
             ("aircraft_equipment", LEFT_SHOULDER), ("aircraft_fire", RIGHT_SHOULDER),
@@ -639,7 +673,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     };
     let (aim, shoot) = (keys("aim_key"), keys("shoot_key"));
     let (lt, rt) = if layout == ControllerLayout::LeftHanded { (shoot, aim) } else { (aim, shoot) };
-    Bindings { layout, extra: extended::Extra::from_entries(custom), buttons: buttons_for(&on_foot), frontend, land, aircraft,
+    Bindings { layout, semantic: semantic::bindings(custom, layout), extra: extended::Extra::from_entries(custom), buttons: buttons_for(&on_foot), frontend, land, bicycle, aircraft,
         left_trigger_vk: lt, right_trigger_vk: rt,
         move_up: keys("move_up"), move_down: keys("move_down"), move_left: keys("move_left"), move_right: keys("move_right"),
         right_stick_mouse_vk: keys("right_stick_mouse"),
@@ -658,6 +692,7 @@ fn active_bindings(cfg: &Bindings, seat: crate::vehicle::Seat, frontend: bool) -
     use crate::vehicle::Seat;
     let context = if frontend { Some(&cfg.frontend) } else {
         match seat { Seat::Driver | Seat::BoatDriver => Some(&cfg.land),
+            Seat::BicycleRider => Some(&cfg.bicycle),
             Seat::AircraftPilot => Some(&cfg.aircraft), Seat::None | Seat::Passenger => None }
     };
     if let Some(c) = context {
@@ -1165,7 +1200,36 @@ pub fn live_icon_for(number: u32) -> Option<u32> {
     if !mnk_enabled() || super::pad_last_active() {
         return None;
     }
-    icon_for_context(&load_config(), number, active_seat(), crate::vehicle::frontend_active())
+    scoped_prompt_icon(&load_config(), number, active_seat(), crate::vehicle::frontend_active())
+}
+
+fn scoped_prompt_icon(cfg: &Bindings, number: u32, seat: crate::vehicle::Seat, frontend: bool) -> Option<u32> {
+    // Serialized key caps may be revisited inside a different action's scope.
+    // They already identify a keyboard key and must not be interpreted again.
+    if (100..=158).contains(&number) { return None; }
+    let context = larp_game::prompts::context::current();
+    if let Some(icon) = larp_game::prompts::context::with_action(|action| {
+        action.and_then(larp_game::controls::token_hash)
+            .map(|hash| semantic::icon_for(cfg, hash, context.uses_frontend(frontend)).unwrap_or(number))
+    }) { return Some(icon); }
+    icon_for_prompt(cfg, number, seat, context, frontend)
+}
+
+pub fn semantic_prompt_icon(hash: u32) -> Option<u32> {
+    if !mnk_enabled() || super::pad_last_active() { return None; }
+    semantic::icon(hash)
+}
+
+/// Keep canonical UI action identity until the prompt is serialized.
+pub fn semantic_prompt_icon_for_id(id: u32) -> Option<u32> {
+    larp_game::controls::id_hash(id).and_then(semantic_prompt_icon)
+}
+
+fn icon_for_prompt(cfg: &Bindings, number: u32, seat: crate::vehicle::Seat,
+    context: larp_game::prompts::context::PromptContext, frontend: bool) -> Option<u32> {
+    use larp_game::prompts::context::PromptContext;
+    let seat = if context == PromptContext::OnFoot { crate::vehicle::Seat::None } else { seat };
+    icon_for_context(cfg, number, seat, context.uses_frontend(frontend))
 }
 
 #[cfg(test)]
@@ -1188,6 +1252,9 @@ fn icon_for_context(cfg: &Bindings, number: u32, seat: crate::vehicle::Seat, fro
         [vk] => larp_game::prompts::palette_icon_for_vk(*vk),
         [0x26, 0x28] => Some(larp_game::prompts::PALETTE_ICON_UP_DOWN),
         [0x25, 0x27] => Some(larp_game::prompts::PALETTE_ICON_LEFT_RIGHT),
+        [b'W', b'A', b'S', b'D'] => Some(larp_game::prompts::PALETTE_ICON_WASD),
+        [b'I', b'J', b'K', b'L'] => Some(larp_game::prompts::PALETTE_ICON_IJKL),
+        [0x26, 0x25, 0x28, 0x27] | [0x26, 0x28, 0x25, 0x27] => Some(larp_game::prompts::PALETTE_ICON_ARROWS),
         _ => None,
     }
 }
@@ -1433,6 +1500,7 @@ pub fn handle_window_message(
         || (message == wm::WM_ACTIVATEAPP && wparam == 0)
         || (message == wm::WM_SIZE && wparam == wm::SIZE_MINIMIZED as usize)
         || message == wm::WM_NCDESTROY {
+        super::KEY_EDGES.take();
         CAPTURE_SUSPENDED.store(false, Ordering::Relaxed);
         MAP_RELEASED.store(false, Ordering::Relaxed);
         MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
@@ -1682,6 +1750,7 @@ pub fn handle_window_message(
             false
         }
         wm::WM_SYSKEYDOWN if wparam == 0x79 => {
+            if input_focused() { super::KEY_EDGES.down(wparam); }
             if CAPTURED.load(Ordering::Relaxed) && !menu_open {
                 set_capture(hwnd, false);
                 MENU_CAPTURE.store(MENU_CAP_PENDING, Ordering::Relaxed);
@@ -1689,6 +1758,7 @@ pub fn handle_window_message(
             false
         }
         wm::WM_KEYDOWN => {
+            if input_focused() { super::KEY_EDGES.down(wparam); }
             // F10 releases mouse capture cleanly; F5 toggles force on-foot mode,
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
@@ -1880,7 +1950,7 @@ fn keyboard_pad(cfg: &Bindings, keys: &[KeyState], mb: u32, seat: crate::vehicle
     let active = active_bindings(cfg, seat, frontend);
     let on = |pair: &[u8]| f32::from(pair_held(keys, mb, pair));
     let buttons = buttons_from(&active, keys, mb);
-    let movement = if radial && !frontend && matches!(seat, crate::vehicle::Seat::Driver | crate::vehicle::Seat::BoatDriver | crate::vehicle::Seat::AircraftPilot) {
+    let movement = if radial && !frontend && matches!(seat, crate::vehicle::Seat::Driver | crate::vehicle::Seat::BoatDriver | crate::vehicle::Seat::AircraftPilot | crate::vehicle::Seat::BicycleRider) {
         (0.0, 0.0)
     } else { (on(active.movement[3]) - on(active.movement[2]), on(active.movement[0]) - on(active.movement[1])) };
     let movement = if !frontend && matches!(seat, crate::vehicle::Seat::None | crate::vehicle::Seat::Passenger)
@@ -1914,6 +1984,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let mut held = keys.to_vec();
     if let Some(step) = wheel { held.push(KeyState { virtual_key: if step > 0 { 0x0A } else { 0x0B }, ..KeyState::default() }); }
     let keys = held.as_slice();
+    semantic::publish(&cfg, keys, mb);
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
     // steers the 360-degree analog right stick directly with the mouse.
@@ -2097,6 +2168,40 @@ mod tests {
         let cfg = build_bindings(&parse_ini_text("jump=none\nconfirm=none\naim_key=none\n"));
         assert_eq!(icon_for_bindings(&cfg, icon(C::A)), None);
         assert_eq!(icon_for_bindings(&cfg, icon(C::LeftTrigger)), None);
+    }
+
+    #[test]
+    fn inward_sticks_use_two_independent_directions_and_follow_rebinding() {
+        use crate::vehicle::Seat;
+        let cap = |vk| larp_game::prompts::palette_icon_for_vk(vk);
+        // The lock-opening gesture is LS right + RS left, not L3 + R3.
+        for layout in ["default", "classic"] {
+            let cfg = build_bindings(&parse_ini_text(&format!("controller_layout={layout}\n")));
+            let pad = keyboard_pad(&cfg, &[ks(b'D'), ks(b'J')], 0, Seat::None, false, false);
+            assert_eq!((pad.left_x, pad.right_x, pad.left_y, pad.right_y), (1.0, -1.0, 0.0, 0.0));
+            assert_eq!(pad.buttons & (LEFT_STICK | RIGHT_STICK), 0);
+            assert_eq!(icon_for_bindings(&cfg, 15), cap(b'D'));
+            assert_eq!(icon_for_bindings(&cfg, 23), cap(b'J'));
+        }
+        let cfg = build_bindings(&parse_ini_text("move_right=G,H\nlook_left=U,O\n"));
+        assert_eq!(icon_for_bindings(&cfg, 15), cap(b'G'));
+        assert_eq!(icon_for_bindings(&cfg, 23), cap(b'U'));
+        for keys in [[b'G', b'U'], [b'H', b'O']] {
+            let pad = keyboard_pad(&cfg, &keys.map(ks), 0, Seat::None, false, false);
+            assert_eq!((pad.left_x, pad.right_x), (1.0, -1.0));
+        }
+        let pad = keyboard_pad(&cfg, &[ks(b'D'), ks(b'J')], 0, Seat::None, false, false);
+        assert_eq!((pad.left_x, pad.right_x), (0.0, 0.0));
+        let cfg = build_bindings(&parse_ini_text("move_right=G\nlook_left=G\n"));
+        let pad = keyboard_pad(&cfg, &[ks(b'G')], 0, Seat::None, false, false);
+        assert_eq!((pad.left_x, pad.right_x), (1.0, -1.0));
+        assert_eq!(icon_for_bindings(&cfg, 15), cap(b'G'));
+        assert_eq!(icon_for_bindings(&cfg, 23), cap(b'G'));
+        let cfg = build_bindings(&parse_ini_text("controller_layout=left_handed\n"));
+        let pad = keyboard_pad(&cfg, &[ks(b'L'), ks(b'A')], 0, Seat::None, false, false);
+        assert_eq!((pad.left_x, pad.right_x), (1.0, -1.0));
+        assert_eq!(icon_for_bindings(&cfg, 15), cap(b'L'));
+        assert_eq!(icon_for_bindings(&cfg, 23), cap(b'A'));
     }
 
     #[test]
@@ -2337,10 +2442,153 @@ mod tests {
     }
 
     #[test]
+    fn paused_control_diagram_uses_gameplay_keys_while_footer_uses_menu_keys() {
+        use crate::vehicle::Seat;
+        use larp_game::prompts::{context::PromptContext, palette_icon_for_vk};
+        let cfg = build_bindings(&parse_ini_text("controller_layout=default\ncrouch=Ctrl\njump=Space\nsprint=Shift\ncancel=Backspace\nconfirm=Enter\n"));
+        // These are the physical IDs in the shipped control diagram. The
+        // verified preview model (not the number alone) scopes them OnFoot.
+        for (icon, token, vk) in [(31, b"~INPUT_31~".as_slice(), 0x11),
+            (30, b"~INPUT_30~", 0x20), (16, b"~INPUT_16|PromptStyle=1~", 0x10)] {
+            assert_eq!(PromptContext::for_token(token), PromptContext::Automatic);
+            assert_eq!(icon_for_prompt(&cfg, icon, Seat::None, PromptContext::OnFoot, true), palette_icon_for_vk(vk));
+        }
+        assert_eq!(icon_for_prompt(&cfg, 17, Seat::None,
+            PromptContext::OnFoot, true), Some(larp_game::prompts::PALETTE_ICON_WASD));
+        // Default preset B is rest/crouch and A is jump. A control diagram
+        // describes these actions even while paused, including inside a car.
+        for seat in [Seat::None, Seat::Driver] {
+            for (icon, token, vk) in [(31, b"INPUT_DUCK".as_slice(), 0x11), (30, b"INPUT_JUMP", 0x20),
+                (16, b"INPUT_SPRINT", 0x10), (31, b"INPUT_FRONTEND_CANCEL", 0x08),
+                (30, b"INPUT_FRONTEND_ACCEPT", 0x0d)] {
+                assert_eq!(icon_for_prompt(&cfg, icon, seat, PromptContext::for_token(token), true), palette_icon_for_vk(vk));
+            }
+        }
+    }
+
+    #[test]
+    fn unowned_cached_icons_stay_stable_through_repeated_pause_transitions() {
+        use crate::vehicle::Seat;
+        use larp_game::prompts::{context::{self, PromptContext}, palette_icon_for_vk};
+        let cfg = build_bindings(&parse_ini_text("controller_layout=default\ncrouch=Ctrl\njump=Space\ncancel=Backspace\nconfirm=Enter\n"));
+        assert_eq!(context::current(), PromptContext::Automatic);
+        // Phone icons can be rebuilt while the pause menu is open. A physical
+        // A/B number carries no menu ownership; pause state must not change it.
+        for _ in 0..3 {
+            for frontend in [false, true, false] {
+                for (id, world) in [(30, 0x20), (31, 0x11)] {
+                    assert_eq!(scoped_prompt_icon(&cfg, id, Seat::None, frontend),
+                        palette_icon_for_vk(world),
+                        "icon {id}, frontend {frontend}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_tokens_do_not_acquire_menu_ownership_from_pause_state() {
+        use crate::vehicle::Seat;
+        use larp_game::prompts::{context, palette_icon_for_vk};
+        let cfg = build_bindings(&parse_ini_text("controller_layout=default\nconfirm=Enter\ncancel=Backspace\n"));
+        for (token, id, vk) in [(b"~INPUT_30~".as_slice(), 30, 0x20),
+            (b"~INPUT_31|PromptStyle=1~", 31, 0x11)] {
+            context::push_token(token);
+            let icon = scoped_prompt_icon(&cfg, id, Seat::None, true);
+            context::pop();
+            assert_eq!(icon, palette_icon_for_vk(vk));
+        }
+    }
+
+    #[test]
+    fn retained_world_prompt_does_not_inherit_pause_menu_keys() {
+        use crate::vehicle::Seat;
+        use larp_game::prompts::{context::{self, PromptContext}, palette_icon_for_vk};
+        let cfg = build_bindings(&parse_ini_text("controller_layout=default\ncrouch=Ctrl\njump=Space\ncancel=Backspace\nconfirm=Enter\n"));
+        // Explicit gameplay/preview ownership remains valid while paused.
+        // Unscoped calls retain gameplay semantics, tested separately above.
+        for _ in 0..3 {
+            for (id, world, menu) in [(30, 0x20, 0x0d), (31, 0x11, 0x08)] {
+                assert_eq!(icon_for_prompt(&cfg, id, Seat::None, PromptContext::Automatic, false), palette_icon_for_vk(world));
+                assert_eq!(icon_for_prompt(&cfg, id, Seat::None, PromptContext::Frontend, false), palette_icon_for_vk(menu));
+                assert_eq!(icon_for_prompt(&cfg, id, Seat::None, PromptContext::Gameplay, true), palette_icon_for_vk(world));
+                assert_eq!(icon_for_prompt(&cfg, id, Seat::None, PromptContext::OnFoot, true), palette_icon_for_vk(world));
+                // Use the same TLS resolver as both native UI builder hooks.
+                assert_eq!(scoped_prompt_icon(&cfg, id, Seat::None, false), palette_icon_for_vk(world));
+                let token = if id == 30 { b"INPUT_FRONTEND_ACCEPT".as_slice() } else { b"INPUT_FRONTEND_CANCEL" };
+                context::push_token(token);
+                let menu_icon = scoped_prompt_icon(&cfg, id, Seat::None, false);
+                context::pop();
+                assert_eq!(menu_icon, palette_icon_for_vk(menu));
+                assert_eq!(scoped_prompt_icon(&cfg, id, Seat::None, false), palette_icon_for_vk(world));
+            }
+        }
+    }
+
+    #[test]
+    fn scoped_semantic_prompt_restores_world_binding_after_nested_frontend() {
+        use crate::vehicle::Seat;
+        use larp_game::prompts::{context::{self, PromptContext}, palette_icon_for_vk};
+        let cfg = build_bindings(&parse_ini_text("crouch=G\ncancel=Backspace\ninteraction_cancel=Y\n"));
+        // The native diagram overrides token identity with OnFoot. A nested
+        // menu token must not influence the outer action or a later icon.
+        context::push_token(b"INPUT_DUCK");
+        let before = scoped_prompt_icon(&cfg, 31, Seat::Driver, true);
+        context::push_token(b"INPUT_FRONTEND_CANCEL");
+        let menu = scoped_prompt_icon(&cfg, 31, Seat::Driver, true);
+        context::pop();
+        let after = scoped_prompt_icon(&cfg, 31, Seat::Driver, true);
+        context::pop();
+        assert_eq!((before, after), (palette_icon_for_vk(b'G'), palette_icon_for_vk(b'G')));
+        assert_eq!(menu, palette_icon_for_vk(0x08));
+        assert_eq!(context::current(), PromptContext::Automatic);
+    }
+
+    #[test]
+    fn cached_confirmation_hash_keeps_current_binding_across_pause_and_nested_world_tokens() {
+        use crate::vehicle::Seat;
+        use larp_game::prompts::{context, palette_icon_for_vk};
+        // The native footer bridge serializes these exact tokens before its
+        // string cache. Replaying a cached token must use the current binding
+        // without borrowing the pause bit or changing the world A/B buttons.
+        for confirm in ["Enter", "F"] {
+            let cfg = build_bindings(&parse_ini_text(&format!(
+                "controller_layout=default\nconfirm={confirm}\njump=Space\ncrouch=Ctrl\n")));
+            let vk = if confirm == "Enter" { 0x0d } else { b'F' };
+            for token in [b"~INPUTHC_0xC7B5340A~".as_slice(), b"~INPUTHC_0x171910DC~"] {
+                for paused in [false, true, false, true, false] {
+                    context::push_token(token);
+                    assert_eq!(scoped_prompt_icon(&cfg, 30, Seat::None, paused), palette_icon_for_vk(vk));
+                    context::push_token(b"INPUT_JUMP");
+                    assert_eq!(scoped_prompt_icon(&cfg, 30, Seat::None, paused), palette_icon_for_vk(0x20));
+                    context::pop();
+                    assert_eq!(scoped_prompt_icon(&cfg, 30, Seat::None, paused), palette_icon_for_vk(vk));
+                    context::pop();
+                    assert_eq!(scoped_prompt_icon(&cfg, 30, Seat::None, paused), palette_icon_for_vk(0x20));
+                    assert_eq!(scoped_prompt_icon(&cfg, 31, Seat::None, paused), palette_icon_for_vk(0x11));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn serialized_keycaps_are_not_reinterpreted_in_another_action_scope() {
+        use crate::vehicle::Seat;
+        use larp_game::prompts::context;
+        let cfg = build_bindings(&parse_ini_text("crouch=G\ncancel=Backspace\n"));
+        for token in [b"INPUT_DUCK".as_slice(), b"INPUT_FRONTEND_CANCEL"] {
+            context::push_token(token);
+            let results: Vec<_> = (100..=158).map(|id|
+                scoped_prompt_icon(&cfg, id, Seat::None, true)).collect();
+            context::pop();
+            assert!(results.iter().all(Option::is_none));
+        }
+    }
+
+    #[test]
     fn frontend_has_priority_over_vehicle_and_on_foot_bindings() {
         use crate::vehicle::Seat;
         let cfg = build_bindings(&parse_ini_text("jump=G,H\nconfirm=J,K\n"));
-        for seat in [Seat::None, Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
+        for seat in [Seat::None, Seat::Driver, Seat::BoatDriver, Seat::BicycleRider, Seat::AircraftPilot] {
             for vk in [b'G', b'H', 0x20] {
                 assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, seat, true, false).buttons, 0);
             }
@@ -2448,7 +2696,7 @@ mod tests {
     fn regression_input_wheel_preserves_context_bindings_without_hidden_keys() {
         use crate::vehicle::Seat;
         let cfg = build_bindings(&parse_ini_text("cover=G,H\nvehicle_fire=Mouse1,Mouse5\naircraft_fire=Mouse1,Mouse5\n"));
-        for seat in [Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
+        for seat in [Seat::Driver, Seat::BoatDriver, Seat::BicycleRider, Seat::AircraftPilot] {
             for radial in [false, true] {
                 for vk in [b'G', b'H', b'Q', 0x20] {
                     assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, seat, false, radial).buttons & RIGHT_SHOULDER, 0);
@@ -2471,7 +2719,7 @@ mod tests {
                 }
             }
             let cfg = build_bindings(&entries);
-            for seat in [Seat::None, Seat::Passenger, Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
+            for seat in [Seat::None, Seat::Passenger, Seat::Driver, Seat::BoatDriver, Seat::BicycleRider, Seat::AircraftPilot] {
                 for frontend in [false, true] {
                     let bound = bound_keys_in_context(&cfg, seat, frontend);
                     assert_eq!(bound.len(), 24);
@@ -2500,7 +2748,7 @@ mod tests {
                 for control in CONTROLS { text.push_str(&format!("{}={value}\n", control.key)); }
                 let cfg = build_bindings(&parse_ini_text(&text));
                 let held: Vec<_> = (1..=255).map(ks).collect();
-                for seat in [Seat::None, Seat::Passenger, Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot] {
+                for seat in [Seat::None, Seat::Passenger, Seat::Driver, Seat::BoatDriver, Seat::BicycleRider, Seat::AircraftPilot] {
                     for frontend in [false, true] {
                         assert!(bound_keys_in_context(&cfg, seat, frontend).iter().all(|(_, keys)| keys.is_empty()));
                         for radial in [false, true] {
@@ -2529,6 +2777,54 @@ mod tests {
         assert_eq!(parsed, parse_ini_text(&default_controls_ini_text()));
         for control in CONTROLS {
             assert_eq!(example.lines().filter(|line| line.split_once('=').is_some_and(|(k, _)| k.trim() == control.key)).count(), 1);
+        }
+    }
+
+    #[test]
+    fn bicycle_actions_replace_motor_vehicle_actions_and_prompts_together() {
+        use crate::vehicle::Seat;
+        use larp_core::pad::PadControl as C;
+        let cfg = build_bindings(&parse_ini_text("handbrake=G,H\nbike_sprint=J,J,K,L\nvehicle_lights=U\nbike_jump=O\nvehicle_horn=V\nbike_bell=N\naccelerate=Mouse2\nbike_pedal=Mouse1\n"));
+        let bike = Seat::BicycleRider;
+        for vk in [b'J', b'K'] {
+            assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, bike, false, false).buttons, A);
+            assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, Seat::Driver, false, false).buttons, 0);
+        }
+        for vk in [b'G', b'H', b'L', 0x20] {
+            assert_eq!(keyboard_pad(&cfg, &[ks(vk)], 0, bike, false, false).buttons, 0);
+        }
+        assert_eq!(keyboard_pad(&cfg, &[ks(b'O'), ks(b'N')], 0, bike, false, false).buttons, B | LEFT_STICK);
+        // V also opens the shared map. Replacing the motor vehicle horn must
+        // remove its stick click while preserving that intentional shared key.
+        assert_eq!(keyboard_pad(&cfg, &[ks(b'U'), ks(b'V')], 0, bike, false, false).buttons, VIEW);
+        let bound = bound_keys_in_context(&cfg, bike, false);
+        assert_eq!(keys_of(&bound, C::A), vec![b'J', b'K']);
+        assert_eq!(keys_of(&bound, C::B), vec![b'O']);
+        assert_eq!(keys_of(&bound, C::LeftStick), vec![b'N']);
+        assert_eq!(keys_of(&bound, C::RightTrigger), vec![1]);
+        assert_eq!(keyboard_pad(&cfg, &[], MB_LEFT, bike, false, false).right_trigger, 1.0);
+        assert_eq!(keyboard_pad(&cfg, &[], MB_RIGHT, bike, false, false).right_trigger, 0.0);
+    }
+
+    #[test]
+    fn bicycle_unspecified_actions_inherit_old_keys_and_explicit_clear_stays_clear() {
+        use crate::vehicle::Seat;
+        use larp_core::pad::PadControl as C;
+        for profile in ["local", "classic", "custom"] {
+            let entries = parse_ini_text(&format!("profile={profile}\nhandbrake=G,H,J\nvehicle_lights=O\nvehicle_horn=N\naccelerate=Mouse2\n"));
+            let cfg = build_bindings(&entries);
+            let bound = bound_keys_in_context(&cfg, Seat::BicycleRider, false);
+            assert_eq!(keys_of(&bound, C::A), vec![b'G', b'H']);
+            assert_eq!(keys_of(&bound, C::B), vec![b'O']);
+            assert_eq!(keys_of(&bound, C::LeftStick), vec![b'N']);
+            assert_eq!(keys_of(&bound, C::RightTrigger), vec![2]);
+            let mut cleared = entries;
+            for key in ["bike_sprint", "bike_jump", "bike_bell", "bike_pedal"] { cleared.insert(key.into(), "none".into()); }
+            let cfg = build_bindings(&cleared);
+            let bound = bound_keys_in_context(&cfg, Seat::BicycleRider, false);
+            for channel in [C::A, C::B, C::LeftStick, C::RightTrigger] {
+                assert!(keys_of(&bound, channel).is_empty());
+            }
         }
     }
 

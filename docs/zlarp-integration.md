@@ -2,13 +2,13 @@
 
 ## 最新同步：社区 0d5e92c（2026-12-07）
 
-已从社区 main 拉取 `eb85fe3..0d5e92c`，按本地 zlarp 模型适配 43 个提交、92 个变更路径。新增内存/复制/翻译优化、Fence 与任务退出修复、实时 DualSense 设置和十语言文案。详情、逐提交取舍、历史差异清单与测试边界见 [本轮报告](community-main-0d5e92c-2026-12-07.md) 和 [逐路径处置](community-main-0d5e92c-decisions.json)。这不表示所有历史 PR 分支或实机性能已经验收。
+已从社区 main 拉取 `eb85fe3..0d5e92c`，按本地 zlarp 模型适配 43 个提交、92 个变更路径。新增内存/复制/翻译优化、Fence 与任务退出修复、实时 DualSense 设置和十语言文案。详情、逐提交取舍、历史差异清单与测试边界见 [本轮报告](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0d5e92c-2026-12-07.md) 和 [逐路径处置](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0d5e92c-decisions.json)。这不表示所有历史 PR 分支或实机性能已经验收。
 
 ## 此前同步与 PR 清单（2026-12-07）
 
-本轮在本地主库完成社区 `0890fd3..56e8ad0` 的兼容适配，含 72 个提交、91 个社区变更路径，并核对全部历史差异。详见 [完整比较与兼容整合记录](community-main-56e8ad0-2026-12-07.md)、[逐路径处置](community-main-56e8ad0-decisions.json) 和 [历史五项兼容实现](historical-compatibility-2026-12-07.md)。保留本地设置事务、输入路由、MFG 能力门槛和 GPU 资源生命周期；后续已补齐语义设置导入导出与恢复事务、飞机/解谜拖拽、PC profiles/ADS/walk，以及 stamped-prefix 单锁回收与重入回归，见 [缺口完成记录](compatibility-completion-2026-12-07.md)；真实游戏和硬件验收仍开放。启动/打包及实时分辨率/帧率的并行改动不纳入本轮源码提交。
+本轮在本地主库完成社区 `0890fd3..56e8ad0` 的兼容适配，含 72 个提交、91 个社区变更路径，并核对全部历史差异。详见 [完整比较与兼容整合记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-56e8ad0-2026-12-07.md)、[逐路径处置](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-56e8ad0-decisions.json) 和 [历史五项兼容实现](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/historical-compatibility-2026-12-07.md)。保留本地设置事务、输入路由、MFG 能力门槛和 GPU 资源生命周期；后续已补齐语义设置导入导出与恢复事务、飞机/解谜拖拽、PC profiles/ADS/walk，以及 stamped-prefix 单锁回收与重入回归，见 [缺口完成记录](compatibility-completion-2026-12-07.md)；真实游戏和硬件验收仍开放。启动/打包及实时分辨率/帧率的并行改动不纳入本轮源码提交。
 
-[PR 评估摘要](pr-evaluation-2026-12-07.md) 保留 04:07 API 固定快照的 374 个开启项、615 项历史目录，并补充本轮 main 功能覆盖；该计数未重新联网刷新。GitHub 合并状态、本地适配范围和硬件验收分别记录。此前 `0890fd3` 整合对应 zlarp `c7ad72a`，见 [上一轮记录](community-main-0890fd3-2026-12-07.md)。
+[PR 评估摘要](pr-evaluation-2026-12-07.md) 保留 04:07 API 固定快照的 374 个开启项、615 项历史目录，并补充本轮 main 功能覆盖；该计数未重新联网刷新。GitHub 合并状态、本地适配范围和硬件验收分别记录。此前 `0890fd3` 整合对应 zlarp `c7ad72a`，见 [上一轮记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0890fd3-2026-12-07.md)。
 
 ## 此前同步（2026-12-06，历史记录）
 

@@ -611,7 +611,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
 // nearest of its listed modes).
 fn backbuffer_budget(c: &larp_game::hooks::Capacities, base: usize) {
     // Native ultrawide / virtual HUD owns these same sites and its live pool.
-    if larp_core::NATIVE_OUTPUT.get().is_some() {
+    if larp_core::NATIVE_OUTPUT.get().is_some() || crate::resolution::installed() {
         return;
     }
     let sites = c.backbuffer_budget;
@@ -1285,17 +1285,20 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
         .copied();
     let _zone = larp_tracy::Zone::named(names.map_or("title records a phase", |n| n.1));
     let before = larp_hle::cardzones::title_records(names.map(|n| n.0));
-    let result = original(phase);
+    let result = {
+        let _cpu = larp_hle::cputimes::title_phase(id, names.map_or("title records a phase", |n| n.1));
+        original(phase)
+    };
     larp_hle::cardzones::title_records(before);
     result
 }
 
-/// In a build that is a profiler's client: detours the title's call of a
+/// When the profiler or opt-in CPU/GPU timing is enabled: detours the title's call of a
 /// render phase in the image at `base`, if it is a build we have it for,
 /// so the zones of the card's time are grouped by the phase whose work
 /// they are. Call before the title runs.
 pub fn render_phases(blake3_hex: &str, base: usize) {
-    if !larp_tracy::ON {
+    if !larp_tracy::ON && !larp_hle::cardzones::times() && !larp_hle::cputimes::enabled() {
         return;
     }
     const WITHOUT: &str = "the zones of the card's time are not grouped by the title's phases";
@@ -1427,6 +1430,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     larp_hle::reflex::frame_posted(token);
     larp_hle::dlss::render_frame_begins();
     crate::hud_virtual::frame_begins();
+    crate::resolution::frame_begins();
     original(token)
 }
 
@@ -1488,7 +1492,7 @@ pub fn reflex(blake3_hex: &str, base: usize) {
 /// holding it.
 static GLOBAL_TABLE_BINDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_WRITTEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
-static GLOBAL_TABLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static GLOBAL_TABLE_LOCK: global_tables::RewriteGate = global_tables::RewriteGate::new();
 static GLOBAL_TABLE_COUNTS: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 thread_local! {
@@ -2163,8 +2167,8 @@ static FSR_RENDER_SIZE: AtomicUsize = AtomicUsize::new(0);
 /// The frame reset's callback that sets the sizes, as it was.
 static RESET_SIZES: AtomicUsize = AtomicUsize::new(0);
 
-/// The virtual HUD needs the frame boundary even when no external upscaler
-/// is available. Reuse an upscaler-installed hook if one already exists.
+/// Live output/HUD changes need the frame boundary even without an external
+/// upscaler. Reuse an upscaler-installed hook if one already exists.
 pub fn frame_reset_for_hud(base: usize, mode: &larp_game::hooks::UpscalerMode) -> bool {
     if POST_FRAME_TOKEN.load(Ordering::Acquire) == 0 {
         tracing::warn!("HUD frame reset unavailable: render frame hook was not installed");
@@ -2201,7 +2205,9 @@ pub fn frame_reset_for_hud(base: usize, mode: &larp_game::hooks::UpscalerMode) -
 /// callback of the reset after it.
 extern "system" fn reset_sizes() {
     larp_hle::dlss::resetting();
+    crate::resolution::resetting();
     crate::hud_virtual::resetting();
+    crate::resolution::sync_renderer_layout();
     // SAFETY: what the detour stored before this could be reached: the
     // function as it was, which takes nothing and returns nothing.
     let original: extern "system" fn() =
@@ -2570,7 +2576,9 @@ extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) 
     // SAFETY: the function as it was, with its own arguments.
     let original: extern "system" fn(usize, usize, u32) -> u64 =
         unsafe { std::mem::transmute(SETTINGS_APPLY.load(Ordering::Acquire)) };
-    original(manager, settings, flag)
+    let result = original(manager, settings, flag);
+    larp_hle::settings::output_manager_applied(manager);
+    result
 }
 
 /// In place of `frame_settings_mgr_update(manager)`, in a diagnostics

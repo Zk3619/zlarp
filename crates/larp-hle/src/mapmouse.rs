@@ -195,9 +195,18 @@ fn map_stage_to_output(point: [f32; 2], stage: (u32, u32), output: (u32, u32)) -
     let scale = sw.min(sh * 16.0 / 9.0) / 3840.0;
     let ox = ((sw - sh * 16.0 / 9.0) * 0.5).max(0.0);
     let oy = ((sh - sw * 9.0 / 16.0) * 0.5).max(0.0);
+    // A 16:9 UI plane is fitted into the output by the compositor. Match
+    // that fit here as well; wider/taller virtual planes already contain
+    // their own margins and must not be fitted a second time.
+    let (ow, oh) = (output.0 as f32, output.1 as f32);
+    let (width, height) = if u64::from(stage.0) * 9 == u64::from(stage.1) * 16 {
+        (ow.min(oh * 16.0 / 9.0), oh.min(ow * 9.0 / 16.0))
+    } else {
+        (ow, oh)
+    };
     [
-        (point[0] * scale + ox) * output.0 as f32 / sw,
-        (point[1] * scale + oy) * output.1 as f32 / sh,
+        (point[0] * scale + ox) * width / sw + (ow - width) * 0.5,
+        (point[1] * scale + oy) * height / sh + (oh - height) * 0.5,
     ]
 }
 
@@ -205,7 +214,7 @@ unsafe extern "C" fn map_hover_coordinates(regs: *mut Regs) {
     // The title passes a temporary stack copy in r8, leaving the cursor's
     // stored coordinates and its drawing unchanged.
     let at = unsafe { (*regs).r8 };
-    let Some(&output) = larp_core::NATIVE_OUTPUT.get() else { return };
+    let Some(output) = larp_core::NATIVE_OUTPUT.get() else { return };
     let Some(stage) = larp_gpu::hud_layout::active_virtual_size()
         .or_else(|| crate::modules::d3d12x::selected_virtual_size(output)) else { return };
     if !ptr_ok(at) { return; }
@@ -1181,6 +1190,20 @@ mod tests {
         assert_eq!(map_stage_to_output([1920.0, 1080.0], (5160, 2160), (3440, 1440)), [1720.0, 720.0]);
         assert_eq!(map_stage_to_output([0.0, 0.0], (5160, 2160), (3440, 1440)), [440.0, 0.0]);
         assert_eq!(map_stage_to_output([3840.0, 2160.0], (5160, 2160), (3440, 1440)), [3000.0, 1440.0]);
+    }
+
+    #[test]
+    fn map_hover_matches_centered_and_expanded_interface_planes() {
+        for stage in [(3840, 2160), (3840, 2400)] {
+            assert_eq!(map_stage_to_output([1920.0, 1080.0], stage, (2560, 1600)), [1280.0, 800.0]);
+            assert_eq!(map_stage_to_output([0.0, 0.0], stage, (2560, 1600)), [0.0, 80.0]);
+            assert_eq!(map_stage_to_output([3840.0, 2160.0], stage, (2560, 1600)), [2560.0, 1520.0]);
+        }
+        assert_eq!(map_stage_to_output([0.0, 0.0], (3840, 2160), (3440, 1440)), [440.0, 0.0]);
+        for stage in [(3840, 2160), (2160, 3840)] {
+            assert_eq!(map_stage_to_output([1920.0, 1080.0], stage, (1080, 1920)), [540.0, 960.0]);
+            assert_eq!(map_stage_to_output([0.0, 0.0], stage, (1080, 1920)), [0.0, 656.25]);
+        }
     }
 
     #[test]

@@ -35,10 +35,10 @@
 //!    done right after its last (`larp_loader::call_after`): the same
 //!    call, or a copy of the last element where the title makes them alike.
 //!
-//! Async compute is turned off by the title's own switch: each recording
-//! thread would have a second context for it, and the title has twelve
-//! track slots for all its contexts (the render thread's and five threads'
-//! two each are eleven).
+//! Async compute is configured separately before queue creation. The title
+//! has twelve context IDs (distinct from the eight recording-worker slots).
+//! Until all context-indexed resource arrays are expanded, async compute
+//! with an extended worker count is rejected before the title starts.
 //!
 //! After the arrays are moved, a step that fails leaves the title's count
 //! at five: the moved arrays alone change nothing it does.
@@ -107,27 +107,99 @@ impl Live {
 /// behind the build's five (two for each: `first_use_rec`, `worker_xrec`),
 /// by the record's address. A record's cells are never taken away: the
 /// title clears a record it allocates, and so are they then.
-static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static [std::sync::atomic::AtomicU64; 6]>>> = std::sync::RwLock::new(None);
+type TrackCells = [std::sync::atomic::AtomicU64; 6];
+static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static TrackCells>>> =
+    std::sync::RwLock::new(None);
+
+/// Only cell addresses are cached, never their values. TRACK's allocations
+/// live for the process: a title record reusing an address clears the same
+/// cells in track_made, including cells already cached on other threads.
+/// Fixed size avoids retaining an additional map per recording thread.
+const TRACK_CACHE_SLOTS: usize = 256;
+
+#[derive(Clone, Copy)]
+struct CachedTrack {
+    entry: usize,
+    cells: &'static TrackCells,
+}
+
+struct TrackCache([std::cell::Cell<Option<CachedTrack>>; TRACK_CACHE_SLOTS]);
+
+impl TrackCache {
+    const fn new() -> Self {
+        Self([const { std::cell::Cell::new(None) }; TRACK_CACHE_SLOTS])
+    }
+
+    fn index(entry: usize) -> usize {
+        // Mix aligned record addresses; indexing by their low bits would
+        // otherwise put regularly spaced texture records in the same slot.
+        ((entry >> 4).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (usize::BITS - 8)) as usize
+    }
+
+    fn get(
+        &self,
+        entry: usize,
+        resolve: impl FnOnce() -> Option<&'static TrackCells>,
+    ) -> Option<&'static TrackCells> {
+        let slot = &self.0[Self::index(entry)];
+        if let Some(cached) = slot.get().filter(|cached| cached.entry == entry) {
+            return Some(cached.cells);
+        }
+        // Misses are not cached: track_made can run before the first added
+        // worker asks for this record and must not create cells of its own.
+        let cells = resolve()?;
+        slot.set(Some(CachedTrack { entry, cells }));
+        Some(cells)
+    }
+}
+
+thread_local! {
+    static TRACK_CACHE: TrackCache = const { TrackCache::new() };
+}
+
+fn track_cells(entry: usize) -> &'static TrackCells {
+    if let Some(cells) = TRACK
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|map| map.get(&entry))
+    {
+        return cells;
+    }
+    let mut map = TRACK.write().unwrap_or_else(|e| e.into_inner());
+    map.get_or_insert_with(Default::default)
+        .entry(entry)
+        .or_insert_with(|| {
+            Box::leak(Box::new(
+                [const { std::sync::atomic::AtomicU64::new(0) }; 6],
+            ))
+        })
+}
 
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
 /// (5 to 7).
 extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
     let at = ((slot - BUILT) * 2 + kind).min(5);
-    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        return &cells[at];
-    }
-    let mut map = TRACK.write().unwrap_or_else(|e| e.into_inner());
-    let cells = *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])));
-    &cells[at]
+    TRACK_CACHE
+        .with(|cache| &cache.get(entry, || Some(track_cells(entry))).unwrap()[at] as *const _)
 }
 
 /// After the title cleared a record it just allocated (`entry`).
 fn track_made(entry: usize, _: usize) {
-    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        for cell in cells.iter() {
-            cell.store(0, Ordering::Relaxed);
+    TRACK_CACHE.with(|cache| {
+        let cells = cache.get(entry, || {
+            TRACK
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|map| map.get(&entry).copied())
+        });
+        if let Some(cells) = cells {
+            for cell in cells {
+                cell.store(0, Ordering::Relaxed);
+            }
         }
-    }
+    });
 }
 
 /// A view as the title keeps it (`rage_tex_view`): the texture at +8, the
@@ -137,7 +209,9 @@ struct View([u8; 32]);
 
 /// An added thread's views of the shadow maps' depth targets, by the row,
 /// the thread and the target.
-static SHADOW_VIEWS: std::sync::RwLock<Option<std::collections::HashMap<(usize, usize, usize), usize>>> = std::sync::RwLock::new(None);
+static SHADOW_VIEWS: std::sync::RwLock<
+    Option<std::collections::HashMap<(usize, usize, usize), usize>>,
+> = std::sync::RwLock::new(None);
 
 /// The view of target `index` of the row at `row` for the thread whose
 /// index byte is `scaled / 16`. The title's five views of a target differ
@@ -619,20 +693,96 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
-/// The recording threads to run, if more than the build's: what
-/// `LARP_SUBRENDER_WORKERS` asks for, else `most`.
-fn asked(most: usize) -> Option<usize> {
-    let Ok(text) = std::env::var("LARP_SUBRENDER_WORKERS") else {
-        return (most > BUILT).then_some(most);
-    };
-    match text.trim().parse::<usize>() {
-        Ok(n) if n == BUILT => None,
-        Ok(n) if (BUILT + 1..=most).contains(&n) => Some(n),
-        _ => {
-            tracing::warn!("recording threads: LARP_SUBRENDER_WORKERS={text} is not {BUILT} to {most}; the title keeps its {BUILT}");
-            None
+/// Resolve one worker count for both the native async queue and the patched
+/// recording pool. The title's async queue shares a fixed set of 12 context
+/// IDs, so async compute is only safe with the five built-in workers.
+pub fn selected_recording_workers(
+    blake3_hex: &str,
+    requested: Option<usize>,
+    async_compute: bool,
+) -> usize {
+    let max = larp_game::hooks::hooks(blake3_hex)
+        .and_then(|h| h.subrender)
+        .map(|s| (BUILT + s.added.len().min(larp_loader::MAX_ADDED)).min(8))
+        .unwrap_or(BUILT);
+    let env = std::env::var("LARP_SUBRENDER_WORKERS").ok().and_then(|text| {
+        match text.trim().parse::<usize>() {
+            Ok(n) if (BUILT..=8).contains(&n) => Some(n.min(max)),
+            _ => {
+                tracing::warn!("recording threads: LARP_SUBRENDER_WORKERS={text} is invalid; using the F10 setting");
+                None
+            }
         }
+    });
+    effective_recording_workers(max, env.or(requested), async_compute)
+}
+
+fn effective_recording_workers(max: usize, requested: Option<usize>, async_compute: bool) -> usize {
+    let desired = requested.unwrap_or(max).clamp(BUILT, max);
+    if async_compute && desired > BUILT {
+        tracing::warn!("async compute needs 5 recording threads with this game build; using 5 instead of {desired}");
+        BUILT
+    } else {
+        desired
     }
+}
+
+#[cfg(test)]
+mod worker_settings_tests {
+    use super::{BUILT, effective_recording_workers};
+
+    #[test]
+    fn auto_uses_maximum_or_safe_async_count() {
+        assert_eq!(effective_recording_workers(8, None, false), 8);
+        assert_eq!(effective_recording_workers(8, None, true), BUILT);
+    }
+
+    #[test]
+    fn async_compute_safely_clamps_explicit_worker_count() {
+        assert_eq!(effective_recording_workers(8, Some(7), true), BUILT);
+        assert_eq!(effective_recording_workers(8, Some(6), false), 6);
+        assert_eq!(effective_recording_workers(7, Some(8), false), 7);
+    }
+}
+
+fn async_initializer(site: &larp_game::subrender::Site, enabled: bool) -> Result<Vec<u8>, String> {
+    // Guard the whole RIP-relative byte store, including its destination.
+    if site.old.len() != 7 || site.old[..2] != [0xc6, 0x05] || site.old[6] != 1 {
+        return Err("unrecognized async-compute initializer".into());
+    }
+    let displacement = i32::from_le_bytes(site.old[2..6].try_into().unwrap());
+    let destination = (site.rva as i64 + 7 + i64::from(displacement)) as usize;
+    if destination != 0xA94_3959 {
+        return Err(format!(
+            "unrecognized async-compute destination {destination:#x}"
+        ));
+    }
+    let mut bytes = site.old.to_vec();
+    bytes[6] = u8::from(enabled);
+    Ok(bytes)
+}
+
+/// Apply the saved F10 choice to the actual native switch before any title code.
+/// The settings-block field alone does not control native queue creation.
+pub fn configure_async_compute(blake3_hex: &str, base: usize, enabled: bool, threads: usize) -> Result<(), String> {
+    let Some(s) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.subrender) else {
+        if enabled {
+            return Err("no async-compute initializer is known for this game build".into());
+        }
+        tracing::info!("async compute: off (no initializer known for this game build)");
+        return Ok(());
+    };
+    debug_assert!(!enabled || threads == BUILT);
+    let bytes = async_initializer(&s.async_compute, enabled)?;
+    // SAFETY: identified build, validated complete instruction and destination,
+    // before hooks or any title code. Refuse rather than silently ignore F10.
+    unsafe { larp_loader::patch(base + s.async_compute.rva, s.async_compute.old, &bytes) }
+        .map_err(|e| format!("async-compute initializer not patched: {e}"))?;
+    tracing::info!(
+        "async compute: {} (saved F10 startup choice; recording workers {threads})",
+        if enabled { "on" } else { "off" }
+    );
+    Ok(())
 }
 
 /// Gives the title in the image at `base` the recording threads
@@ -640,13 +790,15 @@ fn asked(most: usize) -> Option<usize> {
 /// for. Call before any other hook is placed (a detour's moved
 /// instructions would keep an address this aims elsewhere) and before the
 /// title runs.
-pub fn recording_threads(blake3_hex: &str, base: usize) {
+pub fn recording_threads(blake3_hex: &str, base: usize, threads: usize) {
     let Some(s) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.subrender) else {
         tracing::warn!("hook: none for this build (recording threads); the title keeps its {BUILT}");
         return;
     };
     // Eight at most: a recording thread's context takes a bit of a byte.
-    let Some(threads) = asked((BUILT + s.added.len().min(larp_loader::MAX_ADDED)).min(8)) else { return };
+    if threads <= BUILT {
+        return;
+    }
     let added = &s.added[..threads - BUILT];
     let Some(tls) = larp_loader::title_tls_index() else {
         tracing::warn!("recording threads: the title's TLS index is not known; the title keeps its {BUILT}");
@@ -681,7 +833,7 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
 
     match place(s, base, tls, threads) {
         Ok(replayed) => tracing::info!(
-            "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute off"
+            "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each"
         ),
         Err(e) => tracing::warn!("recording threads: {e}; the title keeps its {BUILT}"),
     }
@@ -702,7 +854,10 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         unsafe { larp_loader::function_ends(base, &rvas) }
             .iter()
             .zip(starts)
-            .map(|(end, &start)| end.map(|end| (base + start, base + end as usize)).ok_or(format!("title+{start:#x} is no function of the image")))
+            .map(|(end, &start)| {
+                end.map(|end| (base + start, base + end as usize))
+                    .ok_or(format!("title+{start:#x} is no function of the image"))
+            })
             .collect()
     };
     let detour = |what: &str, rva: usize, hook: usize, original: &AtomicUsize| -> Result<(), String> {
@@ -719,7 +874,9 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     // 3. The setters.
     larp_loader::replay_bytes(tls, s.flag_at, s.index_at);
     let dirty = LIVE.get().map_or(0, |live| live.homes[s.dirty_words]);
-    larp_loader::replay_dirty(std::array::from_fn(|row| dirty + s.tables[s.dirty_words].rows[row]));
+    larp_loader::replay_dirty(std::array::from_fn(|row| {
+        dirty + s.tables[s.dirty_words].rows[row]
+    }));
     let starts: Vec<usize> = s.replay.iter().map(|&(start, _)| start).collect();
     let functions: Vec<(usize, usize, u32)> = ends(&starts)?.iter().zip(s.replay).map(|(&(start, end), &(_, dirty))| (start, end, dirty)).collect();
     let failed = unsafe { larp_loader::replay_install(&functions) };
@@ -755,9 +912,25 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
 
     // 4. Counted or encoded by thread.
     unsafe { larp_loader::call_stub(base + s.tag_index.rva, s.tag_index.old, &tag_stub(s)) }
-        .map_err(|e| format!("the waiter's tag at title+{:#x} not patched: {e}", s.tag_index.rva))?;
-    unsafe { larp_loader::call_stub(base + s.index_store.rva, s.index_store.old, &index_store_stub(s)) }
-        .map_err(|e| format!("the index byte's store at title+{:#x} not patched: {e}", s.index_store.rva))?;
+        .map_err(|e| {
+            format!(
+                "the waiter's tag at title+{:#x} not patched: {e}",
+                s.tag_index.rva
+            )
+        })?;
+    unsafe {
+        larp_loader::call_stub(
+            base + s.index_store.rva,
+            s.index_store.old,
+            &index_store_stub(s),
+        )
+    }
+    .map_err(|e| {
+        format!(
+            "the index byte's store at title+{:#x} not patched: {e}",
+            s.index_store.rva
+        )
+    })?;
     // Every rank the table of ours has an entry for; the title fills as
     // many as it has threads and the rest stay 0, which is what a rank
     // without an entry gets.
@@ -777,21 +950,208 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         // stub goes on into the routine, which returns to the title.
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
         stub.extend((routine as usize as u64).to_le_bytes());
-        unsafe { larp_loader::call_stub(base + site.rva, site.old, &stub) }
-            .map_err(|e| format!("a state record's slot at title+{:#x} not patched: {e}", site.rva))?;
+        unsafe { larp_loader::call_stub(base + site.rva, site.old, &stub) }.map_err(|e| {
+            format!(
+                "a state record's slot at title+{:#x} not patched: {e}",
+                site.rva
+            )
+        })?;
     }
     let views: [unsafe extern "C" fn(); 2] = [larp_shadow_view_r12, larp_shadow_view_r15];
     for (site, routine) in s.shadow_views.iter().zip(views) {
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
         stub.extend((routine as usize as u64).to_le_bytes());
-        unsafe { larp_loader::call_stub(base + site.rva, site.old, &stub) }
-            .map_err(|e| format!("a shadow map's view at title+{:#x} not patched: {e}", site.rva))?;
+        unsafe { larp_loader::call_stub(base + site.rva, site.old, &stub) }.map_err(|e| {
+            format!(
+                "a shadow map's view at title+{:#x} not patched: {e}",
+                site.rva
+            )
+        })?;
     }
     unsafe { larp_loader::call_after(base + s.track_made.rva, &s.track_made.bytes, track_made, 0) }
-        .map_err(|e| format!("the state record's clearing at title+{:#x} not replaced: {e}", s.track_made.rva))?;
-    patch("the contexts' slot mask", s.context_slots.rva, s.context_slots.old, &with_last(&s.context_slots, &[((1u32 << threads) - 1) as u8]))?;
-    detour("frame_run_render_phases", s.run_phases, run_phases as *const () as usize, &RUN_PHASES)?;
-    patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
-    patch("the count", s.count.rva, s.count.old, &with_last(&s.count, &(threads as u32).to_le_bytes()))?;
+        .map_err(|e| {
+            format!(
+                "the state record's clearing at title+{:#x} not replaced: {e}",
+                s.track_made.rva
+            )
+        })?;
+    patch(
+        "the contexts' slot mask",
+        s.context_slots.rva,
+        s.context_slots.old,
+        &with_last(&s.context_slots, &[((1u32 << threads) - 1) as u8]),
+    )?;
+    detour(
+        "frame_run_render_phases",
+        s.run_phases,
+        run_phases as *const () as usize,
+        &RUN_PHASES,
+    )?;
+    patch(
+        "the count",
+        s.count.rva,
+        s.count.old,
+        &with_last(&s.count, &(threads as u32).to_le_bytes()),
+    )?;
     Ok(s.replay.len())
+}
+
+#[cfg(test)]
+mod async_tests {
+    use super::*;
+
+    #[test]
+    fn async_initializer_changes_only_the_boolean_and_rejects_other_destinations() {
+        let site = larp_game::subrender::Site {
+            rva: 0x19F_4F78,
+            old: &[0xc6, 0x05, 0xda, 0xe9, 0xf4, 0x08, 1],
+        };
+        for enabled in [false, true] {
+            let bytes = async_initializer(&site, enabled).unwrap();
+            assert_eq!(&bytes[..6], &site.old[..6]);
+            assert_eq!(bytes[6], u8::from(enabled));
+        }
+        let wrong = larp_game::subrender::Site {
+            rva: site.rva + 1,
+            old: site.old,
+        };
+        assert!(async_initializer(&wrong, true).is_err());
+        let short = larp_game::subrender::Site {
+            rva: site.rva,
+            old: &[0xc6, 0x05],
+        };
+        assert!(async_initializer(&short, false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod track_tests {
+    use super::*;
+
+    fn record() -> usize {
+        Box::leak(Box::new([0u64; 4])).as_ptr() as usize
+    }
+
+    #[test]
+    fn collision_and_absent_record_never_return_another_records_cells() {
+        let cache = TrackCache::new();
+        let a = record();
+        let b = std::iter::repeat_with(record)
+            .find(|&b| TrackCache::index(a) == TrackCache::index(b))
+            .unwrap();
+        let ca = track_cells(a);
+        let cb = track_cells(b);
+        assert!(cache.get(a, || None).is_none());
+        assert!(std::ptr::eq(cache.get(a, || Some(ca)).unwrap(), ca));
+        assert!(std::ptr::eq(cache.get(b, || Some(cb)).unwrap(), cb));
+        assert!(std::ptr::eq(cache.get(a, || Some(ca)).unwrap(), ca));
+        assert!(std::ptr::eq(
+            cache
+                .get(a, || panic!("cache hit must not take the global lock"))
+                .unwrap(),
+            ca
+        ));
+        // A bounded cache: no heap allocation or growing per-thread map.
+        assert!(std::mem::size_of::<TrackCache>() <= 8 * 1024);
+    }
+
+    #[test]
+    fn cached_cells_follow_cross_thread_reset_and_record_address_reuse() {
+        let entry = record();
+        let cells = track_cells(entry);
+        // Keep this thread's pointer cache populated throughout a reset on
+        // another thread; cached values would be stale here.
+        let first = track_cell(entry, 5, 0);
+        assert_eq!(first, &cells[0] as *const _);
+        std::thread::spawn(move || {
+            for slot in 5..=7 {
+                for kind in 0..=1 {
+                    let cell = track_cell(entry, slot, kind);
+                    // SAFETY: process-lifetime atomic cells returned by track_cell.
+                    unsafe { &*cell }.store(0x1234, Ordering::Release);
+                }
+            }
+            track_made(entry, 0);
+        })
+        .join()
+        .unwrap();
+        for slot in 5..=7 {
+            for kind in 0..=1 {
+                let at = (slot - 5) * 2 + kind;
+                let cell = track_cell(entry, slot, kind);
+                assert_eq!(cell, &cells[at] as *const _);
+                // SAFETY: same process-lifetime atomic cells after reset.
+                assert_eq!(unsafe { &*cell }.load(Ordering::Acquire), 0);
+            }
+        }
+        cells[0].store(99, Ordering::Release);
+        assert_eq!(unsafe { &*first }.load(Ordering::Acquire), 99);
+    }
+
+    #[test]
+    fn concurrent_first_lookup_publishes_one_stable_cell_array() {
+        let entry = record();
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let joins: Vec<_> = (0..8)
+                .map(|_| {
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        track_cell(entry, 7, 1) as usize
+                    })
+                })
+                .collect();
+            let pointers: Vec<_> = joins.into_iter().map(|join| join.join().unwrap()).collect();
+            assert!(pointers.iter().all(|&p| p == pointers[0]));
+            assert_eq!(pointers[0], &track_cells(entry)[5] as *const _ as usize);
+        });
+    }
+
+    #[test]
+    #[ignore = "isolated lock/cache throughput experiment; run with --release --ignored --nocapture"]
+    fn track_lookup_contention_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        // Same opaque call boundary as the native hook, with its previous
+        // global lookup. This measures lookup throughput, not game FPS.
+        #[inline(never)]
+        extern "C" fn shared(
+            entry: usize,
+            slot: usize,
+            kind: usize,
+        ) -> *const std::sync::atomic::AtomicU64 {
+            &track_cells(entry)[((slot - BUILT) * 2 + kind).min(5)]
+        }
+        let entries: Vec<_> = (0..128).map(|_| record()).collect();
+        for &entry in &entries {
+            let _ = track_cells(entry);
+        }
+        for threads in [1, 3, 8] {
+            for cached in [false, true, true, false] {
+                let barrier = std::sync::Barrier::new(threads + 1);
+                let started = Instant::now();
+                std::thread::scope(|scope| {
+                    for _ in 0..threads {
+                        let barrier = &barrier;
+                        let entries = &entries;
+                        scope.spawn(move || {
+                            barrier.wait();
+                            let lookup: extern "C" fn(usize, usize, usize) -> *const std::sync::atomic::AtomicU64 =
+                                black_box(if cached { track_cell } else { shared });
+                            for i in 0..1_000_000 {
+                                black_box(lookup(black_box(entries[i % entries.len()]), 7, i % 2));
+                            }
+                        });
+                    }
+                    barrier.wait();
+                });
+                eprintln!(
+                    "track lookup: threads={threads} cached={cached} calls={} wall_ms={:.3}",
+                    threads * 1_000_000,
+                    started.elapsed().as_secs_f64() * 1000.
+                );
+            }
+        }
+    }
 }

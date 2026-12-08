@@ -21,6 +21,11 @@ use windows_sys::core::{PCSTR, PCWSTR, w};
 use crate::{HleModule, hle_export};
 
 mod cursor;
+mod ime;
+
+pub(crate) use ime::set as set_block_ime;
+#[cfg(test)]
+pub(crate) use ime::test_lock as ime_test_lock;
 
 type Routine = extern "system" fn(quiesced: u8, context: *mut c_void);
 
@@ -159,15 +164,17 @@ pub extern "system" fn CreateWindowExW(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
-    let (x, y, width, height) = fit(parent, x, y, width, height);
-    // SAFETY: the title's own arguments, forwarded (the size fitted).
-    let hwnd = unsafe {
-        wm::CreateWindowExW(
-            ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
-        )
-    };
-    hook(hwnd);
-    hwnd
+    // Both imports share preparation before any visible window is returned.
+    create_window(
+        parent, style, (ex_style, !menu.is_null()), (x, y, width, height),
+        initial_window_size(parent, style),
+        |style, (x, y, width, height)| unsafe {
+            // SAFETY: the title's arguments, with only the window geometry/style prepared.
+            wm::CreateWindowExW(
+                ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
+            )
+        },
+    )
 }
 
 /// See [`CreateWindowExW`].
@@ -185,22 +192,72 @@ pub extern "system" fn CreateWindowExA(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
-    let (x, y, width, height) = fit(parent, x, y, width, height);
-    // SAFETY: the title's own arguments, forwarded (the size fitted).
-    let hwnd = unsafe {
-        wm::CreateWindowExA(
-            ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
-        )
+    // Both imports share preparation before any visible window is returned.
+    create_window(
+        parent, style, (ex_style, !menu.is_null()), (x, y, width, height),
+        initial_window_size(parent, style),
+        |style, (x, y, width, height)| unsafe {
+            // SAFETY: the title's arguments, with only the window geometry/style prepared.
+            wm::CreateWindowExA(
+                ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
+            )
+        },
+    )
+}
+
+/// Only the title's main decorated window follows the output resolution.
+/// Owned/child/message-only windows and popups retain their own geometry.
+fn initial_window_size(parent: HWND, style: u32) -> Option<(u32, u32)> {
+    if !parent.is_null()
+        || style & (wm::WS_CHILD | wm::WS_POPUP) != 0
+        || style & wm::WS_CAPTION != wm::WS_CAPTION
+    {
+        return None;
+    }
+    Some(crate::settings::requested_resolution().unwrap_or_else(|| {
+        match larp_gpu::console::current() {
+            larp_gpu::console::Console::SeriesS => (1920, 1080),
+            larp_gpu::console::Console::SeriesX => (3840, 2160),
+        }
+    }))
+}
+
+fn create_window(
+    parent: HWND,
+    style: u32,
+    frame: (u32, bool),
+    geometry: (i32, i32, i32, i32),
+    output: Option<(u32, u32)>,
+    create: impl FnOnce(u32, (i32, i32, i32, i32)) -> HWND,
+) -> HWND {
+    let (x, y, width, height) = geometry;
+    let (creation_style, geometry) = if let Some((width, height)) = output {
+        // Do not expose a desktop-fitted default window before the presenter
+        // knows its output. Size/styles are ready before the first show.
+        let style = style & !(wm::WS_VISIBLE | wm::WS_THICKFRAME | wm::WS_MAXIMIZEBOX);
+        let mut rect = RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 };
+        unsafe { wm::AdjustWindowRectEx(&mut rect, style, i32::from(frame.1), frame.0); }
+        (style, (x, y, rect.right - rect.left, rect.bottom - rect.top))
+    } else {
+        (style, fit(parent, x, y, width, height))
     };
+    let hwnd = create(creation_style, geometry);
     hook(hwnd);
+    if let Some((width, height)) = output.filter(|_| !hwnd.is_null()) {
+        // Account for the actual HWND's frame and DPI, still hidden. This
+        // uses the same physical-pixel policy as subsequent live changes.
+        if let Err(error) = larp_gpu::prepare_window_size(hwnd, width, height) {
+            tracing::warn!(%error, width, height, "window: could not prepare startup client size");
+        }
+        if style & wm::WS_VISIBLE != 0 {
+            unsafe { wm::ShowWindow(hwnd, wm::SW_SHOW); }
+        }
+    }
     hwnd
 }
 
-/// A console title sizes its window to its render target (
-/// the title: 3840x2160 on a Series X), which can exceed the host's screen.
-/// A top-level window larger than the work area is shrunk to fit, keeping
-/// its proportions, and centred; what it shows is scaled to it (the swap
-/// chain stretches).
+/// Compatibility sizing for windows that do not follow the configured output.
+/// Oversized top-level auxiliary windows retain the desktop-fit policy.
 fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
     let mut area = RECT::default();
     // SAFETY: `area` receives the primary monitor's work area.
@@ -247,29 +304,7 @@ fn hook(hwnd: HWND) {
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
     }
     super::theme::apply(hwnd);
-    detach_ime(hwnd);
-}
-
-/// Detaches the Windows IME from `hwnd` so CJK input methods (MS Pinyin,
-/// Sogou, etc.) never pop up candidate boxes or intercept WASD/Shift keys
-/// during gameplay. Opt out with `LARP_IME_DETACH=0`.
-fn detach_ime(hwnd: HWND) {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let enabled = *ENABLED.get_or_init(|| {
-        std::env::var("LARP_IME_DETACH").ok().as_deref().map(str::trim) != Some("0")
-    });
-    if !enabled || hwnd.is_null() {
-        return;
-    }
-    #[link(name = "imm32")]
-    unsafe extern "system" {
-        fn ImmAssociateContextEx(hwnd: HWND, himc: *mut c_void, flags: u32) -> i32;
-    }
-    // SAFETY: `hwnd` is a valid window handle on this thread; passing a null
-    // HIMC with flags=0 detaches the IME only from this window.
-    unsafe {
-        let _ = ImmAssociateContextEx(hwnd, std::ptr::null_mut(), 0);
-    }
+    ime::register(hwnd);
 }
 
 extern "system" fn window_proc(
@@ -299,8 +334,8 @@ extern "system" fn window_proc(
     if message == wm::WM_SETTINGCHANGE {
         super::theme::apply_for_setting(hwnd, lparam);
     }
-    if message == wm::WM_SETFOCUS {
-        detach_ime(hwnd);
+    if ime::message(hwnd, message) {
+        return 0;
     }
     if cursor::before(hwnd, message, wparam, lparam) {
         return 1;
@@ -315,6 +350,7 @@ extern "system" fn window_proc(
     unsafe {
         let title = wm::GetPropW(hwnd, TITLE_PROC);
         if message == wm::WM_NCDESTROY {
+            ime::unregister(hwnd);
             wm::RemovePropW(hwnd, TITLE_PROC);
         }
         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
@@ -443,3 +479,6 @@ pub(crate) fn module() -> HleModule {
         ],
     }
 }
+
+#[cfg(test)]
+mod window_tests;

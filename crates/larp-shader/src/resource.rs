@@ -144,6 +144,9 @@ pub struct Resources {
     pub descriptors: Vec<Descriptor>,
     /// Direct descriptor sources with a draw-evaluable index.
     pub root_indexed_views: Vec<RootIndexedView>,
+    /// Exact scalar descriptor sources covered by `root_indexed_views`.
+    /// Other loads from the same table can still require every entry.
+    pub(crate) root_indexed_sources: Vec<(Site, u8)>,
     /// User SGPRs holding root parameters: value on entry, layout index,
     /// dword within the parameter.
     pub params: Vec<(Value, usize, u32)>,
@@ -367,11 +370,14 @@ pub fn track(
     out.lane_copied = t.lane_copied.take();
     out.lane_copied.sort_unstable();
     out.lane_copied.dedup();
-    out.root_indexed_views = out
-        .descriptors
-        .iter()
-        .filter_map(|d| t.root_indexed_view(d, &out.scalar))
-        .collect();
+    for d in &out.descriptors {
+        if let Some(view) = t.root_indexed_view(d, &out.scalar) {
+            out.root_indexed_views.push(view);
+            if let Source::Loaded { load, first } = &d.source {
+                out.root_indexed_sources.push((*load, *first));
+            }
+        }
+    }
     Ok(out)
 }
 

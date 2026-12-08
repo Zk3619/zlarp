@@ -1,8 +1,59 @@
+# 社区 PR 评估清单更新（2026-12-07 晚间）
+
+本次固定目录采集完成于 **2026-12-07 20:37:21 北京时间**：社区开放 PR 已由您提到的 557 增至 **565**。当前仓库为 [larpcity/larp](https://github.com/larpcity/larp/pulls)，原 `gamingwithhomie/larp` 已重定向；仓库 ID 仍为 `1484590534`。GitHub 分页与 Git refs 分时采集，以下数字描述本次保存的结果，不代表之后的实时计数。
+
+唯一权威代码仓库为 `E:/Sources/gta6/larp/zlarp`，固定 HEAD `9f4c01d148873159f41e4c0b49f24a7e70145b71`，评估同时参考当前未提交代码；已适配社区 main 止于 `bcbd0f1`。本轮只刷新评估材料，保留并行源码、输入、启动和打包修改，未暂存、提交或推送。
+
+## 当前目录与历史变化
+
+- [565 个开放 PR 的逐项队列](pr-open-queue-2026-12-07.md)：逐项列出 head、比较基线及其来源、范围、审阅深度、本地覆盖证据、未提交修改重叠和兼容注意事项。
+- [完整结构化目录](pr-inventory-2026-12-07.json)：**1143 个 API PR + 4 个历史未知项 = 1147 项**，其中开放 565、已合并 299、关闭未合并 279、未知 4；保留旧意见，head 更新时明确使旧通过结论失效。
+- 相比 04:07 的 374 个开放项：**新增/重新开启 386，head 更新 116，head 未变 63；原开放项关闭 195**（已合并 77、关闭未合并 118）。三类当前开放项之和为 565，三类原开放项之和为 374。
+- #552、#608、#615、#623 本轮未重新单项查询，延续历史“状态未知”，不推断删除或合并。旧 HTML 和 04:07 报告为历史快照，不能代替本轮队列。
+- 565 个开放 head 均保存固定 binary 比较补丁及 SHA-256，116 个历史开放 head 更新另存完整树差异。**525 项有实际目标基线证据；40 项目标基线未确认**，保存的只是相对 main merge-base 的比较补丁，队列逐项警示；先确认叠加分支关系再做语义评估。
+- API 来自按开放/关闭拆分的 Search 分页，每个查询低于 1000 且全部 `incomplete_results=false`。最终第一页、分页去重和状态更新时间解决采集中列表移动；#2392 采用稍后关闭查询的状态。Search 不提供 head/base；Git refs 是单独证据，不声称 API/Git head 原子一致。
+
+原始响应、Git refs、补丁和校验结果保存在本机 [采集目录](../../pr-refresh-557-2026-12-07/metadata.json)；目录名称中的 557 为本轮起始任务标识，实际固定开放数为 565。
+
+[本轮校验记录](../../pr-refresh-557-2026-12-07/validation.json)逐项检查计数、head、补丁哈希、比较基线祖先关系及目录链接。采集基线之后，6 个替换 compute shader 和 `shaders/replace/README.md` 另有并行变化；本任务未修改、回退或暂存这些文件，不将它们归入本轮 PR 清单更新，也不声称整个源码工作树在采集期间完全不变。
+
+## 定向评估及优先顺序
+
+全队列完成元数据/补丁范围初筛，优先级为 **P1 26 项、P2 504 项、P3 35 项**，属于审查顺序，不是已确认缺陷。仅 **10 项读取了固定完整补丁**，其中 6 项还定向核对本地关键调用路径；其余项目未完成逐行语义审计。所有项目本轮均未构建/运行，CI、review、评论及 mergeability 未逐项刷新，作者性能声明不作本地测试证据。
+
+- **#2476 TLS rel32、#2434 pager 边界**：适合优先补强，但分别还需处理部分写入后的失败状态、聚合算术与全局测试状态隔离，不能把局部检查当作完整安全证明。
+- **#2438 FG 超时/Signal 失败、#2378 sparse unmap 等待、#2389 barrier 规范化**：优先复核跨队列和资源生命周期。FG 社区入口不足以覆盖本地 `DisplayBackend::prepare`、三态显示及独占失败回退；Signal 失败后的“已提交、完成未知”必须覆盖 cardzones 等调用者。尚未批准直接移植。
+- **#2469 pipeline commit 恢复**：可拆出暂停/恢复迟滞；未来页文件可增长空间不能直接当成当前可用 commit，继续保留本地 RAM/commit、Condvar 和 burst 退场策略。
+- **#2478 retirement scratch、#2479 missing ranges visitor、#2493 零元素空视图**：列为分项适配候选。分别验证锁外析构/重入、区间与 generation 边界、格式/raw/stride 与拒绝计数；不以分配减少或日志降级声称 FPS 或 device removal 已修复。
+- **#2458 双 XMA worker**：本地 voice 锁仍保护解码，但社区启动时 worker 总数逐次发布，分片可能暂时重叠。需启动屏障/最终数量发布和实际时序回归，之后再验证欠载、carry/overlap 和长时间播放。
+- **#2455 heap/迁移组合、#2457 管线/纹理组合、#2422 XeSS FG、#2471 Classic PC 绑定**：仅范围定向初筛，明确保留拆分评估及硬件/输入验证义务，不算完整补丁审查。
+- **#2491 F10 光标、#2490 触摸板、#2489 性能面板拖动**：补充本地菜单捕获、失焦/断开释放、并行输入修改和多语言适配要求，仍属范围初筛。
+
+## 多语言、历史延期及新 main 的边界
+
+涉及设置、面板、输入提示、超分/补帧或翻译文件的候选增加逐项多语言审查标记；这是审查义务，不能据此断言已有遗漏。必须核对本地十语言标签、描述、枚举值、tooltip 和布局宽度，保留并行翻译。性能面板保留 **RAM GB 与 Commit GB 两行**，避免再次以 commit 替换程序内存占用。
+
+历史延期/部分覆盖意见及相关本地记录继续保存在目录中。ownerless 磁盘增长、编译线程峰值/退场、逐键设置事务、RT 别名同步、5120 UI 实机验收，以及 #1563/#1458/#1576 的本地实现边界，均以各整合记录为准；不因 PR 关闭、标题相近或旧 head 通过而自动升级成完整覆盖。
+
+新抓取 main 为 `45ea36cae6de9f1a48c7ef7fcd24aec7562e458e`，超出本地已适配 `bcbd0f1` 的 **3 个提交全部列为待兼容整合**：
+
+- `bc0ba8de` / **#1716**：macro-tile detile/tile 与静态 swizzle LUT。
+- `6e5e6785` / **#2392**：xmem 已知完整 placeholder 的 join 优化；本轮目录归档为已合并，不能因此声称本地已适配。
+- `45ea36ca` / **#1717**：小型 GPU-owned host copy 共用 heap。
+
+后续源码整合应先处理生命周期/边界候选，再按性能项目逐项做相同负载验证。本轮没有将此前 main 整合测试沿用为以上新 PR 或新 main 的验证。
+
+---
+
+## 历史记录：04:07 快照及其后整合过程
+
+以下为此前文件原文，包含后来分轮整合记录；其中“本轮”“当前”及计数均按各段记录时间理解。开放 PR 现状以本文件开头和新逐项队列为准。
+
 # 社区 PR 评估清单更新（2026-12-07）
 
 本次固定快照采集完成于 **2026-12-07 04:07:41 北京时间**。唯一权威代码仓库为 `E:/Sources/gta6/larp/zlarp`，本地提交 `c7ad72a1dbf1b954d3b0e7625dc61032721bb59d`，已兼容整合的社区来源止于 `0890fd3009923a129944a3ae8eff21adc47c72c7`。
 
-上述 04:07 PR API 快照是清单采集阶段，随后本轮已将社区 main 固定至 `56e8ad0` 并进行兼容整合。来源、73 个源码路径、完整历史差异与验证见 [新一轮整合记录](community-main-56e8ad0-2026-12-07.md) 和 [逐路径清单](community-main-56e8ad0-decisions.json)。并行源码及用户明确排除的启动/打包工作保留，不纳入本轮源码提交。API 计数未在整合阶段重新采集，不将旧快照声称为当前 GitHub 状态。
+上述 04:07 PR API 快照是清单采集阶段，随后本轮已将社区 main 固定至 `56e8ad0` 并进行兼容整合。来源、73 个源码路径、完整历史差异与验证见 [新一轮整合记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-56e8ad0-2026-12-07.md) 和 [逐路径清单](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-56e8ad0-decisions.json)。并行源码及用户明确排除的启动/打包工作保留，不纳入本轮源码提交。API 计数未在整合阶段重新采集，不将旧快照声称为当前 GitHub 状态。
 
 ## 数量与来源
 
@@ -16,7 +67,7 @@
 
 ## 五项历史延期结论更新
 
-以下实现已存在于固定本地提交中，不再笼统列为“仍延期”。完整设计与测试边界见 [历史兼容整合](historical-compatibility-2026-12-07.md)。
+以下实现已存在于固定本地提交中，不再笼统列为“仍延期”。完整设计与测试边界见 [历史兼容整合](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/historical-compatibility-2026-12-07.md)。
 
 - [#826](https://github.com/gamingwithhomie/larp/pull/826) ownerless FIFO/规范化：已有有界 RAM 与不复用磁盘行，旧软件 ID 不因 RAM 淘汰变成空视图。仅清除已知非活跃 union 字段。磁盘增长、I/O 与故障恢复仍开放；COM 身份去重不是覆盖证据。
 - [#1109](https://github.com/gamingwithhomie/larp/pull/1109) 菜单编译优先级对应部分已有适配；更广的 burst workers 也已按本地 Condvar、RAM/commit 门槛、退场/重启与 Wine 栈策略实现。没有照搬社区线程数量，真实驱动峰值仍待测。不能以此宣称 #1109 是整个 burst 方案的来源。
@@ -26,7 +77,7 @@
 
 ## 已提交的后续兼容适配
 
-[社区 0890fd3 整合记录](community-main-0890fd3-2026-12-07.md) 与 [逐路径处置清单](community-main-0890fd3-decisions.json) 是下列功能覆盖的证据，均按功能子集记录，不声称完整 PR 分支等价：
+[社区 0890fd3 整合记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0890fd3-2026-12-07.md) 与 [逐路径处置清单](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0890fd3-decisions.json) 是下列功能覆盖的证据，均按功能子集记录，不声称完整 PR 分支等价：
 
 - #1298/#1276/#1294：MFG 的实际 LUID、Ada/OTA gate、安全补丁、provider 最低能力与失败倍率钳制。泛用 winmm 身份识别仍开放。
 - #1122/#1162/#1256：低 VRAM 预算、宿主 RAM floor、mip 与空闲上传 arena 回收。
@@ -71,15 +122,15 @@
 
 04:07 清单采集阶段验证计数、head/补丁哈希、证据链接和离线页面筛选/分页，详见本地 [validation.json](../../pr-refresh-2026-12-07/validation.json)。该阶段未重跑 Rust；后续本轮源码适配已单独验证。
 
-上轮 `568 passed / 24 ignored / 0 failed`、release 与 diagnostics 检查对应当时实际组合工作树，见 [验证记录](community-main-0890fd3-2026-12-07.md)。它们不覆盖新社区 PR、后来并行修改或完整 PR 分支；ignored GPU 用例不算通过。实际 GPU、OTA DLL、手柄、长时内存、RT 别名及 5120 HUD 仍未验收。
+上轮 `568 passed / 24 ignored / 0 failed`、release 与 diagnostics 检查对应当时实际组合工作树，见 [验证记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0890fd3-2026-12-07.md)。它们不覆盖新社区 PR、后来并行修改或完整 PR 分支；ignored GPU 用例不算通过。实际 GPU、OTA DLL、手柄、长时内存、RT 别名及 5120 HUD 仍未验收。
 
-后续 `56e8ad0` 独立源码候选：全目标检查、diagnostics 检查和 release 构建通过，测试 **658 passed / 30 ignored / 0 failed**。实际组合工作树为 682 passed / 30 ignored / 0 failed，两种范围分别记录，后者不能替代独立提交证明。详见 [本轮验证记录](community-main-56e8ad0-2026-12-07.md)。
+后续 `56e8ad0` 独立源码候选：全目标检查、diagnostics 检查和 release 构建通过，测试 **658 passed / 30 ignored / 0 failed**。实际组合工作树为 682 passed / 30 ignored / 0 failed，两种范围分别记录，后者不能替代独立提交证明。详见 [本轮验证记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-56e8ad0-2026-12-07.md)。
 
 本次 `ce2f5a9` 后的缺口补齐采用单独源码候选验证，不包含并行启动/打包/分辨率工作；最终结果见 [完成记录](compatibility-completion-2026-12-07.md)。本页 04:07 PR API 计数及审阅深度分类仍为原快照，不因功能补齐变成重新查询或全分支验收。
 
 ## 社区 main 6ef5191 性能整合复核
 
-已拉取并适配 56e8ad0 → 6ef5191 的 29 个提交、47 个路径。#1549 保留本地 bounded backfill 防饥饿；#1640 quad 异步/常驻接入本地 commit guard；#1585 音频、#1436 3D 纹理、#1769 着色器分析、#1679 替换键、#1629 默认关闭的等待轮询，以及提交/回收热路径已适配。TAA 撤销自动关闭，九语言描述同步。详情和完整历史差异见 [本轮报告](community-main-6ef5191-2026-12-07.md) 与 [逐路径清单](community-main-6ef5191-decisions.json)。
+已拉取并适配 56e8ad0 → 6ef5191 的 29 个提交、47 个路径。#1549 保留本地 bounded backfill 防饥饿；#1640 quad 异步/常驻接入本地 commit guard；#1585 音频、#1436 3D 纹理、#1769 着色器分析、#1679 替换键、#1629 默认关闭的等待轮询，以及提交/回收热路径已适配。TAA 撤销自动关闭，九语言描述同步。详情和完整历史差异见 [本轮报告](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-6ef5191-2026-12-07.md) 与 [逐路径清单](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-6ef5191-decisions.json)。
 
 此节记录固定 main 来源的功能适配；未重新获取 GitHub open PR 清单，不把此前 PR inventory 的采集时间或分支合并状态冒充本轮实时状态。实际游戏和硬件验收仍开放。
 
@@ -87,18 +138,33 @@
 
 社区由 6ef5191 前进到 eb85fe3：63 提交、63 路径。描述符锁/槽位释放、heap 缓存析构、对象空表快路径、shader cache miss 合并、NVIDIA 采样器顺序、XAsync 终止/结果竞争、输入及诊断已按本地模型适配；复杂面板保持 RAM 与 Commit 分行。部分采样器预热失败额外使用本次运行缓存键。俄语缺本地键而延期，社区 BAT/治理不覆盖本地。历史延期实现继续逐路径保留复核。
 
-独立候选 772 passed / 32 ignored；本地组合树 814 passed / 36 ignored；两者 diagnostics 检查和 Release 通过。独立打包通过，本地并行打包因 window_topmost 未被启动脚本接受而失败，排除文件原样保留。详见[本轮报告](community-main-eb85fe3-2026-12-07.md)及[全历史差异清单](community-main-eb85fe3-decisions.json)。此前 PR API 快照不是本轮实时状态。
+独立候选 772 passed / 32 ignored；本地组合树 814 passed / 36 ignored；两者 diagnostics 检查和 Release 通过。独立打包通过，本地并行打包因 window_topmost 未被启动脚本接受而失败，排除文件原样保留。详见[本轮报告](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-eb85fe3-2026-12-07.md)及[全历史差异清单](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-eb85fe3-decisions.json)。此前 PR API 快照不是本轮实时状态。
 
 ## v1.2.3 完整性更正
 
-上述俄语延期、Polish 未接入及启动打包失败是当时状态，已被[完整性复核与遗漏补齐](community-v1.2.3-coverage-2026-12-07.md)更新。此前不能据此声称完整整合；本轮补齐十语言 catalog、英文复制的控制/预设说明、实际启动入口路径兼容与外置 MFG 查找，并修复打包失败。源码/独立候选/实际组合树和硬件验收范围见新记录。PR API 数量仍是原快照，未重采集。
+上述俄语延期、Polish 未接入及启动打包失败是当时状态，已被[完整性复核与遗漏补齐](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-v1.2.3-coverage-2026-12-07.md)更新。此前不能据此声称完整整合；本轮补齐十语言 catalog、英文复制的控制/预设说明、实际启动入口路径兼容与外置 MFG 查找，并修复打包失败。源码/独立候选/实际组合树和硬件验收范围见新记录。PR API 数量仍是原快照，未重采集。
 
 ## 社区 main 0d5e92c 新一轮兼容评估
 
 `eb85fe3..0d5e92c` 的 43 个 main 提交、92 个变更路径已按本地模型评估与适配，含 #1531/#1491/#1317/#396/#1760/#1645/#1537/#1526/#1477/#1450/#1065/#1602/#1566/#1066/#1073/#586/#1161/#1926/#2017/#1326/#967/#1932/#1254/#1315/#1997/#2066/#1137/#2047/#1672/#2013/#1441/#1720/#1830/#1824/#970/#2167/#2166/#2159/#2158/#2152/#2151/#2201/#2215/#2233/#2231/#2194/#2217。
 
-逐提交范围和保留项见 [本轮记录](community-main-0d5e92c-2026-12-07.md)，完整树差异路径见 [处置清单](community-main-0d5e92c-decisions.json)。#1317 保留本地 create_new 的防竞争覆盖实现；#1602 保留 extracted queue；#967/#970 服从本地内存门槛；#1326/#1672 使用本地多文件设置事务并同步十语言；#396 的说明按本地 MFG 能力门槛修订。
+逐提交范围和保留项见 [本轮记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0d5e92c-2026-12-07.md)，完整树差异路径见 [处置清单](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0d5e92c-decisions.json)。#1317 保留本地 create_new 的防竞争覆盖实现；#1602 保留 extracted queue；#967/#970 服从本地内存门槛；#1326/#1672 使用本地多文件设置事务并同步十语言；#396 的说明按本地 MFG 能力门槛修订。
 
 本节更新 main 功能覆盖，不刷新 04:07 的 GitHub API 数量，也不把 main 中的功能子集视为整个 PR 分支等价。历史未整合差异仍逐路径列出；未在本轮改动的历史差异沿用原评估，没有冒充重新逐行验收。GPU、手柄、Wine、长时运行与性能测量仍开放。
 
 本轮多语言复核额外修复 30 个性能面板动态菜单键，与 17 个 DualSense 键合计十语言各 47 个新增键；实际菜单引用回归先失败再通过。最终独立候选 Rust 901 passed / 44 ignored / 0 failed，Release 通过；性能报告工具 58 passed / 1 skipped。
+
+## 社区 main 7203a1e 增量兼容整合（未提交）
+
+本次 fetch 检出 `0d5e92c..7203a1e` 实际新增两个提交、9 个路径：#1442 的 GPU timing 关闭词修复，以及 #1675 的 Xbox PIX 事件解码、列表切分重放和等待队列标记排序。已适配本地 `RecentHolds` 测试构造并保留原有并行修改，补充环境变量说明。详见 [本轮记录](community-main-7203a1e-2026-12-07.md)。
+
+#1442 在这一固定 main 版本中的 timing 修复已覆盖；这不将先前 #1443/#1441 的完整 PR 分支标为等价。PR API 数量和其他候选状态保持原快照。本轮按要求不提交、不推送，验证范围和实机缺口见本轮记录。
+
+
+## 社区 main bcbd0f1 新一轮兼容整合（未提交）
+
+`7203a1e..bcbd0f1` 的 17 个提交、31 个来源路径已按本地实际工作树评估。#2249/#2213/#2197/#2133/#2050/#2048/#2039/#2078/#2065/#1958/#2309/#2291/#2304/#2287/#2302/#2339 已适配；#2074 的 quad 追加修复与三个回归本地已有，保留本地实现，未重复添加。详情见 [本轮记录](community-main-bcbd0f1-2026-12-07.md) 和 [逐路径处置](community-main-bcbd0f1-decisions.json)。
+
+#2309 的 21 对设置键同时接入旧配置迁移、导入别名重复检测和十语言键迁移，保留本地预设备份/环境锁/多文件事务；RAM 与 Commit 独立显示保留。diagnostics 实际组合树测试 1034 passed / 54 ignored / 0 failed，普通 GPU 401 passed / 35 ignored，普通全目标检查通过。没有 release 或游戏/硬件性能验收。
+
+本轮未提交、未暂存、未推送；此前并行输入、启动和打包文件保留。完整当前树路径差异另存本机审计附件，历史未触及差异沿用原评估；不把路径枚举当作所有历史 PR 已重新审阅，也不刷新此前 GitHub API 快照及完整 PR 分支覆盖结论。

@@ -1,5 +1,5 @@
-//! The submit path's zones in the profiler (builds that are its client,
-//! `larp_tracy::ON`; nothing otherwise): the title's queue calls and
+//! The submit path's zones in the profiler (`larp_tracy::ON`) and optional
+//! ordinary-release CPU attribution (`LARP_CPU_TIMES=1`): the title's queue calls and
 //! present, the frame event wait, the layer's places around a submission
 //! ([`enter`]), the stages of a submission one after another inside it
 //! ([`submission`], [`to`]), and the waits and host calls inside those
@@ -87,6 +87,7 @@ pub(crate) enum Kind {
 thread_local! {
     /// The zone of the stage this thread is in.
     static STAGE: RefCell<Option<Zone>> = const { RefCell::new(None) };
+    static CPU_STAGE: RefCell<Option<crate::cputimes::Scope>> = const { RefCell::new(None) };
 }
 
 fn of(place: Place) -> Zone {
@@ -129,30 +130,42 @@ fn of(place: Place) -> Zone {
 pub(crate) struct Opened {
     zone: Option<Zone>,
     outer: Option<Zone>,
+    _cpu: crate::cputimes::Scope,
+    outer_cpu: Option<crate::cputimes::Scope>,
 }
 
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
+    let cpu = crate::cputimes::measure(crate::cputimes::Phase::Submit(place));
+    let outer_cpu = if crate::cputimes::enabled() { CPU_STAGE.with(|s| s.take()) } else { None };
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, _cpu: cpu, outer_cpu };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, _cpu: cpu, outer_cpu }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
+    let cpu = crate::cputimes::measure(crate::cputimes::Phase::Submission);
+    let outer_cpu = if crate::cputimes::enabled() {
+        CPU_STAGE.with(|s| s.replace(Some(crate::cputimes::measure(crate::cputimes::Phase::Submit(Place::Lock)))))
+    } else { None };
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, _cpu: cpu, outer_cpu };
     }
     let zone = larp_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, _cpu: cpu, outer_cpu }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
+        if crate::cputimes::enabled() {
+            drop(CPU_STAGE.with(|s| s.take()));
+            CPU_STAGE.with(|s| *s.borrow_mut() = self.outer_cpu.take());
+        }
         if !larp_tracy::ON {
             return;
         }
@@ -167,6 +180,10 @@ impl Drop for Opened {
 
 /// The next stage of a submission (or the next part of a place).
 pub(crate) fn to(place: Place) {
+    if crate::cputimes::enabled() {
+        drop(CPU_STAGE.with(|s| s.take()));
+        CPU_STAGE.with(|s| *s.borrow_mut() = Some(crate::cputimes::measure(crate::cputimes::Phase::Submit(place))));
+    }
     if !larp_tracy::ON {
         return;
     }
@@ -175,17 +192,27 @@ pub(crate) fn to(place: Place) {
     STAGE.with(|s| *s.borrow_mut() = Some(next));
 }
 
+pub(crate) struct Within {
+    _zone: Zone,
+    _cpu: crate::cputimes::Scope,
+}
+
 /// A wait or host call, a zone until it goes.
-pub(crate) fn within(kind: Kind) -> Zone {
+pub(crate) fn within(kind: Kind) -> Within {
     use larp_tracy::location as at;
+    use crate::cputimes::Phase;
+    let cpu = crate::cputimes::measure(match kind {
+        Kind::Landings => Phase::WaitLandings, Kind::Lock => Phase::WaitSubmit, Kind::Host => Phase::HostCall,
+    });
     if !larp_tracy::connected() {
-        return Zone::off();
+        return Within { _zone: Zone::off(), _cpu: cpu };
     }
-    Zone::at(match kind {
+    let zone = Zone::at(match kind {
         Kind::Landings => at!("wait: landings or the card"),
         Kind::Lock => at!("wait: the submission lock"),
         Kind::Host => at!("host call"),
-    })
+    });
+    Within { _zone: zone, _cpu: cpu }
 }
 
 /// `f`, a host call of the layer's own ([`Kind::Host`]).

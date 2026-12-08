@@ -5,9 +5,9 @@
 //! an icon number, and has icons for gamepad controls only. The live palette
 //! appends keyboard icons while retaining the native controller pictures.
 //! [`hook`] resolves a requested icon against the current bindings and active
-//! device, then restores the caller's icon number after the call. [`playstation`]
-//! supplies PlayStation symbols when selected at startup. Animated prompts
-//! outside the recognised movie keep their own pictures.
+//! device, changing only the argument sent to the UI builder. [`playstation`]
+//! supplies PlayStation symbols when selected at startup. Verified animated
+//! initializers and ignition properties use the same live key palette.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -24,7 +24,13 @@ use larp_formats::gfx::{
 mod font;
 #[cfg(windows)]
 pub mod hook;
+#[cfg(windows)]
+mod property;
+#[cfg(windows)]
+mod preview;
 mod playstation;
+pub mod context;
+mod footer;
 
 /// What the icon movie's button pictures become.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +76,9 @@ pub struct CodeOffset(pub u32);
 /// Where a build keeps what the hook needs.
 #[derive(Debug, Clone, Copy)]
 pub struct HookOffsets {
+    /// Token render calls whose second argument starts with a C-string pointer.
+    pub token_render_calls: &'static [CodeOffset],
+    pub token_render_target: CodeOffset,
     /// The pointer through which the UI runtime calls the function that
     /// builds a movie's address from a request.
     pub movie_address_builder: PointerOffset,
@@ -79,11 +88,32 @@ pub struct HookOffsets {
     pub button_format_call: CodeOffset,
     /// Target of `button_format_call` (`callhook` verifies the 5 bytes match).
     pub button_format_target: CodeOffset,
-    /// Call site (`call rel32`) initializing wrapped `InputIconV2`/`InputIconHint`/`InputIconTarget`
-    /// where `*(u32*)(rdx + 8)` holds the button icon ID.
-    pub wrapped_icon_call: CodeOffset,
-    /// Target of `wrapped_icon_call`.
-    pub wrapped_icon_target: CodeOffset,
+    /// Calls pushing the first (icon ID) integer argument of the animated
+    /// InputIcon initializers, including the wrapped rich-text path.
+    pub animated_icon_calls: &'static [CodeOffset],
+    /// Integer argument writer called with the icon ID in `edx`.
+    pub animated_icon_target: CodeOffset,
+    /// Integer UI property serializer vtable slot and its verified code target.
+    pub integer_property_setter: PointerOffset,
+    pub integer_property_target: CodeOffset,
+    /// Native settings diagram instance slot and fixed model metadata.
+    pub controller_preview_instance: PointerOffset,
+    pub controller_preview_metadata: PointerOffset,
+    /// Native hotkey records and the formatter that serializes their icons.
+    pub footer: FooterOffsets,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FooterOffsets {
+    pub construct: CodeOffset,
+    pub query: CodeOffset,
+    pub destroy: CodeOffset,
+    pub rebind: CodeOffset,
+    pub format: CodeOffset,
+    pub icon_string_call: CodeOffset,
+    pub string_parameter: CodeOffset,
+    pub canonical_result: CodeOffset,
+    pub record_vtable: PointerOffset,
 }
 
 /// The icon numbers and the gamepad controls each one pictures: the
@@ -266,6 +296,10 @@ pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
 pub const PALETTE_ICON_UP_DOWN: u32 = 154;
 /// Palette icon ID for combined Left/Right arrows (`←→`).
 pub const PALETTE_ICON_LEFT_RIGHT: u32 = 155;
+/// Four-way keyboard groups, in up/left/down/right order.
+pub const PALETTE_ICON_WASD: u32 = 156;
+pub const PALETTE_ICON_IJKL: u32 = 157;
+pub const PALETTE_ICON_ARROWS: u32 = 158;
 
 /// Deterministic PC keycap palette ID (`100..=153`) injected into `input_icons.gfx`
 /// for live per-scene button icon switching.
@@ -716,7 +750,7 @@ pub(crate) fn key_caps(
 }
 
 /// `movie` with each known icon drawn as a key cap, plus a full PC keycap palette
-/// (`100..=155`) appended as extra `Main_Button_<id>` sprites for live per-scene
+/// (`100..=158`) appended as extra `Main_Button_<id>` sprites for live per-scene
 /// button icon switching.
 #[cfg_attr(
     not(any(windows, test)),
@@ -778,7 +812,7 @@ pub(crate) fn key_caps_with_palette(
         Ok(id)
     };
 
-    let mut extras = Vec::with_capacity(56);
+    let mut extras = Vec::with_capacity(59);
     for &vk in PALETTE_VKS {
         let Some(icon_id) = palette_icon_for_vk(vk) else {
             continue;
@@ -805,8 +839,11 @@ pub(crate) fn key_caps_with_palette(
         });
     }
     for (icon_id, keys) in [
-        (PALETTE_ICON_UP_DOWN, ["\u{2191}", "\u{2193}"]),
-        (PALETTE_ICON_LEFT_RIGHT, ["\u{2190}", "\u{2192}"]),
+        (PALETTE_ICON_UP_DOWN, &["\u{2191}", "\u{2193}"][..]),
+        (PALETTE_ICON_LEFT_RIGHT, &["\u{2190}", "\u{2192}"][..]),
+        (PALETTE_ICON_WASD, &["W", "A", "S", "D"][..]),
+        (PALETTE_ICON_IJKL, &["I", "J", "K", "L"][..]),
+        (PALETTE_ICON_ARROWS, &["\u{2191}", "\u{2190}", "\u{2193}", "\u{2192}"][..]),
     ] {
         if let Some(front_c) = label(&keys, &glyphs) {
             let back_id = alloc_id()?;
@@ -1619,5 +1656,8 @@ mod tests {
         assert!(names.iter().any(|n| n.ends_with("_141"))); // Space
         assert!(names.iter().any(|n| n.ends_with("_144"))); // Ctrl
         assert!(names.iter().any(|n| n.ends_with("_154"))); // Up+Down
+        for id in [156, 157, 158] {
+            assert!(names.iter().any(|n| n.ends_with(&format!("_{id}"))));
+        }
     }
 }

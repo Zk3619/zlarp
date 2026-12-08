@@ -37,15 +37,18 @@ $ShaderDirectory = (Resolve-Path -LiteralPath $ShaderDirectory).Path
 
 # Only explicitly selected files enter a package: never caches, game paths, saves, mods or logs.
 $shared = [ordered]@{}
+$rootEntrypoints = @('configure.cmd', 'series-x.cmd', 'series-s.cmd')
 Get-ChildItem -LiteralPath (Join-Path $root 'scripts\launchers') -File | Where-Object {
     $_.Extension -in '.cmd', '.bat'
-} | Sort-Object Name | ForEach-Object { $shared["Larp/$($_.Name)"] = $_.FullName }
+} | Sort-Object Name | ForEach-Object {
+    $path = if ($_.Name -in $rootEntrypoints) { "Larp/$($_.Name)" } else { "Larp/scripts/launchers/$($_.Name)" }
+    $shared[$path] = $_.FullName
+}
 foreach ($layer in @('runtime', 'maintenance', 'diagnostics')) {
     Get-ChildItem -LiteralPath (Join-Path $root "scripts\$layer") -File | Where-Object {
         $_.Extension -in '.ps1', '.cmd', '.bat'
     } | Sort-Object Name | ForEach-Object {
-        $path = if ($layer -eq 'runtime') { "Larp/scripts/runtime/$($_.Name)" } else { "Larp/$($_.Name)" }
-        $shared[$path] = $_.FullName
+        $shared["Larp/scripts/$layer/$($_.Name)"] = $_.FullName
     }
 }
 $shared['Larp/bin/larp.exe'] = $ExecutablePath
@@ -108,17 +111,22 @@ function Add-TextEntry($Archive, [string]$Name, [string]$Text) {
 $readme = @"
 zlarp v$Version - Windows (NVIDIA)
 
-Extract the Larp folder. On first installation, run configure.cmd (or
-1-Select-Game-Folder.bat) and select the folder containing game_scarlett_master.exe.
-Start series-x.cmd / series-s.cmd, or a numbered keyboard/gamepad launcher.
-F10 opens settings. The default frame-rate cap is unlimited; options.ini uses
-frame_rate = default so saved F10 settings remain effective.
+Extract the Larp folder. On first installation, run configure.cmd and select
+the folder containing game_scarlett_master.exe.
+Start series-x.cmd / series-s.cmd. Input-specific keyboard/gamepad launchers
+and the alternate game-folder selector live in scripts/launchers/.
+NVIDIA shader heap setup and the optional Defender exclusion shortcut live
+in scripts/maintenance/. The GPU timing shortcut lives in scripts/diagnostics/.
+F10 opens settings. Frame-rate limits are controlled and saved in F10 (default: unlimited).
+Legacy options.ini frame_rate entries are ignored, including the old default of 60.
 
 FULL includes the runtime DLLs and initial options.ini. UPDATE requires an
 existing complete installation. Extract it over that installation, replacing
 program files while keeping options.ini, controls.ini, game-dir.txt, data and cache.
 Both packages contain the same executable, replacement shaders and launch scripts.
-The runtime PowerShell scripts live in scripts/runtime; keep that folder intact.
+Keep the entire scripts/ folder intact, including scripts/runtime/.
+After upgrading an older package, obsolete numbered BAT files and
+series-x-gpu-times.cmd at the Larp root can be removed; use their scripts/ copies.
 Old bin/launch.ps1 and bin/configure.ps1 are unused by these launchers.
 
 No game files are included. Third-party runtime provenance: RUNTIME-NOTICE.md.

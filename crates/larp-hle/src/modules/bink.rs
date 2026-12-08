@@ -4,7 +4,8 @@
 //! frame of it is decoded, so the title's own end-of-movie check ends it at
 //! once. Off unless asked for: `1` skips the movies that do not loop (logos,
 //! intros), `all` those that loop too (menu backgrounds, which then stay
-//! dark). `LARP_SKIP_INTRO=1` skips only the intro, straight to the menu:
+//! dark). F10's saved `skip_intro` option (or `LARP_SKIP_INTRO=1`) skips
+//! only the intro, straight to the menu:
 //! the title opens its movies from memory, so no name reaches the DLL, and
 //! the intro is the first movie, skipped only when its size and length are
 //! the intro's ([`INTRO`]); no later movie is skipped.
@@ -51,6 +52,23 @@ enum Mode {
 const INTRO: (u32, u32, u32) = (3840, 2160, 450);
 /// Whether the first movie has been looked at ([`Mode::Intro`]).
 static FIRST_SEEN: AtomicBool = AtomicBool::new(false);
+static SKIP_INTRO: AtomicBool = AtomicBool::new(false);
+
+/// Set the saved intro choice before any title imports are bound.
+pub fn configure_intro(skip: bool) {
+    SKIP_INTRO.store(skip, Ordering::Relaxed);
+}
+
+fn selected_mode(bink: Option<&OsStr>, intro: Option<&OsStr>, saved: bool) -> Mode {
+    let mode = parse_mode(bink);
+    if mode != Mode::Off { return mode; }
+    let skip = match intro.and_then(OsStr::to_str).map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => saved,
+    };
+    if skip { Mode::Intro } else { Mode::Off }
+}
 
 /// `LARP_SKIP_BINK` (`0`, `1` or `all`), as [`larp_core::switch::word`]
 /// reads it.
@@ -122,10 +140,11 @@ static MOVIES: Mutex<Option<HashMap<usize, bool>>> = Mutex::new(None);
 pub fn wrap(dll: &str, name: &str, address: usize) -> usize {
     static FROM_ENV: OnceLock<Mode> = OnceLock::new();
     let mode = *FROM_ENV.get_or_init(|| {
-        let mut mode = parse_mode(std::env::var_os("LARP_SKIP_BINK").as_deref());
-        if mode == Mode::Off && std::env::var("LARP_SKIP_INTRO").is_ok_and(|v| v.trim() == "1") {
-            mode = Mode::Intro;
-        }
+        let mode = selected_mode(
+            std::env::var_os("LARP_SKIP_BINK").as_deref(),
+            std::env::var_os("LARP_SKIP_INTRO").as_deref(),
+            SKIP_INTRO.load(Ordering::Relaxed),
+        );
         if mode != Mode::Off {
             tracing::info!(?mode, "Bink movies are skipped");
         }
@@ -270,6 +289,21 @@ impl ImportResolver for SkipMovies<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intro_setting_and_environment_precedence() {
+        let select = |bink: Option<&str>, intro: Option<&str>, saved| {
+            selected_mode(bink.map(OsStr::new), intro.map(OsStr::new), saved)
+        };
+        assert_eq!(select(None, None, false), Mode::Off);
+        assert_eq!(select(None, None, true), Mode::Intro);
+        assert_eq!(select(None, Some(" 0 "), true), Mode::Off);
+        assert_eq!(select(None, Some(" 1 "), false), Mode::Intro);
+        assert_eq!(select(None, Some("invalid"), true), Mode::Intro);
+        assert_eq!(select(Some("0"), None, true), Mode::Intro);
+        assert_eq!(select(Some("1"), Some("0"), true), Mode::NotLooping);
+        assert_eq!(select(Some("all"), Some("0"), false), Mode::All);
+    }
 
     #[test]
     fn mode_values() {

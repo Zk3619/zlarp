@@ -18,7 +18,7 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
 - **Resolution:**
   - **`series-s.cmd`** outputs a `1920x1080` picture (upscaled via DLSS or FSR from internal render scale, e.g. 720p at Quality or 540p at Performance).
   - **`series-x.cmd`** defaults to `3840x2160` (4K) output (upscaled via DLSS or FSR from internal render scale, e.g. 1440p at Quality or 1080p at Performance).
-  - **Playing Series X below 4K (to reduce VRAM usage):** You can set output resolution to `2560x1440` (`1440p`), `1920x1080` (`1080p`), `1664x936` (`936p`), or `1280x720` (`720p`) via **`F10` → Picture → `Resolution`** (requires restart), `settings.ini` (`resolution = 1440p`), or `$env:LARP_RESOLUTION = '1440p'`. The retail UI pool (`+0x247AD4A`) is patched automatically so HUD/menus stay scaled properly while render-target/G-buffer VRAM drops substantially. Combine with **`--card-budget <MB>`** / **`--stream-budget <MB>`** or **`Texture Detail`** in `F10` if needed.
+  - **Playing Series X below 4K (to reduce VRAM usage):** You can set output resolution to `2560x1440` (`1440p`), `1920x1080` (`1080p`), `1664x936` (`936p`), or `1280x720` (`720p`) via **`F10` → Picture → `Resolution`** (standard 16:9 modes apply at a renderer reset on the supported retail build; ultrawide changes still require a restart), `settings.ini` (`resolution = 1440p`), or `$env:LARP_RESOLUTION = '1440p'`. The retail UI pool budget is updated with the output size so HUD/menus keep their 4K UI plane while render-target/G-buffer VRAM drops substantially. Unsupported builds retain restart-only behavior; see the [implementation and manual validation notes](live-resolution.zh-CN.md). Combine with **`--card-budget <MB>`** / **`--stream-budget <MB>`** or **`Texture Detail`** in `F10` if needed.
   - When you press **`Alt + Enter`** for Borderless Fullscreen, the window stretches cleanly to fill your monitor.
 
 ---
@@ -56,13 +56,13 @@ Two possibilities:
   4. On 16 GB RAM PCs, make sure your Windows **Pagefile (Virtual Memory)** is enabled on an SSD (System Managed or 16–32 GB).
 - **Stutters / frame drops in new areas:**
   - Update to **v1.1.8+**, which fixes the progressive host RAM leak (`#795`/`#826`), removes the blocking 5-second GPU settle hitch (`#464`), and decouples XMA audio decoding from mixer stalls (`#515` + `LARP_AUDIO_LOCK=1`).
-  - Ensure the game and `Larp\cache` are on an **NVMe SSD** (you can move `cache\pipelines` to another SSD with `LARP_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `settings.ini`), and optionally run `2b-Optional-Defender-Exclusion-RunAsAdmin.bat` to stop Windows Defender from scanning 75,000 `.blob` writes.
+  - Ensure the game and `Larp\cache` are on an **NVMe SSD** (you can move `cache\pipelines` to another SSD with `LARP_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `settings.ini`), and optionally run `scripts/maintenance/2b-Optional-Defender-Exclusion-RunAsAdmin.bat` to stop Windows Defender from scanning 75,000 `.blob` writes.
   - Since **v1.1.7 (#376)**, native Windows caches are automatically scoped by GPU and driver version (`blobs-windows-v1-...`), so you no longer need to manually wipe `cache\` after updating GPU drivers (though you can delete old legacy `cache\pipelines\blobs\` folders afterwards to reclaim ~6 GB).
 
 ---
 
 ### 7. Copying saves crashed Larp or started a new game from scratch!
-- **Started from scratch:** You must copy **both** `saves\` **and** `storage\` into `Larp\data\7952987A\` (so you have `Larp\data\7952987A\saves\` and `Larp\data\7952987A\storage\`), with no extra nested folder.
+- **Started from scratch:** The active profile directory is normally `Larp\data\7952987A\` when using the bundled `series-s.cmd` / `series-x.cmd` launchers, which set `LARP_DATA_DIR` to the package's `data` folder. For a custom launcher, check its `LARP_DATA_DIR`; `larp.exe config` prints the effective `data_dir` when run in the same environment. If `LARP_DATA_DIR` is unset, the Windows default is `%LOCALAPPDATA%\larp\data`. Copy **both** `saves\` **and** `storage\` into that profile directory, with no extra nested folder.
 - **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from Darner/VIctory — only copy the **`saves`** and **`storage`** folders! Delete `Larp\data\7952987A\settings.ini` if you accidentally copied another port's settings file.
 
 ---
@@ -74,7 +74,7 @@ Two possibilities:
 
 ### What changed in the December 7 performance integration?
 
-Community changes through `eb85fe3` reduce repeated GPU submission bookkeeping, shader analysis, audio scratch allocation and texture decoding work. DirectStorage retains zlarp's bounded backfill fairness while adding RAM-based automatic decompression limits. These changes passed source-level checks; gameplay FPS, audio quality, GPU validation and Wine behavior still require machine-specific testing. See the [integration report](community-main-eb85fe3-2026-12-07.md).
+Community changes through `eb85fe3` reduce repeated GPU submission bookkeeping, shader analysis, audio scratch allocation and texture decoding work. DirectStorage retains zlarp's bounded backfill fairness while adding RAM-based automatic decompression limits. These changes passed source-level checks; gameplay FPS, audio quality, GPU validation and Wine behavior still require machine-specific testing. See the [integration report](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-eb85fe3-2026-12-07.md).
 
 `LARP_WAIT_SPIN_US` is an optional latency experiment, disabled by default. Its polling phase can extend finite wait timeouts. TAA is no longer automatically disabled by an external upscaler; choose the TAA setting explicitly if needed.
 
@@ -88,4 +88,8 @@ There is currently no confirmed setting that disables the title's vignette or le
 
 ## DXR capability and current community compatibility
 
-zlarp requires DXR tier 1.1 for host ray tracing. Tier 1.0 runs with a warning and host RT disabled; a device reporting no DXR stops with exit 78 unless `LARP_ALLOW_NO_RT=1` explicitly bypasses the check. The bypass is for diagnosis and does not establish playable support. New performance options remain opt-in where documented; see [the 0d5e92c integration record](community-main-0d5e92c-2026-12-07.md) for actual coverage and tests.
+zlarp requires DXR tier 1.1 for host ray tracing. Tier 1.0 runs with a warning and host RT disabled; a device reporting no DXR stops with exit 78 unless `LARP_ALLOW_NO_RT=1` explicitly bypasses the check. The bypass is for diagnosis and does not establish playable support. New performance options remain opt-in where documented; see [the 0d5e92c integration record](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0d5e92c-2026-12-07.md) for actual coverage and tests.
+
+
+### Why does one key trigger several actions?
+Bindings that share a physical key can send several controller buttons together; they are not mutually exclusive just because their labels describe different actions. Vehicle, aircraft and puzzle modes also route actions differently. In zlarp, use the F10 Controls page or the active `controls.ini` to give actions distinct keys, and check both primary and secondary bindings. The local semantic action names differ from community profiles; do not copy the community's raw button/action examples as local defaults. See [Controls & Input](controls-and-input.md).

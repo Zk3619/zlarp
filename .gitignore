@@ -28,6 +28,8 @@ zlarp-v*-SHA256SUMS.txt
 # Generated indexes, caches, logs and crash dumps
 .codegraph/
 .cache/
+__pycache__/
+*.py[cod]
 /cache/
 /logs/
 *.log
@@ -46,4 +48,8 @@ zlarp-v*-SHA256SUMS.txt
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Local upstream PR inventories and review queues
+/docs/pr-inventory-*.json
+/docs/pr-open-queue-*.md
 

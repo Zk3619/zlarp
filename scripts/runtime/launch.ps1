@@ -1,9 +1,9 @@
-﻿# Starts the game with bin/larp.exe under the package root and waits for it to end. Started by
+# Starts the game with bin/larp.exe under the package root and waits for it to end. Started by
 # series-x.cmd (the game sees an Xbox Series X) and series-s.cmd (which passes -SeriesS); both accept
 # -Intro, which keeps the game's intro video.
 #
-# The game's folder is read from game-dir.txt (configure.cmd writes it), the frame-rate cap and the
-# stream budget from options.ini, both in the package's folder, at each launch. The shader cache, the
+# The game's folder is read from game-dir.txt (configure.cmd writes it), and the stream budget from
+# options.ini, both in the package's folder, at each launch. F10 controls the frame-rate cap. The shader cache, the
 # game's saves and settings, and the log stay there too: cache\, data\, logs\play.log (written anew at
 # each launch). Explicit wait/watchdog experiments get separate logs. A pipeline timeout may skip
 # a draw; it is opt-in and is not a bound on every pipeline or the whole frame.
@@ -11,13 +11,37 @@ param(
     [switch]$Intro,
     [switch]$SeriesS,
     [switch]$Diagnostics,
+    [switch]$DescriptorEager,
     [switch]$CardTimes,
+    [switch]$CardStages,
+    [switch]$CardScopes,
+    [switch]$CardComputeScopes,
+    [switch]$CpuTimes,
+    [switch]$PresentTimes,
+    # Explicit pacing experiment; ordinary launches keep the driver default.
+    [ValidateSet(0, 1)][int]$ReflexSleep,
+    # Device-local driver experiment; Windows Developer Mode is required.
+    [switch]$DisableDriverBackgroundWork,
+    # Recording workers only. F10 -> Untested controls async compute separately;
+    # its startup capacity check rejects unsafe extended-context combinations.
+    [ValidateRange(5, 8)][int]$RecordingThreads,
     [ValidateSet('auto', 'mnk', 'xbox', 'playstation')][string]$InputProfile = 'auto',
     [ValidateRange(0, 1000)][int]$PipelineWaitMs = 0,
     [ValidateRange(0, 3600)][int]$StallSeconds,
     [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
+function file_hash([string]$path) {
+    $get = Get-Command Get-FileHash -ErrorAction SilentlyContinue
+    if ($null -ne $get) {
+        return (& $get -LiteralPath $path -Algorithm SHA256).Hash
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return ([System.BitConverter]::ToString($sha.ComputeHash([System.IO.File]::ReadAllBytes($path)))).Replace('-', '')
+    }
+    finally { $sha.Dispose() }
+}
 $here = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $bin = Join-Path $here 'bin'
 
@@ -29,22 +53,21 @@ if (-not (Test-Path -LiteralPath $title)) { throw "no game at ${title}: run conf
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = 'default'; stream_budget = 'default' }
+$opt = @{ stream_budget = 'default' }
 if (Test-Path -LiteralPath $ini) {
     foreach ($line in Get-Content -LiteralPath $ini -Encoding UTF8) {
         $t = ($line -replace '[;#].*$', '').Trim()
         if (-not $t) { continue }
         $k, $v = $t -split '=', 2 | ForEach-Object { $_.Trim().ToLowerInvariant() }
+        # UPDATE preserves old options.ini files, including the former default of 60.
+        # Accept this retired key without turning it into an environment override.
+        if ($k -eq 'frame_rate' -and $null -ne $v) { continue }
         # Shipped by FULL packages; the F10 settings loader owns this preference.
         # Accept it without forcing an environment override or rewriting the INI.
-        if ($k -eq 'window_topmost' -and $v -in @('default', 'off', 'on')) { continue }
+        if ($k -in @('window_topmost', 'block_ime') -and $v -in @('default', 'off', 'on')) { continue }
         if ($null -eq $v -or -not $opt.ContainsKey($k)) { throw "${ini}: not an option: $line" }
         $opt[$k] = $v
     }
-}
-if ($opt['frame_rate'] -notin 'default', 'unlimited' -and
-        ($opt['frame_rate'] -notmatch '^[0-9]{1,4}$' -or [int]$opt['frame_rate'] -gt 1000)) {
-    throw "${ini}: frame_rate is default, unlimited, or 0 to 1000, not $($opt['frame_rate'])"
 }
 if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
     throw "${ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
@@ -54,14 +77,16 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'
 $env:LARP_DATA_DIR = Join-Path $here 'data'
-# Let F10/settings.ini control the cap unless the launcher explicitly overrides it.
-if ($opt['frame_rate'] -ne 'default') { $env:LARP_FRAME_RATE = $opt['frame_rate'] }
+# F10/settings.ini owns the cap; inherited overrides were cleared above.
 $env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
 $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
 $env:LARP_SHADER_REPLACE = Join-Path $bin 'shader-replace'
 $env:LARP_DS_TRIGGERS = '1'
 $env:LARP_PROMPTS = 'auto'
 $env:LARP_TRAINER = '1'
+if ($DescriptorEager) { $env:LARP_DESCRIPTOR_EAGER = '1' }
+if ($PSBoundParameters.ContainsKey('ReflexSleep')) { $env:LARP_REFLEX_SLEEP = [string]$ReflexSleep }
+if ($DisableDriverBackgroundWork) { $env:LARP_D3D12_BACKGROUND_WORK = 'off' }
 switch ($InputProfile) {
     'mnk' {
         $env:LARP_CONTROLS = 'mnk'
@@ -100,36 +125,62 @@ if ($Diagnostics) {
 }
 # Apply explicit switches after both the inherited-variable reset and diagnostics defaults.
 # Zero disables the experimental budget (or the watchdog when explicitly supplied).
-if ($CardTimes) {
-    $env:LARP_CARD_TIMES = '1'
+if ($CardTimes -or $CardStages -or $CardScopes -or $CardComputeScopes) {
+    $env:LARP_CARD_TIMES = $(if ($CardComputeScopes) { 'scopes-compute' } elseif ($CardScopes) { 'scopes' } elseif ($CardStages) { 'stages' } else { '1' })
     # An inherited RUST_LOG=warn would suppress both frame and GPU reports.
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($CpuTimes) {
+    $env:LARP_CPU_TIMES = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($PresentTimes) {
+    $env:LARP_PRESENT_TIMES = '1'
     if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
 }
 if ($PipelineWaitMs -gt 0) { $env:LARP_PIPELINE_WAIT_MS = [string]$PipelineWaitMs }
 if ($PSBoundParameters.ContainsKey('StallSeconds')) { $env:LARP_STALL_S = [string]$StallSeconds }
-if (-not $Diagnostics -and ($CardTimes -or $PSBoundParameters.ContainsKey('PipelineWaitMs') -or
-        $PSBoundParameters.ContainsKey('StallSeconds'))) {
+if ($PSBoundParameters.ContainsKey('RecordingThreads')) {
+    $env:LARP_SUBRENDER_WORKERS = [string]$RecordingThreads
+    # Keep frame reports visible without enabling GPU timestamps or diagnostics.
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if (-not $Diagnostics -and ($CardTimes -or $CardStages -or $CardScopes -or $CardComputeScopes -or $CpuTimes -or $PresentTimes -or $PSBoundParameters.ContainsKey('PipelineWaitMs') -or
+        $PSBoundParameters.ContainsKey('StallSeconds') -or $PSBoundParameters.ContainsKey('RecordingThreads') -or $PSBoundParameters.ContainsKey('ReflexSleep') -or $DisableDriverBackgroundWork)) {
     $log = Join-Path $logs ("release-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'), $PID)
 }
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "missing executable: $exe" }
 if ($ValidateOnly) {
     [pscustomobject]@{
-        Executable = $exe; SHA256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+        Executable = $exe; SHA256 = (file_hash $exe)
         Game = $title; Diagnostics = [bool]$Diagnostics; Log = $log
         Console = $(if ($SeriesS) { 'series-s' } else { 'series-x' })
         InputProfile = $InputProfile; Controls = $env:LARP_CONTROLS; Prompts = $env:LARP_PROMPTS
         FrameRate = $env:LARP_FRAME_RATE; StreamBudget = $opt['stream_budget']
         Cache = $env:LARP_CACHE_DIR; Data = $env:LARP_DATA_DIR
         Filter = $env:LARP_LOG; CardTimes = $env:LARP_CARD_TIMES; StallSeconds = $env:LARP_STALL_S
+        CpuTimes = $env:LARP_CPU_TIMES
+        PresentTimes = $env:LARP_PRESENT_TIMES
         PipelineWaitMs = $env:LARP_PIPELINE_WAIT_MS
+        RecordingThreads = $env:LARP_SUBRENDER_WORKERS
+        DescriptorEager = [bool]$DescriptorEager
+        ReflexSleep = $env:LARP_REFLEX_SLEEP
+        DriverBackgroundWork = $env:LARP_D3D12_BACKGROUND_WORK
     }
     return
 }
-@("Executable: $exe", "SHA256: $((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)",
+@("Executable: $exe", "SHA256: $(file_hash $exe)",
       "Game: $title", "Console: $(if ($SeriesS) { 'series-s' } else { 'series-x' })",
-      "FrameRate: $($opt['frame_rate'])", "StreamBudget: $($opt['stream_budget'])",
+      'FrameRate: F10 saved settings (default: unlimited)', "LARP_FRAME_RATE: $env:LARP_FRAME_RATE",
+      "StreamBudget: $($opt['stream_budget'])",
       "LARP_LOG: $env:LARP_LOG", "LARP_CARD_TIMES: $env:LARP_CARD_TIMES",
+      "LARP_CPU_TIMES: $env:LARP_CPU_TIMES",
+      "LARP_PRESENT_TIMES: $env:LARP_PRESENT_TIMES",
       "LARP_STALL_S: $env:LARP_STALL_S", "LARP_PIPELINE_WAIT_MS: $env:LARP_PIPELINE_WAIT_MS",
+      "LARP_SUBRENDER_WORKERS: $env:LARP_SUBRENDER_WORKERS",
+      "LARP_DESCRIPTOR_EAGER: $env:LARP_DESCRIPTOR_EAGER",
+      "LARP_REFLEX_SLEEP: $env:LARP_REFLEX_SLEEP",
+      "LARP_D3D12_BACKGROUND_WORK: $env:LARP_D3D12_BACKGROUND_WORK",
       "PipelineWait: $(if ($PipelineWaitMs -gt 0) { "$PipelineWaitMs ms (experimental; may skip draws)" } else { 'default (no experimental budget)' })"
     ) | Set-Content -LiteralPath "$log.settings.txt" -Encoding UTF8
 Set-Location -LiteralPath $here
@@ -139,9 +190,13 @@ if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['
 $args_ += '--'
 if (-not $Intro) { $args_ += '-skipToIIS' }
 Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
-Write-Host "options.ini: $($opt['frame_rate']) frames a second, stream budget $($opt['stream_budget'])"
+Write-Host 'frame rate: F10 saved settings (default: unlimited)'
+Write-Host "options.ini: stream budget $($opt['stream_budget'])"
 Write-Host "log:  $log"
 if ($PipelineWaitMs -gt 0) { Write-Host "pipeline wait: $PipelineWaitMs ms (experimental; may skip draws)" }
+if ($RecordingThreads -eq 5) {
+    Write-Host 'recording threads: original five; async compute follows the saved F10 startup choice'
+}
 $p = Start-Process -FilePath $exe -ArgumentList $args_ -NoNewWindow -PassThru `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 $null = $p.Handle

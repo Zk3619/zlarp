@@ -348,6 +348,17 @@ mod tests;
 /// faults, the vectored handler sends it to the failure return, and the
 /// kernel reads the range (counted as "the copy faulted").
 pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    read_with::<false>(src, dst, len)
+}
+
+/// The same mapping and protection checks as `read`, with stores suited to
+/// mapped upload memory. A refused or faulting read still needs the kernel
+/// fallback; this does not grant permission to read an unknown source.
+pub(crate) fn read_upload(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    read_with::<true>(src, dst, len)
+}
+
+fn read_with<const UPLOAD: bool>(src: *const u8, dst: *mut u8, len: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         install();
@@ -359,7 +370,10 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
             // bytes; the source is committed readable memory of the
             // title's for the run (a fault goes to the failure return).
             let done = crate::vmcalls::timed(
-                || unsafe { larp_read_in_place(dst, src, len) } == 0,
+                || unsafe {
+                    if UPLOAD { upload::copy(src, dst, len) }
+                    else { larp_read_in_place(dst, src, len) == 0 }
+                },
                 |_| crate::vmcalls::Vm::ReadInPlace,
             );
             step_read(if done { how::HEAPS } else { how::FAULTED });
@@ -392,7 +406,10 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // hand, or shown by views the runtime mapped committed, and stay
         // committed while `_held` is held.
         let done = crate::vmcalls::timed(
-            || unsafe { larp_read_in_place(dst, src, len) } == 0,
+            || unsafe {
+                if UPLOAD { upload::copy(src, dst, len) }
+                else { larp_read_in_place(dst, src, len) == 0 }
+            },
             |_| crate::vmcalls::Vm::ReadInPlace,
         );
         step_read(if done { taken } else { how::FAULTED });

@@ -1,16 +1,34 @@
 //! The output mode and the sizes of the display planes composited into it
 //! are independent. In particular a 1080p scene can carry a 4K UI plane.
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 type Size = (u32, u32);
-static SELECTED: OnceLock<Size> = OnceLock::new();
+// Publish both dimensions together: presentation must never see half a resize.
+#[derive(Default)]
+struct SelectedSize(AtomicU64);
+
+impl SelectedSize {
+    fn set(&self, width: u32, height: u32) {
+        if width != 0 && height != 0 {
+            self.0.store(u64::from(width) | (u64::from(height) << 32), Ordering::Release);
+        }
+    }
+
+    fn get(&self) -> Option<Size> {
+        match self.0.load(Ordering::Acquire) {
+            0 => None,
+            pair => Some((pair as u32, (pair >> 32) as u32)),
+        }
+    }
+}
+
+static SELECTED: SelectedSize = SelectedSize(AtomicU64::new(0));
 static MAX_IMPLICIT: OnceLock<Size> = OnceLock::new();
 
-/// Set at launch only; the title's resolution setting requires a restart.
+/// Publish at startup or at a renderer reset after committing the output size.
 pub fn set_present_size(width: u32, height: u32) {
-    if width != 0 && height != 0 {
-        let _ = SELECTED.set((width, height));
-    }
+    SELECTED.set(width, height);
 }
 
 /// Caps implicit swapchain sizing (used when no explicit resolution was requested)
@@ -22,7 +40,7 @@ pub fn set_default_present_cap(width: u32, height: u32) {
 }
 
 pub(crate) fn for_planes(scene: Size, overlays: impl Iterator<Item = Size>) -> Size {
-    resolve(SELECTED.get().copied(), MAX_IMPLICIT.get().copied(), scene, overlays)
+    resolve(SELECTED.get(), MAX_IMPLICIT.get().copied(), scene, overlays)
 }
 
 fn resolve(selected: Option<Size>, cap: Option<Size>, scene: Size, overlays: impl Iterator<Item = Size>) -> Size {
@@ -38,6 +56,20 @@ fn resolve(selected: Option<Size>, cap: Option<Size>, scene: Size, overlays: imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_can_change_repeatedly_and_invalid_sizes_preserve_the_last_pair() {
+        let selected = SelectedSize::default();
+        assert_eq!(selected.get(), None);
+        for output in [(3840, 2160), (1280, 720), (2560, 1440), (3840, 2160)] {
+            selected.set(output.0, output.1);
+            assert_eq!(selected.get(), Some(output));
+            selected.set(0, output.1);
+            selected.set(output.0, 0);
+            assert_eq!(selected.get(), Some(output));
+            assert_eq!(resolve(selected.get(), Some((1920, 1080)), (1920, 1080), [].into_iter()), output);
+        }
+    }
 
     #[test]
     fn menus_gameplay_and_hud_toggles_do_not_resize_an_explicit_output() {
