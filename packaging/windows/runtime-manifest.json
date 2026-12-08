@@ -1,93 +1,273 @@
 {
-  "source": "larp-v1.1.11-windows-nvidia-FULL.zip + NVIDIA Streamline SDK v2.14.16",
-  "source_sha256": "f17d5e59c9c5f46b2fe37daa29f7a0d4497e6aba1f246c0dc6334a668c217cfb",
-  "streamline_source": "streamline-sdk-v2.14.16.zip",
-  "streamline_source_sha256": "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
-  "files": [
-    {
-      "path": "bin/D3D12/D3D12Core.dll",
-      "bytes": 4874024,
-      "sha256": "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0"
-    },
-    {
-      "path": "bin/D3D12/d3d12SDKLayers.dll",
-      "bytes": 5832504,
-      "sha256": "3140822f550003d322b0a0681e0c40af7364c561296a1d7eeb96b3258c9cd32d"
-    },
-    {
-      "path": "bin/dlss/nvngx_dlss.dll",
-      "bytes": 58956912,
-      "sha256": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
-    },
-    {
-      "path": "bin/dlss/nvngx_dlssd.dll",
-      "bytes": 48343664,
-      "sha256": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"
-    },
-    {
-      "path": "bin/dlss/nvngx_dlssg.dll",
-      "bytes": 7506544,
-      "sha256": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"
-    },
-    {
-      "path": "bin/fsr/amd_fidelityfx_framegeneration_dx12.dll",
-      "bytes": 29679376,
-      "sha256": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"
-    },
-    {
-      "path": "bin/fsr/amd_fidelityfx_loader_dx12.dll",
-      "bytes": 39184,
-      "sha256": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"
-    },
-    {
-      "path": "bin/fsr/amd_fidelityfx_upscaler_dx12.dll",
-      "bytes": 57664272,
-      "sha256": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
-    },
-    {
-      "path": "bin/msvcp140.dll",
-      "bytes": 553552,
-      "sha256": "def46aa6a8f72f27bafac0c43334419486a4d1dcdb6c479a8ef7034b3e1fa4cb"
-    },
-    {
-      "path": "bin/vcruntime140.dll",
-      "bytes": 123472,
-      "sha256": "184146852727a9db4eea06178716bec3cdbb1015c911f6b0f915b184ad7775b2"
-    },
-    {
-      "path": "bin/vcruntime140_1.dll",
-      "bytes": 47264,
-      "sha256": "e6bfb3662ab4b1969a73441dbe35c96d51441b6bff8cf1fe7430bd5b246ca605"
-    },
-    {
-      "path": "bin/streamline/sl.common.dll",
-      "bytes": 843904,
-      "sha256": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75"
-    },
-    {
-      "path": "bin/streamline/sl.dlss.dll",
-      "bytes": 422016,
-      "sha256": "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e"
-    },
-    {
-      "path": "bin/streamline/sl.dlss_g.dll",
-      "bytes": 637056,
-      "sha256": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f"
-    },
-    {
-      "path": "bin/streamline/sl.interposer.dll",
-      "bytes": 652928,
-      "sha256": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf"
-    },
-    {
-      "path": "bin/streamline/sl.pcl.dll",
-      "bytes": 360064,
-      "sha256": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770"
-    },
-    {
-      "path": "bin/streamline/sl.reflex.dll",
-      "bytes": 388736,
-      "sha256": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122"
-    }
-  ]
+    "source":  "larp-v1.1.11-windows-nvidia-FULL.zip + NVIDIA Streamline SDK v2.14.16 + Intel XeSS SDK v3.0.2 + Apex ANR FG V.B20 full",
+    "source_sha256":  "f17d5e59c9c5f46b2fe37daa29f7a0d4497e6aba1f246c0dc6334a668c217cfb",
+    "streamline_source":  "streamline-sdk-v2.14.16.zip",
+    "streamline_source_sha256":  "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
+    "xess_source":  "XeSS_SDK_3.0.2.zip",
+    "xess_source_sha256":  "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990",
+    "anr_source":  "anr-fg-V.B20-full.zip",
+    "anr_source_sha256":  "999e8b08ac177749880d75018bbe02f6d184730bbd3bb13b68633860bf491598",
+    "anr_provider_sha256":  "94dc4f10b20d8034d9c1342385a545c60a92de9b6ddea86fd0012c7883a6e0a4",
+    "files":  [
+                  {
+                      "path":  "bin/D3D12/D3D12Core.dll",
+                      "bytes":  4874024,
+                      "sha256":  "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0"
+                  },
+                  {
+                      "path":  "bin/D3D12/d3d12SDKLayers.dll",
+                      "bytes":  5832504,
+                      "sha256":  "3140822f550003d322b0a0681e0c40af7364c561296a1d7eeb96b3258c9cd32d"
+                  },
+                  {
+                      "path":  "bin/dlss/nvngx_dlss.dll",
+                      "bytes":  58956912,
+                      "sha256":  "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
+                  },
+                  {
+                      "path":  "bin/dlss/nvngx_dlssd.dll",
+                      "bytes":  48343664,
+                      "sha256":  "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"
+                  },
+                  {
+                      "path":  "bin/dlss/nvngx_dlssg.dll",
+                      "bytes":  7506544,
+                      "sha256":  "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"
+                  },
+                  {
+                      "path":  "bin/fsr/amd_fidelityfx_framegeneration_dx12.dll",
+                      "bytes":  29679376,
+                      "sha256":  "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"
+                  },
+                  {
+                      "path":  "bin/fsr/amd_fidelityfx_loader_dx12.dll",
+                      "bytes":  39184,
+                      "sha256":  "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"
+                  },
+                  {
+                      "path":  "bin/fsr/amd_fidelityfx_upscaler_dx12.dll",
+                      "bytes":  57664272,
+                      "sha256":  "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
+                  },
+                  {
+                      "path":  "bin/msvcp140.dll",
+                      "bytes":  553552,
+                      "sha256":  "def46aa6a8f72f27bafac0c43334419486a4d1dcdb6c479a8ef7034b3e1fa4cb"
+                  },
+                  {
+                      "path":  "bin/vcruntime140.dll",
+                      "bytes":  123472,
+                      "sha256":  "184146852727a9db4eea06178716bec3cdbb1015c911f6b0f915b184ad7775b2"
+                  },
+                  {
+                      "path":  "bin/vcruntime140_1.dll",
+                      "bytes":  47264,
+                      "sha256":  "e6bfb3662ab4b1969a73441dbe35c96d51441b6bff8cf1fe7430bd5b246ca605"
+                  },
+                  {
+                      "path":  "bin/streamline/sl.common.dll",
+                      "bytes":  843904,
+                      "sha256":  "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75"
+                  },
+                  {
+                      "path":  "bin/streamline/sl.dlss.dll",
+                      "bytes":  422016,
+                      "sha256":  "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e"
+                  },
+                  {
+                      "path":  "bin/streamline/sl.dlss_g.dll",
+                      "bytes":  637056,
+                      "sha256":  "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f"
+                  },
+                  {
+                      "path":  "bin/streamline/sl.interposer.dll",
+                      "bytes":  652928,
+                      "sha256":  "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf"
+                  },
+                  {
+                      "path":  "bin/streamline/sl.pcl.dll",
+                      "bytes":  360064,
+                      "sha256":  "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770"
+                  },
+                  {
+                      "path":  "bin/streamline/sl.reflex.dll",
+                      "bytes":  388736,
+                      "sha256":  "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/adapters/pack.nrx",
+                      "bytes":  35318,
+                      "sha256":  "8b1c812310f519cd4c6f60079f214f009117cfc35e1f6ffd9835c213c43222fe"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/anr_fg.dll",
+                      "bytes":  3684136,
+                      "sha256":  "94dc4f10b20d8034d9c1342385a545c60a92de9b6ddea86fd0012c7883a6e0a4"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/kernels/pack.nrx",
+                      "bytes":  396634,
+                      "sha256":  "15b864a39495d8d9a0a92cb3799928055e6b9e5d1ad4136233f818570a2d2876"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/kernels-portable/pack.nrx",
+                      "bytes":  521592,
+                      "sha256":  "d41b9a87806d8529f18c898a83c4e4a83e720b3e1cafbece7daf06175fa622a2"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/nr_fg.ini",
+                      "bytes":  603,
+                      "sha256":  "68bc047729ecd40558a328b7a56510569ff71d6259eb932f6f18f513226f93d3"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/path_table.json",
+                      "bytes":  9514,
+                      "sha256":  "82992baaf5d2f0af85cec8f8ced8cbfd5d5d7626b99c1a29f3799964f2fb4452"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-pq10/pack.nrx",
+                      "bytes":  45332,
+                      "sha256":  "83f05fdebe59467e0ed4e85b4777b0bd646232623ca03b8057ba8527a2fd9671"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-scrgb16/pack.nrx",
+                      "bytes":  41914,
+                      "sha256":  "8843b1cc01f231c08e57c39396b2ed392e48ccffcc2ec92b2648dd8fb36ad7d6"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-srgb8/pack.nrx",
+                      "bytes":  42991,
+                      "sha256":  "4bae89c91e8f372da1432f0aa0b42b88608c2cc616db06eaf256a5acbb407ba8"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-coopmat-nvidia-blackwell-pq10/pack.nrx",
+                      "bytes":  94351,
+                      "sha256":  "5fd83071cb83c596dd51db675521dc5ae667237a7d479660014bed8ca54e7a4c"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-coopmat-nvidia-blackwell-scrgb16/pack.nrx",
+                      "bytes":  90633,
+                      "sha256":  "5b0cab75f259f9c1177f29a7d4ea880584d134682110039d6e0ece208ad20074"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-coopmat-nvidia-blackwell-srgb8/pack.nrx",
+                      "bytes":  92111,
+                      "sha256":  "a202e4aeb646ae3b2b7bbef4a2a25f4fb3830049b6f4dd2e4a1464641ae3714c"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-coopmat-pq10/pack.nrx",
+                      "bytes":  93900,
+                      "sha256":  "db074df27e3468471f22c8bf895e08d42cc094bc317e9f25fb85ccddfdb999a2"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-coopmat-scrgb16/pack.nrx",
+                      "bytes":  90581,
+                      "sha256":  "bfa0c124366eb77b70a12578859774326136ea38d6f46731e12232cd38ff98aa"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-coopmat-srgb8/pack.nrx",
+                      "bytes":  91677,
+                      "sha256":  "cb2a0980c6eeb4428b00942a3f37a6f691be3bd5f353f97e144c27094f005def"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-dp4a-pq10/pack.nrx",
+                      "bytes":  81428,
+                      "sha256":  "64d3d6376456811b6bdd9774bfd7863af8b43ff4336b13a50c6fc03de916dc7e"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-dp4a-scrgb16/pack.nrx",
+                      "bytes":  77842,
+                      "sha256":  "ac13a9c8a7622e3d0c036b4e04b0fb3dcd4fde5aeca3baae0a9aa592ab21053e"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-dp4a-srgb8/pack.nrx",
+                      "bytes":  79020,
+                      "sha256":  "2b9a3cd500246c40cf1a4604ab0f6c19d666c09ed59ebbec29ea9d8f3838aea7"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-packed-pq10/pack.nrx",
+                      "bytes":  64591,
+                      "sha256":  "ee3fcc13a2862ed55fe2993c1d9e06cd4d13495f7a5ecf9d66b6ff071ed886db"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-packed-scrgb16/pack.nrx",
+                      "bytes":  61115,
+                      "sha256":  "471da1067a25e58e4cc97f5fd0fb4e45222ee4ce22db5fb86cdb7c5e36ac400a"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-packed-srgb8/pack.nrx",
+                      "bytes":  62374,
+                      "sha256":  "8f80cadf7c46adab11d3523d31b5db69f78b32d0f42ab2ce701c6ec73580855f"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-portable-linalg-pq10/pack.nrx",
+                      "bytes":  85260,
+                      "sha256":  "f3a4af5bc2e84805e3112705cc57096181e8eaf8bd394b7a1e397c4ead5ae7fd"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-portable-linalg-scrgb16/pack.nrx",
+                      "bytes":  81798,
+                      "sha256":  "b3eea11f2c6fb8be6d435af02e719036daf238ba5d7769535b264735cf320517"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-portable-linalg-srgb8/pack.nrx",
+                      "bytes":  82908,
+                      "sha256":  "8f4bfb45f64b3ea4e262620aef60782f6204da6930d05b5b0c36e4c5c97db1ad"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-portable-pq10/pack.nrx",
+                      "bytes":  66743,
+                      "sha256":  "aed2004ca34c33ee28c5f91e83569dd5aa246284d363f08cb7ba12700cc36891"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-portable-scrgb16/pack.nrx",
+                      "bytes":  63436,
+                      "sha256":  "fe481c40690099298f7a63d3c24ed5dea832db37142f5a08c9a37536de916ea0"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-portable-srgb8/pack.nrx",
+                      "bytes":  64512,
+                      "sha256":  "4957dac1fa83cadb96743e05646a8e1e08cfc08b3e2ad27d1640a588f9e5d43d"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-portable-xmx-pq10/pack.nrx",
+                      "bytes":  90682,
+                      "sha256":  "f5f3a3afc8a6a0a4acfe2943511444eaeca1b1ae68b96d85e7a8d38ed9f30cea"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/programs/fg-lite-any-portable-xmx-srgb8/pack.nrx",
+                      "bytes":  88268,
+                      "sha256":  "f744f66f6785c633657a2c66e8c09d9fde739f4199e401469543549b2e9e520b"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/README-zlarp.txt",
+                      "bytes":  277,
+                      "sha256":  "e2bce4de9fdeba2e57b31a72f9f28d5af285748b27afc80596831d491892c010"
+                  },
+                  {
+                      "path":  "bin/anr/dlssg/size_table.json",
+                      "bytes":  958,
+                      "sha256":  "7c602f6709e14bbf972250d47b8b3dc55ce4dafd803723561120097e644e5478"
+                  },
+                  {
+                      "path":  "bin/xess/libxell.dll",
+                      "bytes":  415368,
+                      "sha256":  "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"
+                  },
+                  {
+                      "path":  "bin/xess/libxess.dll",
+                      "bytes":  77795704,
+                      "sha256":  "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7"
+                  },
+                  {
+                      "path":  "bin/xess/libxess_fg.dll",
+                      "bytes":  22957432,
+                      "sha256":  "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"
+                  },
+                  {
+                      "path":  "bin/xess/LICENSE.txt",
+                      "bytes":  4194,
+                      "sha256":  "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"
+                  }
+              ]
 }

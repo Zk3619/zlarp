@@ -1,13 +1,12 @@
 //! Apex Neural Rendering's frame generation (ANR FG), through the provider's
 //! own NGX-compatible D3D12 exports.
 //!
-//! The provider is user-installed: copy the complete `dlssg` directory of the
-//! official FG-V.B20 add-on (`anr-fg-V.B20-addon.zip`, SHA-256
-//! `750885d982b0e58e815004da698999f3b85f20c84a28c33cc15ae54e555f70ae`) to
-//! `<larp.exe dir>\anr\dlssg\`, renaming **only** `nvngx_dlssg.dll` to
-//! `anr_fg.dll` inside it. Check the archive's digest against the release
-//! before extracting: LARP loads these files as they are, and nothing here
-//! downloads, unzips or searches elsewhere for them.
+//! The provider tree lives at `<larp.exe dir>\anr\dlssg\` with the package
+//! `nvngx_dlssg.dll` renamed to **`anr_fg.dll`** (FULL packaging ships
+//! `bin/anr/dlssg` from `anr-fg-V.B20-full.zip`, provider SHA-256
+//! `94dc4f10b20d8034d9c1342385a545c60a92de9b6ddea86fd0012c7883a6e0a4`).
+//! That file is **not** NVIDIA's `bin/dlss/nvngx_dlssg.dll`. LARP loads these
+//! files as they are; nothing here downloads, unzips or searches elsewhere.
 //!
 //! A distinct basename keeps NVIDIA's own NGX lookup, its loaded-version
 //! diagnostic and the built-in MFG module scan away from ANR. This module

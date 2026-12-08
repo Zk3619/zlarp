@@ -87,7 +87,7 @@ $shared['Larp/runtime-manifest.json'] = $runtimeManifestPath
 $runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw | ConvertFrom-Json
 $runtime = [ordered]@{}
 foreach ($file in $runtimeManifest.files) {
-    if ($file.path -notmatch '^bin/(D3D12|dlss|fsr|streamline)/[^/]+\.dll$|^bin/(msvcp140|vcruntime140|vcruntime140_1)\.dll$') {
+    if ($file.path -notmatch '^bin/(D3D12|dlss|fsr|streamline)/[^/]+\.dll$|^bin/(msvcp140|vcruntime140|vcruntime140_1)\.dll$|^bin/xess/[^/]+$|^bin/anr/dlssg/.+$') {
         throw "Unexpected runtime manifest path: $($file.path)"
     }
     $path = Join-Path $root "packaging\windows\runtime\$($file.path)"
@@ -103,7 +103,8 @@ foreach ($required in @('bin/D3D12/D3D12Core.dll', 'bin/D3D12/d3d12SDKLayers.dll
         'bin/fsr/amd_fidelityfx_loader_dx12.dll', 'bin/fsr/amd_fidelityfx_framegeneration_dx12.dll',
         'bin/fsr/amd_fidelityfx_upscaler_dx12.dll', 'bin/msvcp140.dll', 'bin/vcruntime140.dll', 'bin/vcruntime140_1.dll',
         'bin/streamline/sl.interposer.dll', 'bin/streamline/sl.common.dll', 'bin/streamline/sl.dlss.dll',
-        'bin/streamline/sl.dlss_g.dll', 'bin/streamline/sl.reflex.dll', 'bin/streamline/sl.pcl.dll')) {
+        'bin/streamline/sl.dlss_g.dll', 'bin/streamline/sl.reflex.dll', 'bin/streamline/sl.pcl.dll',
+        'bin/xess/libxess_fg.dll', 'bin/xess/libxell.dll', 'bin/anr/dlssg/anr_fg.dll')) {
     if (-not $runtime.Contains("Larp/$required")) { throw "Missing runtime asset: $required" }
 }
 
