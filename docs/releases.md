@@ -5,6 +5,10 @@ For **zlarp** releases, first run `scripts/build/build.ps1`, then package the ex
 `zlarp-vX.Y.Z-windows-nvidia-FULL.zip` / `-UPDATE.zip`, a fixed `Larp/` root and
 matching version metadata. The guide below describes the upstream community releases.
 
+Maintainers: [upload or continue a GitHub release](../scripts/release/README.md)
+with `scripts/release/publish.py`. Packages in `dist/` are ignored by Git and must
+be copied separately when continuing from another device.
+
 Releases are on [GitHub](https://github.com/gamingwithhomie/larp/releases) and mirrored (same files) on [Codeberg](https://codeberg.org/gamingwithhomie/larp/releases).
 
 ## Channels
