@@ -114,9 +114,55 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("LARP_MFG_UNLOCKER") },
     Start {
+        key: "dlss_preset",
+        store: Store::Menu,
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("J", "J"),
+            ("K", "K"),
+            ("L", "L"),
+            ("M", "M"),
+            ("A", "A"),
+            ("B", "B"),
+            ("C", "C"),
+            ("D", "D"),
+            ("E", "E"),
+            ("F", "F"),
+            ("G", "G"),
+            ("H", "H"),
+            ("I", "I"),
+            ("N", "N"),
+            ("O", "O"),
+        ],
+        first: Some("LARP_DLSS_PRESET"),
+    },
+    Start {
+        // Official NGX / Streamline DLSS-G expose no model-preset API; keep the
+        // row for future unlocker/proxy hooks and honest "not applied" status.
+        key: "fg_preset",
+        store: Store::Menu,
+        values: &[
+            ("default", "menu.choice.auto"),
+            ("A", "A"),
+            ("B", "B"),
+            ("C", "C"),
+        ],
+        first: Some("LARP_FG_PRESET"),
+    },
+    Start {
+        key: "sr_backend",
+        store: Store::Menu,
+        values: &[("ngx", "look.sr_backend.ngx"), ("streamline", "look.sr_backend.streamline")],
+        first: Some("LARP_SR_BACKEND"),
+    },
+    Start {
         key: "fg_backend",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("ngx", "look.fg_backend.larp"), ("streamline", "Streamline")],
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("ngx", "look.fg_backend.larp"),
+            ("streamline", "look.fg_backend.streamline"),
+        ],
         first: Some("LARP_FG_BACKEND"),
     },
     Start {
@@ -190,6 +236,14 @@ pub(super) const STARTS: &[Start] = &[
 pub(super) fn start(key: &str) -> Option<usize> {
     STARTS.iter().position(|s| s.key == key)
 }
+
+/// Whether start option `i` is the MFG Unlocker row (enable needs a confirm).
+pub(super) fn is_mfg_unlocker(i: usize) -> bool {
+    STARTS.get(i).is_some_and(|o| o.key == "mfg_unlocker")
+}
+
+/// Index of the On value for [`OFF_ON`] rows.
+pub(super) const ON: usize = 1;
 
 /// A value's name as shown.
 pub(super) fn name(text: &'static str) -> &'static str {

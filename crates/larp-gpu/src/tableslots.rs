@@ -75,6 +75,24 @@ static SEEN: Mutex<Option<std::collections::HashMap<Key, Seen>>> = Mutex::new(No
 static SAID_OF: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
 static NOT_KEPT: AtomicU64 = AtomicU64::new(0);
 
+/// DXGI-style format word for a texture SRV at `handle`, when diagnostics can see it.
+#[cfg(feature = "diagnostics")]
+fn texture_format_word(handle: u64) -> Option<u32> {
+    use crate::descriptor::{Named, View};
+    match crate::descriptor::named(handle) {
+        Named::View(View::Shader(resource, desc)) if resource != 0 => desc
+            .map(|d| crate::resource::pc_format(d[0]))
+            .or_else(|| crate::resource::view_format(resource)),
+        Named::View(View::Placed(unordered, resource, _)) if !unordered && resource[0] != 1 => {
+            Some(crate::resource::pc_format(resource[0]))
+        }
+        Named::View(View::Unordered(resource, _, desc)) if resource != 0 => desc
+            .map(|d| crate::resource::pc_format(d[0]))
+            .or_else(|| crate::resource::view_format(resource)),
+        _ => None,
+    }
+}
+
 /// What the record at `handle` names, and the words to say of it.
 fn kind(handle: u64) -> (usize, String) {
     const BUFFER_DIMENSION: u32 = 1;
@@ -119,14 +137,19 @@ fn kind(handle: u64) -> (usize, String) {
 /// The title named the table at `table` of `material` for the card at
 /// `place`: its entries are the slots `slots`, numbered from the record at
 /// `base` in steps of the view heap's.
+///
+/// With `LARP_RR_PROBE=1`, the first bind tables that name many texture views
+/// are logged once as RR investigation candidates (`gbuf_material_bind_instances_q`).
 pub fn table(place: usize, material: usize, table: usize, base: u64, slots: &[u32]) {
     const STEP: u64 = 32;
     TABLES[place].fetch_add(1, Relaxed);
+    let mut textures = 0u32;
     for (entry, &slot) in slots.iter().enumerate() {
         let handle = base.wrapping_add(u64::from(slot) * STEP);
         let (kind, what) = kind(handle);
         ENTRIES[place][kind].fetch_add(1, Relaxed);
         if matches!(kind, TEXTURE | NULL_TEXTURE) {
+            textures += u32::from(kind == TEXTURE);
             continue;
         }
         let frame = crate::frame::current();
@@ -154,6 +177,44 @@ pub fn table(place: usize, material: usize, table: usize, base: u64, slots: &[u3
                 slots.len(),
                 KINDS[kind],
                 if what.is_empty() { "" } else { ", " },
+            );
+        }
+    }
+    if place == BIND
+        && textures >= 4
+        && std::env::var("LARP_RR_PROBE").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
+    {
+        static RR_SAID: AtomicU64 = AtomicU64::new(0);
+        if RR_SAID.fetch_add(1, Relaxed) < 32 {
+            #[cfg(feature = "diagnostics")]
+            let slot_sample: String = {
+                let mut out = Vec::new();
+                for (entry, &slot) in slots.iter().enumerate() {
+                    let handle = base.wrapping_add(u64::from(slot) * STEP);
+                    let (kind, _) = kind(handle);
+                    if kind != TEXTURE {
+                        continue;
+                    }
+                    let fmt = texture_format_word(handle)
+                        .map(|f| format!("{f:#x}"))
+                        .unwrap_or_else(|| "?".to_owned());
+                    out.push(format!("e{entry}:s{slot}:fmt{fmt}"));
+                    if out.len() >= 12 {
+                        break;
+                    }
+                }
+                out.join(", ")
+            };
+            #[cfg(not(feature = "diagnostics"))]
+            let slot_sample = String::new();
+            tracing::info!(
+                target: "dlssrr",
+                material = format_args!("{material:#x}"),
+                table = format_args!("{table:#x}"),
+                textures,
+                entries = slots.len(),
+                texture_slots = %slot_sample,
+                "RR probe: bind material table with texture views (candidate for GBuffer / guide buffers)"
             );
         }
     }

@@ -78,6 +78,46 @@ thread_local! {
     static TARGET_VIEWS: std::cell::OnceCell<TargetViews> = const { std::cell::OnceCell::new() };
 }
 
+/// ANR's depth and motion copies are separate from other generators'.
+/// Their writes and evaluations form one chain across the host queues.
+#[derive(Default)]
+struct AnrInputOrder {
+    /// The host-list recording that last wrote the copies.
+    recording: u64,
+    /// The host queue fence after the latest write or evaluation.
+    queue: usize,
+    fence: u64,
+}
+
+impl AnrInputOrder {
+    fn wait_for(&self, queue: usize) -> u64 {
+        if queue == self.queue { 0 } else { self.fence }
+    }
+
+    fn producer_wait(&self, recording: u64) -> Option<u64> {
+        (self.recording == recording).then(|| self.wait_for(crate::queues::GRAPHICS))
+    }
+}
+
+#[cfg(test)]
+mod anr_input_order_tests {
+    use super::AnrInputOrder;
+    use crate::queues::{COMPUTE, GRAPHICS};
+
+    #[test]
+    fn anr_only_reads_a_confirmed_recording_and_orders_both_queues() {
+        let mut order = AnrInputOrder::default();
+        assert_eq!(order.producer_wait(42), None, "recording alone is not submission");
+        order = AnrInputOrder { recording: 42, queue: COMPUTE, fence: 70 };
+        assert_eq!(order.producer_wait(42), Some(70), "generation waits for the compute write");
+        assert_eq!(order.producer_wait(41), None, "an overwritten recording cannot be read");
+
+        order = AnrInputOrder { queue: GRAPHICS, fence: 19, ..order };
+        assert_eq!(order.wait_for(COMPUTE), 19, "compute cannot overwrite the graphics read");
+        assert_eq!(order.wait_for(GRAPHICS), 0, "the same queue already orders its own accesses");
+    }
+}
+
 pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
@@ -87,6 +127,9 @@ pub(crate) struct Host {
     /// The last value signalled on each queue's fence, behind the
     /// submission lock.
     submitted: Mutex<[u64; 2]>,
+    /// ANR's copy ordering, updated under the submission lock so no writer
+    /// can overtake the generation list between its wait and signal.
+    anr_inputs: Mutex<AnrInputOrder>,
     /// The same values once their signals are on the queues, for threads
     /// that do not hold the submission lock (the relay's fetch).
     signalled: [std::sync::atomic::AtomicU64; 2],
@@ -2343,9 +2386,9 @@ fn create() -> windows::core::Result<Host> {
                 tracing::warn!("device-removed data asked (LARP_D3D12_DRED) but this D3D12 gave no settings for it");
             }
         }
-        // Streamline, only on explicit opt-in (`LARP_FG_BACKEND=streamline`):
-        // loaded before the device. Unset, nothing of it is loaded or run.
-        if crate::slfg::backend_streamline() {
+        // Streamline on FG and/or SR opt-in (`LARP_FG_BACKEND` / `LARP_SR_BACKEND`
+        // = streamline|sl, or MFG Unlocker prefer): loaded before the device.
+        if !crate::dlssfg::xefg_requested() && crate::slfg::wants_streamline() {
             crate::slfg::init();
         }
         let native = !on_wine();
@@ -2410,6 +2453,7 @@ fn create() -> windows::core::Result<Host> {
             queues: [queue, compute],
             fences: [fence, compute_fence],
             submitted: Mutex::new([0; 2]),
+            anr_inputs: Mutex::default(),
             signalled: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
             waited: Mutex::new([0; 2]),
             ordered: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
@@ -2643,6 +2687,8 @@ pub(crate) struct HostList {
     repeat: std::sync::atomic::AtomicU8,
     /// The hudless copy this list recorded (`crate::hudless`), taken at its submission.
     hudless: std::sync::atomic::AtomicU64,
+    /// This recording writes the private ANR depth and motion copies.
+    anr_inputs: std::sync::atomic::AtomicBool,
     /// With [`fill_late`]: fills of this submission done on the card, in its
     /// prelude: the scratch chunk and the offset in it, the host copy and
     /// the offset in its buffer, the bytes.
@@ -7041,6 +7087,7 @@ impl Host {
                 card_reads: Mutex::default(),
                 repeat: std::sync::atomic::AtomicU8::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
+                anr_inputs: std::sync::atomic::AtomicBool::new(false),
                 card_fills: Mutex::default(),
                 card_declared: Mutex::default(),
                 card_closed: Mutex::default(),
@@ -9842,11 +9889,43 @@ impl Host {
     pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
         // SAFETY: a closed list, our queue and the caller's fence.
         unsafe {
-            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
-            self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
+            let list = list.cast()?;
+            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list)]);
+        }
+        if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].Signal(fence, value) } {
+            fail(format_args!(
+                "frame generation's list was sent but its fence could not be signalled ({e})"
+            ));
         }
         self.card_sent(crate::queues::GRAPHICS);
         Ok(())
+    }
+
+    /// Whether the last submitted write matches the frame's inputs.
+    pub(crate) fn anr_inputs_ready(&self, recording: u64) -> bool {
+        self.anr_inputs.lock().unwrap_or_else(|e| e.into_inner()).producer_wait(recording).is_some()
+    }
+
+    /// Like `run_own`, but orders ANR's input reads against the title's
+    /// submissions on both host queues.
+    pub(crate) fn run_anr(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        fence: &ID3D12Fence,
+        value: u64,
+        recording: u64,
+    ) -> windows::core::Result<bool> {
+        use crate::queues::{GRAPHICS, WHY_SHARED};
+        let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        let mut order = self.anr_inputs.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(after) = order.producer_wait(recording) else { return Ok(false) };
+        self.order(GRAPHICS, after, WHY_SHARED);
+        self.run_own(list, fence, value)?;
+        let fence = self.signal(&mut submitted, GRAPHICS).unwrap_or_else(|e| {
+            fail(format_args!("ANR's list was sent but its input-read fence could not be signalled ({e})"))
+        });
+        *order = AnrInputOrder { recording, queue: GRAPHICS, fence };
+        Ok(true)
     }
 
     /// Sends `list`, a closed list of ours (the present's copy), as a
@@ -9854,6 +9933,11 @@ impl Host {
     /// others. The caller keeps the list and does not reset it before the
     /// submission whose number comes back has finished ([`FINISHED`]); 0 if
     /// it ran and was waited for after all.
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: plain query on our live direct graphics queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency() }.ok()
+    }
+
     fn execute_own(&self, list: &HostList) -> u64 {
         late_threads();
         let Some((submitted, sent)) = self.submit(&[list], true, true, crate::queues::GRAPHICS, [0; 2]) else {
@@ -10150,6 +10234,7 @@ impl Host {
         // the group its list is in.
         let mut ends: Vec<usize> = Vec::new();
         let mut groups_of: Vec<usize> = Vec::with_capacity(runs.len());
+        let mut anr_recording = 0u64;
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
         for (i, list) in runs.iter().enumerate() {
             crate::submitzones::to(crate::submitzones::Place::Steps);
@@ -10205,7 +10290,11 @@ impl Host {
                 // Its title barriers run, in this order: the layouts they
                 // leave are the textures' from here.
                 list.layouts_submitted();
-                lists.push(list.list.cast().ok());
+                let native = list.list.cast().ok();
+                if native.is_some() && list.anr_inputs.load(Ordering::Relaxed) {
+                    anr_recording = list.id();
+                }
+                lists.push(native);
                 // Frame generation's colour without the interface: a copy this list recorded
                 // before the title's interface composite is the frame's (`crate::hudless`).
                 crate::hudless::submitted(list.take_hudless());
@@ -10370,6 +10459,11 @@ impl Host {
         } else {
             None
         };
+        let mut anr_order = (anr_recording != 0).then(|| {
+            let order = self.anr_inputs.lock().unwrap_or_else(|e| e.into_inner());
+            self.order(queue, order.wait_for(queue), crate::queues::WHY_SHARED);
+            order
+        });
         if late {
             crate::submitzones::to(crate::submitzones::Place::Execute);
             let signalled = crate::submitzones::host(|| {
@@ -10395,6 +10489,9 @@ impl Host {
                 Ok(sent) => sent,
                 Err(e) => fail(format_args!("a submission sent ahead could not be followed by a signal ({e})")),
             };
+            if let Some(order) = anr_order.as_deref_mut() {
+                *order = AnrInputOrder { recording: anr_recording, queue, fence };
+            }
             let mut closed: Vec<Closed> = Vec::new();
             let mut backs: Vec<(usize, usize)> = Vec::new();
             let mut writes: Vec<(usize, crate::queue::Written, usize, u64)> = Vec::new();
@@ -10548,6 +10645,9 @@ impl Host {
                 }
             }
             let _ = (i, started);
+        }
+        if let Some(order) = anr_order.as_deref_mut() {
+            *order = AnrInputOrder { recording: anr_recording, queue, fence: submitted[queue] };
         }
         let _ = &firsts;
         crate::cardzones::layers_unread();
@@ -11099,6 +11199,7 @@ impl HostList {
         self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
+        self.anr_inputs.store(false, Ordering::Relaxed);
         if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             // Every submission of the list has run: the buffer is free, and
             // in the common state again.
@@ -11580,6 +11681,12 @@ impl HostList {
     #[cfg(test)]
     pub(crate) fn pix_depth(&self) -> u32 {
         self.pix_depth.load(Ordering::Relaxed)
+    }
+
+    /// Marks the copy commands and names this exact recording for the present.
+    pub(crate) fn mark_anr_inputs(&self) -> u64 {
+        self.anr_inputs.store(true, Ordering::Relaxed);
+        self.id()
     }
 
     /// A submission takes this host list for a title list holding `repeat`.
@@ -13458,6 +13565,151 @@ fn buffers() -> u32 {
 /// window as on the whole screen. Set where the swap chain is made.
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The swap chain's size now, `w << 32 | h`: set where it is made and at
+/// every resize.
+static OUTPUT_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How an `output`-sized picture is shown in a `client`-sized window, if it
+/// is scaled down there along either axis: the scale of each axis (at most
+/// 1, what is kept of its samples) and the share of the picture's pixels
+/// beyond what the window shows, 1 - kept width × kept height. The swap
+/// chain resamples its whole picture into the client area
+/// (`DXGI_SCALING_STRETCH`, the default), each axis by itself: nothing is cut
+/// off, but along an axis it scales down, fewer samples are shown than were
+/// made. A 3840×2160 picture in a 5120×1440 window is scaled up across and
+/// to two thirds down: a third more pixels made than shown.
+fn downscaled(output: (u32, u32), client: (u32, u32)) -> Option<(f64, f64, f64)> {
+    let (ow, oh) = output;
+    let (cw, ch) = client;
+    if ow == 0 || oh == 0 || cw == 0 || ch == 0 || (ow <= cw && oh <= ch) {
+        return None;
+    }
+    let kept = |c: u32, o: u32| (f64::from(c) / f64::from(o)).min(1.0);
+    let (kw, kh) = (kept(cw, ow), kept(ch, oh));
+    Some((kw, kh, 1.0 - kw * kh))
+}
+
+/// The warning for frame generation making `output`-sized frames shown in a
+/// `client`-sized window, if it scales them down (#2445 / #2480).
+fn oversized_generation_warning(output: (u32, u32), client: (u32, u32)) -> Option<String> {
+    let (kw, kh, surplus) = downscaled(output, client)?;
+    Some(format!(
+        "frame generation is making {}x{} frames shown in a {}x{} window, which scales them down (to {:.0}% of their width and {:.0}% of their height): {:.0}% of each generated frame's pixels are made beyond what the window shows, and generating them can lower the frame rate instead of raising it. Set the output to the window's size: LARP_RESOLUTION={}x{} or the F10 Resolution row (#2445)",
+        output.0,
+        output.1,
+        client.0,
+        client.1,
+        kw * 100.0,
+        kh * 100.0,
+        surplus * 100.0,
+        client.0,
+        client.1
+    ))
+}
+
+/// Client area of the presentation window in its own pixels (per-monitor DPI
+/// awareness for the read), if it can be read.
+fn presentation_client_size() -> Option<(u32, u32)> {
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
+    }
+    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
+    const PER_MONITOR: isize = -4;
+    let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: plain queries; the window may be gone, which only fails them.
+    let read = unsafe {
+        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
+        let read = GetClientRect(hwnd, &mut rect).is_ok();
+        if was != 0 {
+            SetThreadDpiAwarenessContext(was);
+        }
+        read
+    };
+    read.then(|| {
+        (
+            (rect.right - rect.left).max(0) as u32,
+            (rect.bottom - rect.top).max(0) as u32,
+        )
+    })
+}
+
+/// Called when frame generation made a frame: once a run, warns if the
+/// swap chain is larger than the window it is shown in
+/// ([`oversized_generation_warning`]), the window read every 256th frame
+/// (it may be resized, or made the whole screen, while frames are made).
+pub(crate) fn frames_generated() {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if SAID.load(Ordering::Relaxed) || CALLS.fetch_add(1, Ordering::Relaxed) % 256 != 0 {
+        return;
+    }
+    let size = OUTPUT_SIZE.load(Ordering::Relaxed);
+    if size == 0 {
+        return;
+    }
+    let output = ((size >> 32) as u32, size as u32);
+    if let Some(warning) =
+        presentation_client_size().and_then(|client| oversized_generation_warning(output, client))
+        && !SAID.swap(true, Ordering::Relaxed)
+    {
+        tracing::warn!("{warning}");
+    }
+}
+
+#[cfg(test)]
+mod oversized_generation_tests {
+    use super::{downscaled, oversized_generation_warning};
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn an_output_larger_than_its_window_names_the_downscale() {
+        // #2445: 4K frames in a 1440p window (a 1440p monitor's whole
+        // screen, or a 1440p window on a 4K monitor): two thirds each way,
+        // 56% more pixels made than shown.
+        let (kw, kh, surplus) = downscaled((3840, 2160), (2560, 1440)).unwrap();
+        assert!(close(kw, 2.0 / 3.0) && close(kh, 2.0 / 3.0) && close(surplus, 5.0 / 9.0));
+        let said = oversized_generation_warning((3840, 2160), (2560, 1440)).unwrap();
+        assert!(
+            said.starts_with(
+                "frame generation is making 3840x2160 frames shown in a 2560x1440 window, which scales them down (to 67% of their width and 67% of their height): 56% of each generated frame's pixels"
+            ),
+            "{said}"
+        );
+        assert!(said.contains("LARP_RESOLUTION=2560x1440"), "{said}");
+        assert!(close(downscaled((3840, 2160), (1920, 1080)).unwrap().2, 0.75));
+    }
+
+    #[test]
+    fn a_stretched_window_scales_down_only_one_axis() {
+        let (kw, kh, surplus) = downscaled((3840, 2160), (5120, 1440)).unwrap();
+        assert!(close(kw, 1.0) && close(kh, 2.0 / 3.0) && close(surplus, 1.0 / 3.0));
+        let said = oversized_generation_warning((3840, 2160), (5120, 1440)).unwrap();
+        assert!(
+            said.contains("(to 100% of their width and 67% of their height): 33%"),
+            "{said}"
+        );
+        let (kw, kh, _) = downscaled((5120, 1440), (3440, 1440)).unwrap();
+        assert!(close(kw, 3440.0 / 5120.0) && close(kh, 1.0));
+    }
+
+    #[test]
+    fn an_output_that_fits_its_window_or_an_unknown_size_says_nothing() {
+        assert_eq!(downscaled((2560, 1440), (2560, 1440)), None);
+        assert_eq!(downscaled((2560, 1440), (3840, 2160)), None);
+        assert_eq!(downscaled((3840, 2160), (0, 0)), None);
+        assert_eq!(oversized_generation_warning((1920, 1080), (2560, 1440)), None);
+    }
+}
+
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
 fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
@@ -13502,8 +13754,20 @@ mod presentation_tests {
     }
 }
 
+/// Keep the presenter and the resources held by its command lists until shutdown completes.
+pub(super) fn retire_presenter<T>(
+    presenter: &mut Option<T>,
+    shutdown: impl FnOnce(&mut T) -> Option<()>,
+) -> Option<()> {
+    shutdown(presenter.as_mut()?)?;
+    *presenter = None;
+    Some(())
+}
+
 struct Presenter {
-    swap_chain: IDXGISwapChain3,
+    // Empty while retrying XeFG destruction after releasing the proxy reference.
+    swap_chain: Option<IDXGISwapChain3>,
+    xefg: Option<std::sync::Arc<std::sync::Mutex<crate::xefg::Presentation>>>,
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
@@ -13512,6 +13776,8 @@ struct Presenter {
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
+    /// Standalone DLSS 5 surfaces kept until `FINISHED` passes their flight.
+    retiring_nr: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     hwnd: HWND,
     meter: Meter,
     display_request: u64,
@@ -14743,22 +15009,28 @@ impl Host {
         // (#1325: the title's first window went at frame 3 and another took
         // its place). Presents to a dead window show nothing, so the visible
         // one stayed white: make the swap chain again for the current window.
-        if let Some(p) = presenter.as_ref()
-            && !window_alive(p.hwnd)
-        {
-            tracing::warn!(
-                hwnd = format_args!("{:p}", p.hwnd.0),
-                frame,
-                "swap chain: its window was destroyed; making it again for the title's current window"
-            );
-            // As before a resize: nothing of ours still holds a back buffer.
-            settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
-            // Not the window shown in any more: until a swap chain is made
-            // for another, the helpers that read it find none.
-            SHOWN_IN.store(0, Ordering::Release);
-            *presenter = None;
+        if presenter.as_ref().is_some_and(|p| p.swap_chain.is_none() || !window_alive(p.hwnd)) {
+            retire_presenter(&mut presenter, |p| {
+                settle_now(WHY_SYNC);
+                if let Some(xefg) = p.xefg.as_ref() {
+                    xefg.lock().unwrap_or_else(|e| e.into_inner()).shutdown(|| {
+                        p.swap_chain = None;
+                    })?;
+                } else {
+                    p.swap_chain = None;
+                }
+                tracing::warn!(
+                    hwnd = format_args!("{:p}", p.hwnd.0),
+                    frame,
+                    "swap chain: its window was destroyed; making it again for the title's current window"
+                );
+                crate::dlssfg::before_resize();
+                crate::dlssnr::before_resize();
+                crate::slfg::resizing();
+                SHOWN_IN.store(0, Ordering::Release);
+                OUTPUT_SIZE.store(0, Ordering::Relaxed);
+                Some(())
+            })?;
         }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
@@ -14781,9 +15053,15 @@ impl Host {
                         tracing::warn!(%error, width = size.0, height = size.1, "swap chain: window-thread resize failed");
                     } else {
                         (p.width, p.height, p.format) = size;
+                        OUTPUT_SIZE.store(u64::from(size.0) << 32 | u64::from(size.1), Ordering::Relaxed);
                         window_size::queue(p.hwnd, size.0, size.1);
-                        crate::hdr::apply_swap_chain(&p.swap_chain, size.2);
+                        if let Some(chain) = p.swap_chain.as_ref() {
+                            crate::hdr::apply_swap_chain(chain, size.2);
+                        }
                         tracing::info!(width = size.0, height = size.1, frame, "swap chain: window-thread transition and resize completed");
+                        if let Some(xefg) = p.xefg.as_ref() {
+                            xefg.lock().unwrap_or_else(|e| e.into_inner()).after_resize_buffers();
+                        }
                     }
                 }
                 Ok(Some(WindowCallResult::Presented { result, elapsed, completed, flown, air })) => {
@@ -14802,10 +15080,19 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::dlssnr::before_resize();
+            p.retiring_nr.clear();
             crate::slfg::resizing();
+            if let Some(xefg) = p.xefg.as_ref() {
+                let mut xefg = xefg.lock().unwrap_or_else(|e| e.into_inner());
+                if !xefg.before_resize_buffers() {
+                    tracing::warn!("XeFG: could not sync before resize");
+                    return None;
+                }
+            }
             // DXGI calls run on the HWND owner. The render thread returns so
             // that owner can pump the synchronous messages DXGI may send.
-            let chain = p.swap_chain.clone();
+            let chain = p.swap_chain.clone().expect("swap chain for resize");
             let hwnd = p.hwnd;
             let hwnd_value = hwnd.0 as usize;
             let previous = p.exclusive;
@@ -14825,30 +15112,53 @@ impl Host {
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; larp's own stays out.
-        let streamline = crate::slfg::live();
-        if !streamline && (crate::dlssfg::asked_count() != 0 || crate::dlssfg::generated_each() != 0) {
+        let streamline = !crate::dlssfg::xefg_requested() && crate::slfg::live();
+        let swap_chain = p.swap_chain.as_ref()?;
+        if !streamline && p.xefg.is_none() && (crate::dlssfg::asked_count() != 0 || crate::dlssfg::generated_each() != 0) {
             // Preserve the classic frame-generator's handoff markers. Native
             // and Streamline paths instead bracket the actual worker call.
             reflex.begin();
         }
+        // Colour without the interface: consumed once so NGX FG and standalone NR share it.
+        let hudless_xefg =
+            p.xefg.as_ref().and_then(|_| crate::hudless::presented_for_xefg(&shown.texture));
+        let hudless = if p.xefg.is_some() {
+            hudless_xefg.as_ref().map(|texture| texture.as_ref().clone())
+        } else {
+            crate::hudless::presented(&shown.texture)
+        };
         if !streamline
-            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
+            && p.xefg.is_none()
+            && crate::dlssfg::present(
+                self,
+                swap_chain,
+                shown,
+                &laid,
+                [own.0, own.1],
+                [width, height],
+                format,
+                read_now,
+                hudless.clone(),
+            )
         {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
+        let nr_wanted = !read_now && crate::dlssnr::active();
+        let nr_inputs = if nr_wanted { crate::dlssfg::submitted_inputs_for_nr(streamline) } else { None };
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
-            let index = p.swap_chain.GetCurrentBackBufferIndex();
-            let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
+            let index = swap_chain.GetCurrentBackBufferIndex();
+            let Ok(back) = swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
             };
             // Sent ahead ([`late`]) unless the frame is to be
             // read back at once (a saved or listed frame): then a list of
             // its own, one whose last flight has finished or a new one.
             let mut air = 0;
+            let finished = FINISHED.load(Ordering::Acquire);
+            p.retiring_nr.retain(|(flown, _)| *flown > finished);
             let slot = if late() && !read_now {
-                let finished = FINISHED.load(Ordering::Acquire);
                 air = p.ahead.iter().filter(|(_, flown)| *flown > finished).count() as u64;
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
                     let list = self.new_list().ok()?;
@@ -14865,10 +15175,13 @@ impl Host {
             };
             copy.reset();
             let list = &copy.list;
-            // Its card time under its own name; it goes with the
-            // submission made of it below (`crate::cardzones::layer`).
+            // Its card time under its own name; it goes with the submission made of it below.
             crate::cardzones::layer(list, false, "layer: the present's copy");
-            let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
+            let reads = if whole && !nr_wanted {
+                crate::barriers::ACCESS_COPY_SOURCE
+            } else {
+                crate::barriers::ACCESS_SHADER_RESOURCE
+            };
             let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
@@ -14876,6 +15189,48 @@ impl Host {
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
+            let mut nr_source: Option<ID3D12Resource> = None;
+            let mut nr_keep: Option<Box<dyn std::any::Any + Send>> = None;
+            if nr_wanted {
+                let guides = nr_inputs.as_ref().map(|inp| crate::dlssnr::Guides {
+                    depth: &inp.copies.depth,
+                    vectors: &inp.copies.vectors,
+                    render: inp.render,
+                    vectors_size: inp.vectors_size,
+                    vectors_scale: inp.vectors_scale,
+                    depth_inverted: inp.depth_inverted,
+                    reset: inp.reset,
+                });
+                let nr_hudless = if over.is_empty() { hudless.as_ref() } else { None };
+                if let Some(h) = nr_hudless {
+                    list.ResourceBarrier(&[transition(
+                        h,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    )]);
+                }
+                let (bare_in, with_hud_in) = match nr_hudless {
+                    Some(h) => (h, Some(texture)),
+                    None => (texture, None),
+                };
+                if let Some(applied) =
+                    crate::dlssnr::apply(self, list, [own.0, own.1], format, bare_in, with_hud_in, guides.as_ref())
+                {
+                    nr_source = Some(applied.with_hud.unwrap_or(applied.bare));
+                    nr_keep = Some(Box::new((
+                        applied.keep_alive,
+                        nr_inputs.as_ref().map(|i| i.copies.clone()),
+                        hudless.clone(),
+                    )));
+                }
+                if let Some(h) = nr_hudless {
+                    list.ResourceBarrier(&[transition(
+                        h,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    )]);
+                }
+            }
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
             let drawn = !whole || !over.is_empty();
@@ -14886,12 +15241,48 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                if let Some(ref src) = nr_source {
+                    list.ResourceBarrier(&[transition(
+                        src,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                    list.CopyResource(&back, src);
+                    list.ResourceBarrier(&[transition(
+                        src,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    )]);
+                } else {
+                    list.CopyResource(&back, texture);
+                }
+            }
+            if let Some(xefg) = p.xefg.as_ref() {
+                use crate::dlssfg::XefgHudless;
+                let stretched = u64::from(own.0) * u64::from(height) != u64::from(own.1) * u64::from(width);
+                let hudless_tag = hudless_xefg
+                    .filter(|texture| {
+                        let desc = texture.GetDesc();
+                        whole && desc.Width == u64::from(width) && desc.Height == height && desc.Format == format
+                    })
+                    .map(XefgHudless::Captured)
+                    .or_else(|| {
+                        (!over.is_empty()).then_some(XefgHudless::BeforeSeparatePlanes(&back))
+                    });
+                crate::dlssfg::tag_xefg(
+                    &mut xefg.lock().unwrap_or_else(|e| e.into_inner()),
+                    copy,
+                    frame,
+                    [width, height],
+                    read_now || stretched,
+                    hudless_tag,
+                );
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
-                    crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                    let src = nr_source.as_ref().unwrap_or(texture);
+                    crate::planes::record(self, list, &back, [width, height], format, src, format, false);
                 }
                 for plane in &over {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
@@ -14939,6 +15330,11 @@ impl Host {
                 // Until the list that copies from it has run.
                 retire(panel);
             }
+            if let Some(keep) = nr_keep
+                && flown != 0
+            {
+                p.retiring_nr.push((flown, keep));
+            }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
@@ -14946,22 +15342,34 @@ impl Host {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 let (interval, flags) = present_parameters();
-                let chain = p.swap_chain.clone();
+                let chain = swap_chain.clone();
                 let hwnd = p.hwnd;
                 let size = [width, height];
                 let sent_frame = reflex.frame();
-                // Return to title rendering before DXGI can need its window
-                // messages. A dedicated executor also keeps Present's driver
-                // wait off the window owner, which records/submits title work.
-                // The pending result still protects the current back buffer:
-                // no next copy or mode/resize job can overtake this Present.
+                // Streamline never enters dlssfg::present; tag HUD-less drained above
+                // (multi-plane presents skip the colour without UI).
+                let hudless_sl = if streamline && over.is_empty() { hudless } else { None };
+                let xefg = p.xefg.clone();
                 match window_call::post_present(hwnd, move || {
                     let start = present_times::begin(called);
-                    if streamline { crate::slfg::before_present(sent_frame, size); }
-                    reflex.begin();
-                    let result = chain.Present(interval, flags);
-                    drop(reflex);
-                    if streamline { crate::slfg::after_present(); }
+                    let result = if let Some(xefg) = xefg.as_ref() {
+                        let mut xefg = xefg.lock().unwrap_or_else(|e| e.into_inner());
+                        xefg.present_starting();
+                        let mut result = chain.Present(interval, flags);
+                        if flags == DXGI_PRESENT_ALLOW_TEARING && result == DXGI_ERROR_INVALID_CALL {
+                            result = chain.Present(0, DXGI_PRESENT(0));
+                        }
+                        let generated = xefg.presented(result.is_ok());
+                        crate::overlay::perf::presented_many(u64::from(generated));
+                        result
+                    } else {
+                        if streamline { crate::slfg::before_present(sent_frame, size, hudless_sl); }
+                        reflex.begin();
+                        let result = chain.Present(interval, flags);
+                        drop(reflex);
+                        if streamline { crate::slfg::after_present(); }
+                        result
+                    };
                     let completed = present_times::end(start);
                     WindowCallResult::Presented { result, elapsed: called.elapsed(), completed, flown, air }
                 }) {
@@ -15002,6 +15410,7 @@ impl Host {
                 )
             });
             TEARING.store(asked.is_ok() && tearing.as_bool(), Ordering::Relaxed);
+            OUTPUT_SIZE.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
@@ -15016,25 +15425,41 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            // With Streamline's frame generation: through its factory proxy
-            // and on its queue proxy, so the swap chain is its proxy.
-            let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
-                proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
-            });
-            let swap_chain = match proxied {
-                Some(Ok(swap_chain)) => {
-                    crate::slfg::swap_chain_made(true, None);
-                    swap_chain
-                }
-                Some(Err(e)) => {
-                    crate::slfg::swap_chain_made(false, Some(&e));
-                    factory
-                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                        .cast::<IDXGISwapChain3>()?
-                }
-                None => factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?,
+            // Finish fallible list setup before creating a proxy that would need retirement.
+            let copy = self.new_list()?;
+            copy.close();
+            let queue = &self.queues[crate::queues::GRAPHICS];
+            let requested_xefg = crate::dlssfg::xefg_requested();
+            let xefg_created = if requested_xefg {
+                crate::xefg::Presentation::create(&factory, &self.device, queue, hwnd, &desc, self.is_amd() && !on_wine())
+            } else {
+                None
+            };
+            let (swap_chain, xefg) = if let Some((chain, presenter)) = xefg_created {
+                (chain, Some(std::sync::Arc::new(std::sync::Mutex::new(presenter))))
+            } else {
+                // With Streamline's frame generation: through its factory proxy
+                // and on its queue proxy, so the swap chain is its proxy.
+                let proxied = if requested_xefg { None } else { crate::slfg::swap_chain_factory(&factory) };
+                let proxied = proxied.map(|(proxy, queue)| {
+                    proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
+                });
+                let swap_chain = match proxied {
+                    Some(Ok(swap_chain)) => {
+                        crate::slfg::swap_chain_made(true, None);
+                        swap_chain
+                    }
+                    Some(Err(e)) => {
+                        crate::slfg::swap_chain_made(false, Some(&e));
+                        factory
+                            .CreateSwapChainForHwnd(queue, hwnd, &desc, None, None)?
+                            .cast::<IDXGISwapChain3>()?
+                    }
+                    None => factory
+                        .CreateSwapChainForHwnd(queue, hwnd, &desc, None, None)?
+                        .cast::<IDXGISwapChain3>()?,
+                };
+                (swap_chain, None)
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // Own Alt+Enter so exclusive transitions always drain FG and
@@ -15064,8 +15489,6 @@ impl Host {
             {
                 set_display_mode(mode);
             }
-            let copy = self.new_list()?;
-            copy.close();
             tracing::info!(
                 width,
                 height,
@@ -15075,12 +15498,14 @@ impl Host {
             );
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
-                swap_chain,
+                swap_chain: Some(swap_chain),
+                xefg,
                 width,
                 height,
                 format,
                 copy,
                 ahead: Vec::new(),
+                retiring_nr: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
                 display_request: 0,
@@ -16821,6 +17246,7 @@ pub(crate) mod pix_test_support {
             card_reads: Mutex::default(),
             repeat: std::sync::atomic::AtomicU8::new(0),
             hudless: std::sync::atomic::AtomicU64::new(0),
+            anr_inputs: std::sync::atomic::AtomicBool::new(false),
             card_fills: Mutex::default(),
             card_declared: Mutex::default(),
             card_closed: Mutex::default(),

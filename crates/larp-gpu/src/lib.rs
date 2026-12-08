@@ -20,6 +20,8 @@ pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+/// Apex Neural Rendering's frame generation, through its own D3D12 provider.
+mod anrfg;
 mod askwhy;
 mod texheap;
 mod barriers;
@@ -50,14 +52,22 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+/// Ray Reconstruction readiness (not wired; see `dlssrr` + RR gate doc).
+pub mod dlssrr;
+/// Opt-in DLSS 5 Neural Rendering (NGX Feature 18; needs `nvngx_dlssnr.dll` or driver).
+pub mod dlssnr;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
 pub mod mfg;
 pub mod slfg;
+pub mod slsr;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
+mod mako;
 mod mvfg;
+/// Intel XeSS frame generation through a proxy swap chain (user-supplied SDK DLLs).
+mod xefg;
 pub mod capture;
 pub mod console;
 pub mod copyback;

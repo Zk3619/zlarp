@@ -87,6 +87,20 @@ impl Opt {
     /// When a change takes effect in this run. One of the layer's own
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
+        self.when_value(live, self.wanted)
+    }
+
+    fn when_value(&self, live: bool, candidate: Pick) -> When {
+        if self.def.target == Target::FrameGenerator {
+            let is_xefg = |pick: Pick| {
+                pick.is_some_and(|choice| {
+                    matches!(choice, Selection::Preset(i) if self.def.choices[i].text == "xefg")
+                })
+            };
+            if is_xefg(candidate) != is_xefg(self.running) {
+                return When::Start("switching to or from XeFG changes the swap chain");
+            }
+        }
         match self.def.when {
             _ if matches!(self.def.target, Target::OutputSize { .. }) => {
                 let desired = self.wanted.map(|i| i.value(self.def)).or(self.title).map(size_of);
@@ -398,6 +412,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" => Some(2.0),
             "3" => Some(3.0),
             "4" if s.target == Target::FrameGenerator => Some(4.0),
+            "5" if s.target == Target::FrameGenerator => Some(5.0),
+            "6" if s.target == Target::FrameGenerator => Some(6.0),
+            "7" if s.target == Target::FrameGenerator => Some(7.0),
+            t if s.target == Target::FrameGenerator && t.eq_ignore_ascii_case("xess") => Some(6.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -420,6 +438,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "4" => Some(3.0),
             "5" => Some(4.0),
             "6" => Some(5.0),
+            t if t.eq_ignore_ascii_case("dynamic") || t.eq_ignore_ascii_case("auto") => Some(-1.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`) or shorthand (`1440p`).
@@ -434,11 +453,52 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::NvapiCvv => match text.trim().to_ascii_lowercase().as_str() {
+        Target::NvapiCvv | Target::DlssNr | Target::DlssNrAutoMask => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
         },
+        Target::DlssNrPreset => larp_gpu::dlssnr::config::Preset::parse(&text).map(|p| p as u32 as f64),
+        Target::DlssNrStyle => larp_gpu::dlssnr::config::Style::parse(&text).map(|s| s as u32 as f64),
+        Target::DlssNrIntensity | Target::DlssNrLocalTone | Target::DlssNrLocalStructure => {
+            let trimmed = text.trim();
+            if let Some(pct) = trimmed.strip_suffix('%') {
+                pct.trim().parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 2.0))
+            } else {
+                trimmed.parse::<f64>().ok().map(|v| v.clamp(0.0, 2.0))
+            }
+        }
+        Target::DlssNrMix => {
+            let trimmed = text.trim();
+            if let Some(pct) = trimmed.strip_suffix('%') {
+                pct.trim().parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
+            } else {
+                trimmed.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0))
+            }
+        }
+        Target::DlssNrSplit => {
+            let trimmed = text.trim();
+            if trimmed.eq_ignore_ascii_case("off") {
+                Some(0.0)
+            } else if let Some(pct) = trimmed.strip_suffix('%') {
+                pct.trim().parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
+            } else {
+                trimmed.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0))
+            }
+        }
+        Target::DlssNrSkinStructure => {
+            let trimmed = text.trim();
+            if trimmed.eq_ignore_ascii_case("follow") || trimmed.eq_ignore_ascii_case("auto") {
+                Some(-1.0)
+            } else {
+                trimmed.parse::<f64>().ok().map(|v| if v < 0.0 { -1.0 } else { v.clamp(0.0, 1.0) })
+            }
+        }
+        Target::DlssNrMaskBlend => larp_gpu::dlssnr::config::MaskBlend::parse(&text).map(|m| m as u32 as f64),
+        Target::DlssNrPasses => text.trim().trim_end_matches('x').parse::<u32>().ok().map(|n| n.clamp(1, 2) as f64),
+        Target::DlssNrBlend => larp_gpu::dlssnr::config::BlendMode::parse(&text).map(|m| m as u32 as f64),
+        Target::DlssNrDepth => larp_gpu::dlssnr::config::DepthMode::parse(&text).map(|m| m as u32 as f64),
+        Target::DlssNrMvec => larp_gpu::dlssnr::config::MvecMode::parse(&text).map(|m| m as u32 as f64),
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -466,15 +526,26 @@ fn env(s: &Setting) -> Option<(String, f64)> {
 /// while the title runs (`None`: its default); nothing for the others.
 fn ours(target: Target, value: Option<f64>) {
     use larp_gpu::reflex::{self, Mode};
+    let nr = larp_gpu::dlssnr::config::Config::default();
     match target {
         Target::Reflex => reflex::set(match value {
             Some(0.0) => Mode::Off,
             Some(2.0) => Mode::Boost,
             _ => Mode::On,
         }),
-        Target::FrameGeneration => {
-            larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
-        }
+        Target::FrameGeneration => match value {
+            Some(v) if v < 0.0 => {
+                let fps = std::env::var("LARP_DYNAMIC_MFG_FPS")
+                    .ok()
+                    .and_then(|t| t.trim().parse::<f32>().ok())
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .unwrap_or(0.0);
+                larp_gpu::dlssfg::ask_dynamic(fps);
+            }
+            other => {
+                larp_gpu::dlssfg::ask(other.unwrap_or(0.0) as u32);
+            }
+        },
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
@@ -485,6 +556,25 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::DlssNr => larp_gpu::dlssnr::ask_enabled(value.is_some_and(|v| v >= 0.5)),
+        Target::DlssNrPreset => larp_gpu::dlssnr::ask_preset(value.map_or(nr.preset as u32, |v| v as u32)),
+        Target::DlssNrStyle => larp_gpu::dlssnr::ask_style(value.map_or(nr.style as u32, |v| v as u32)),
+        Target::DlssNrIntensity => larp_gpu::dlssnr::ask_intensity(value.unwrap_or(f64::from(nr.intensity))),
+        Target::DlssNrLocalTone => larp_gpu::dlssnr::ask_local_tone(value.unwrap_or(f64::from(nr.local_tone))),
+        Target::DlssNrLocalStructure => {
+            larp_gpu::dlssnr::ask_local_structure(value.unwrap_or(f64::from(nr.local_structure)))
+        }
+        Target::DlssNrAutoMask => larp_gpu::dlssnr::ask_auto_mask(value.map_or(nr.auto_mask, |v| v >= 0.5)),
+        Target::DlssNrSkinStructure => {
+            larp_gpu::dlssnr::ask_skin_structure(value.unwrap_or(f64::from(nr.skin_structure)))
+        }
+        Target::DlssNrMaskBlend => larp_gpu::dlssnr::ask_mask_blend(value.map_or(nr.mask_blend as u32, |v| v as u32)),
+        Target::DlssNrPasses => larp_gpu::dlssnr::ask_passes(value.map_or(nr.passes, |v| v as u32)),
+        Target::DlssNrBlend => larp_gpu::dlssnr::ask_blend_mode(value.map_or(nr.blend_mode as u32, |v| v as u32)),
+        Target::DlssNrMix => larp_gpu::dlssnr::ask_mix_amount(value.unwrap_or(f64::from(nr.mix_amount))),
+        Target::DlssNrDepth => larp_gpu::dlssnr::ask_depth_mode(value.map_or(nr.depth_mode as u32, |v| v as u32)),
+        Target::DlssNrMvec => larp_gpu::dlssnr::ask_mvec_mode(value.map_or(nr.mvec_mode as u32, |v| v as u32)),
+        Target::DlssNrSplit => larp_gpu::dlssnr::ask_compare_split(value.unwrap_or(f64::from(nr.compare_split))),
         Target::WindowTopmost => larp_gpu::set_window_topmost(value == Some(1.0)),
         Target::BlockIme => crate::modules::lifecycle::set_block_ime(value != Some(0.0)),
         // Applied before imports are bound; F10 changes are for the next run.
@@ -527,6 +617,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
+        "dynamic" => Some("menu.choice.dynamic"),
         "centered" => Some("menu.choice.centered"),
         "screen edges" => Some("menu.choice.screen_edges"),
         _ => None,
@@ -540,13 +631,40 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
-        Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
+        Target::Upscaler | Target::UpscalerScale => {
+            let mut said = larp_gpu::dlss::status();
+            for extra in [larp_gpu::dlssrr::status(), larp_gpu::dlssnr::status()] {
+                if extra.is_empty() {
+                    continue;
+                }
+                if !said.is_empty() {
+                    said.push(' ');
+                }
+                said.push_str(&extra);
+            }
+            said
+        }
         Target::Sharpening => larp_gpu::sharpen::status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
+        Target::DlssNr
+        | Target::DlssNrPreset
+        | Target::DlssNrStyle
+        | Target::DlssNrIntensity
+        | Target::DlssNrLocalTone
+        | Target::DlssNrLocalStructure
+        | Target::DlssNrAutoMask
+        | Target::DlssNrSkinStructure
+        | Target::DlssNrMaskBlend
+        | Target::DlssNrPasses
+        | Target::DlssNrBlend
+        | Target::DlssNrMix
+        | Target::DlssNrDepth
+        | Target::DlssNrMvec
+        | Target::DlssNrSplit => larp_gpu::dlssnr::status(),
         Target::Language | Target::RecordingWorkers | Target::FirstPerson | Target::SkipIntro | Target::WindowTopmost | Target::BlockIme | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
@@ -851,6 +969,7 @@ pub fn load(path: PathBuf) {
         };
         println!("resolution     the title's output size this run: {given}");
     }
+        larp_gpu::dlssnr::set_settings_path(&path);
     *state() = Some(State {
         path,
         file,
@@ -1019,6 +1138,21 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::DlssNr
+            | Target::DlssNrPreset
+            | Target::DlssNrStyle
+            | Target::DlssNrIntensity
+            | Target::DlssNrLocalTone
+            | Target::DlssNrLocalStructure
+            | Target::DlssNrAutoMask
+            | Target::DlssNrSkinStructure
+            | Target::DlssNrMaskBlend
+            | Target::DlssNrPasses
+            | Target::DlssNrBlend
+            | Target::DlssNrMix
+            | Target::DlssNrDepth
+            | Target::DlssNrMvec
+            | Target::DlssNrSplit
             | Target::SkipIntro
             | Target::WindowTopmost
             | Target::BlockIme
@@ -1055,6 +1189,21 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::DlssNr
+            | Target::DlssNrPreset
+            | Target::DlssNrStyle
+            | Target::DlssNrIntensity
+            | Target::DlssNrLocalTone
+            | Target::DlssNrLocalStructure
+            | Target::DlssNrAutoMask
+            | Target::DlssNrSkinStructure
+            | Target::DlssNrMaskBlend
+            | Target::DlssNrPasses
+            | Target::DlssNrBlend
+            | Target::DlssNrMix
+            | Target::DlssNrDepth
+            | Target::DlssNrMvec
+            | Target::DlssNrSplit
             | Target::Language
             | Target::SkipIntro
             | Target::WindowTopmost
@@ -1330,6 +1479,21 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_to_or_from_xefg_requires_a_restart() {
+        let def = SETTINGS.iter().find(|s| s.target == Target::FrameGenerator).unwrap();
+        let fsr = def.choices.iter().position(|choice| choice.text == "fsr").map(Selection::Preset);
+        let xefg = def.choices.iter().position(|choice| choice.text == "xefg").map(Selection::Preset);
+        assert!(fsr.is_some() && xefg.is_some());
+        let mut opt = Opt { def, wanted: xefg, running: fsr, queued: None, title: None, env: None };
+        assert!(matches!(opt.when(true), When::Start(_)));
+        assert_eq!(opt.when_value(true, fsr), When::Now);
+        opt.running = xefg;
+        assert_eq!(opt.when(true), When::Now);
+        assert!(matches!(opt.when_value(true, fsr), When::Start(_)));
+        assert!(matches!(opt.when_value(true, None), When::Start(_)));
+    }
 
     fn resolution_opt() -> Opt {
         Opt {

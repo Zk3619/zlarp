@@ -134,8 +134,16 @@ class GitHub:
             headers["Content-Type"] = "application/json"
             body = json.dumps(data).encode("utf-8") if data is not None else None
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
-        with self.opener.open(request, timeout=240) as response:
-            return json.load(response) if response.status != 204 else None
+        try:
+            with self.opener.open(request, timeout=240) as response:
+                return json.load(response) if response.status != 204 else None
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")
+            try:
+                message = json.loads(detail).get("message", detail)
+            except json.JSONDecodeError:
+                message = detail or error.reason
+            raise ValueError(f"GitHub API {error.code} {method} {parsed.path}: {message}") from error
 
     def assets(self, release_id):
         result = []
@@ -155,7 +163,14 @@ def asset_matches(asset, path, digest):
 
 def publish(client, version, paths, digests, commit, publish_now=False, notes=None):
     tag = "v" + version
-    ref = client.request("/git/ref/tags/" + tag)
+    try:
+        ref = client.request("/git/ref/tags/" + tag)
+    except ValueError as error:
+        if " 404 " not in str(error):
+            raise
+        raise ValueError(
+            f"Remote tag {tag} is missing; push it to package source {commit} before uploading"
+        ) from error
     obj = ref["object"]
     while obj["type"] == "tag":
         obj = client.request("/git/tags/" + obj["sha"])["object"]

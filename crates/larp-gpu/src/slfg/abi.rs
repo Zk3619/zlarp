@@ -63,9 +63,20 @@ pub const SDK_VERSION: u64 = (2 << 48) | (14 << 32) | (16 << 16) | 0xfedc;
 
 // Features (`sl::Feature`).
 pub const FEATURE_DLSS: u32 = 0;
+
+// `sl::DLSSMode`.
+pub const DLSS_MODE_OFF: u32 = 0;
+pub const DLSS_MODE_MAX_PERF: u32 = 1;
+pub const DLSS_MODE_BALANCED: u32 = 2;
+pub const DLSS_MODE_MAX_QUALITY: u32 = 3;
+pub const DLSS_MODE_ULTRA_PERF: u32 = 4;
+pub const DLSS_MODE_ULTRA_QUALITY: u32 = 5;
+pub const DLSS_MODE_DLAA: u32 = 6;
 pub const FEATURE_REFLEX: u32 = 3;
 pub const FEATURE_PCL: u32 = 4;
 pub const FEATURE_DLSS_G: u32 = 1000;
+/// `sl::kFeatureDLSS_RR` (Ray Reconstruction / DLSSD). Not loaded unless RR is wired.
+pub const FEATURE_DLSS_RR: u32 = 1001;
 
 // Buffer types (`sl::BufferType`).
 pub const BUFFER_DEPTH: u32 = 0;
@@ -73,9 +84,21 @@ pub const BUFFER_MOTION_VECTORS: u32 = 1;
 pub const BUFFER_HUDLESS_COLOR: u32 = 2;
 pub const BUFFER_SCALING_INPUT_COLOR: u32 = 3;
 pub const BUFFER_SCALING_OUTPUT_COLOR: u32 = 4;
+pub const BUFFER_NORMALS: u32 = 5;
+pub const BUFFER_ROUGHNESS: u32 = 6;
+pub const BUFFER_ALBEDO: u32 = 7;
+pub const BUFFER_SPECULAR_ALBEDO: u32 = 8;
+pub const BUFFER_INDIRECT_ALBEDO: u32 = 9;
+pub const BUFFER_SPECULAR_MOTION_VECTORS: u32 = 10;
 pub const BUFFER_EXPOSURE: u32 = 13;
+/// Packed normals + roughness (DLSS-RR); pair with `DLSSDNormalRoughnessMode`.
+pub const BUFFER_NORMAL_ROUGHNESS: u32 = 14;
 pub const BUFFER_UI_COLOR_AND_ALPHA: u32 = 23;
 pub const BUFFER_BIAS_CURRENT_COLOR_HINT: u32 = 29;
+
+// `sl::DLSSDNormalRoughnessMode`.
+pub const DLSSD_NORMAL_ROUGHNESS_UNPACKED: u32 = 0;
+pub const DLSSD_NORMAL_ROUGHNESS_PACKED: u32 = 1;
 
 // `sl::ResourceType` (a char).
 pub const RESOURCE_TEX2D: u8 = 0;
@@ -127,6 +150,8 @@ pub const DLSS_DLAA: u32 = 6;
 // `sl::DLSSGMode`, `sl::DLSSGFlags`.
 pub const DLSSG_OFF: u32 = 0;
 pub const DLSSG_ON: u32 = 1;
+pub const DLSSG_AUTO: u32 = 2;
+pub const DLSSG_DYNAMIC: u32 = 3;
 pub const DLSSG_RETAIN_RESOURCES_WHEN_OFF: u32 = 1 << 3;
 
 // `sl::ReflexMode`.
@@ -134,13 +159,14 @@ pub const REFLEX_OFF: u32 = 0;
 pub const REFLEX_LOW_LATENCY: u32 = 1;
 pub const REFLEX_LOW_LATENCY_WITH_BOOST: u32 = 2;
 
-// `sl::PCLMarker`.
+// `sl::PCLMarker` (NVAPI latency marker numbering).
 pub const SIMULATION_START: u32 = 0;
 pub const SIMULATION_END: u32 = 1;
 pub const RENDER_SUBMIT_START: u32 = 2;
 pub const RENDER_SUBMIT_END: u32 = 3;
 pub const PRESENT_START: u32 = 4;
 pub const PRESENT_END: u32 = 5;
+pub const INPUT_SAMPLE: u32 = 6;
 
 /// `sl::Preferences` (version 1).
 #[repr(C)]
@@ -190,7 +216,7 @@ pub struct Resource {
 }
 
 impl Resource {
-    /// A 2D texture in host state `state`.
+    /// A 2D texture in host state `state` (metadata left zero until filled).
     pub fn texture(native: *mut c_void, state: u32) -> Self {
         Resource {
             base: BaseStructure::new(RESOURCE, 1),
@@ -210,6 +236,16 @@ impl Resource {
             internal_flags: 0,
             reserved: 0,
         }
+    }
+
+    /// Fill D3D12 2D texture metadata from a resource description (community #3140).
+    pub fn with_desc(mut self, width: u32, height: u32, native_format: u32, mip_levels: u32, array_layers: u32) -> Self {
+        self.width = width;
+        self.height = height;
+        self.native_format = native_format;
+        self.mip_levels = mip_levels.max(1);
+        self.array_layers = array_layers.max(1);
+        self
     }
 }
 

@@ -11,7 +11,7 @@
 - `release/`：生成发布包；不上传、不创建 Git 标签、不修改版本文件。
 - `tests/`：打包、运行目录集成验证；不启动游戏、不修改系统设置。
 
-`packaging/windows/runtime/` 纳入基础包的 11 个 DLL；`runtime-manifest.json`
+`packaging/windows/runtime/` 纳入基础包的 DLL（含 `bin/streamline` Streamline 插件）；`runtime-manifest.json`
 记录来源压缩包及逐文件哈希。维护库版本时替换 DLL，并更新清单中的
 `bytes` / `sha256` 和来源信息，打包会严格核验。基础包原有程序和着色器
 使用本仓库构建产物替代；配置、入口、README 由仓库统一维护。

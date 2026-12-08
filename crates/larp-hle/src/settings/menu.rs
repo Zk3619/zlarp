@@ -275,17 +275,40 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     if page == TAB_PICTURE {
         list.insert(0, DISPLAY_ROW);
         list.push(PRESET_ROW);
+        for key in CLASSIC_START_KEYS {
+            if let Some(i) = extra::start(key) {
+                list.push(start_row(i));
+            }
+        }
         list.push(STYLE_ROW);
         list.extend([IMPORT_ROW, EXPORT_ROW]);
     }
     list
 }
 
+/// Start options shown on the classic Picture page (new look has them in LAYOUT).
+/// `fg_preset` is omitted: official NGX/Streamline APIs cannot apply it.
+const CLASSIC_START_KEYS: &[&str] = &["dlss_preset", "sr_backend", "fg_backend", "mfg_unlocker"];
+
 /// The menu's style as a row of the classic panel (not one of the options).
 const IMPORT_ROW: usize = usize::MAX - 3;
 const EXPORT_ROW: usize = usize::MAX - 4;
 const STYLE_ROW: usize = usize::MAX;
 const DISPLAY_ROW: usize = usize::MAX - 1;
+/// Encodes a `STARTS` index as a classic-panel sentinel (`START_ROW_BASE - i`).
+const START_ROW_BASE: usize = usize::MAX - 32;
+
+fn start_row(i: usize) -> usize {
+    START_ROW_BASE - i
+}
+
+fn as_start_row(o: usize) -> Option<usize> {
+    if o > START_ROW_BASE {
+        return None;
+    }
+    let i = START_ROW_BASE - o;
+    (i < extra::STARTS.len()).then_some(i)
+}
 
 fn display_option() -> usize {
     extra::start("display_mode").expect("display mode option")
@@ -312,9 +335,16 @@ mod preset_tests {
         act_on(&mut s, CONFIRM);
         assert!(super::super::preset::active(&s.file));
         assert!(s.menu.edit.is_none());
-        act_on(&mut s, DOWN);
+        let page = on_page(&s, TAB_PICTURE);
+        let style = page.iter().position(|&i| i == STYLE_ROW).unwrap();
+        assert!(style > preset);
+        for _ in preset..style {
+            act_on(&mut s, DOWN);
+        }
         assert_eq!(on_page(&s, TAB_PICTURE)[s.menu.cursor[TAB_PICTURE]], STYLE_ROW);
-        act_on(&mut s, UP);
+        for _ in preset..style {
+            act_on(&mut s, UP);
+        }
         assert_eq!(s.menu.cursor[TAB_PICTURE], preset);
         act_on(&mut s, NEXT_PAGE);
         assert_eq!(s.menu.page, TAB_CONTROLS);
@@ -605,6 +635,9 @@ fn keep_cursor_in_view(s: &mut State) {
 }
 
 fn act_on(s: &mut State, act: u32) {
+    if super::look::act_on_mfg_ask(s, act) {
+        return;
+    }
     if !classic(s) {
         super::look::act_on(s, act);
         return;
@@ -630,16 +663,30 @@ fn act_on(s: &mut State, act: u32) {
         switch_style(s);
         return;
     }
-    if let Some(e) = s.menu.edit.filter(|_| o != STYLE_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW) {
-        let n = if o == DISPLAY_ROW { extra::STARTS[display_option()].values.len() } else { s.opts[o].def.choices.len() + 1 };
+    if let Some(e) = s.menu.edit.filter(|_| {
+        o != STYLE_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW
+    }) {
+        let start_i = if o == DISPLAY_ROW {
+            Some(display_option())
+        } else {
+            as_start_row(o)
+        };
+        let n = if let Some(i) = start_i {
+            extra::STARTS[i].values.len()
+        } else {
+            s.opts[o].def.choices.len() + 1
+        };
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
         } else if act & (DOWN | RIGHT) != 0 {
             s.menu.edit = Some((e + 1) % n);
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
-            if o == DISPLAY_ROW {
-                extra::set(s, display_option(), e);
+            if let Some(i) = start_i {
+                if super::look::ask_before_mfg(s, i, e) {
+                    return;
+                }
+                extra::set(s, i, e);
             } else {
                 change(s, o, pick(e));
             }
@@ -657,8 +704,13 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 && o != STYLE_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW {
-        let fixed = if o == DISPLAY_ROW {
-            extra::fixed(display_option()).then_some("LARP_DISPLAY_MODE")
+        let start_i = if o == DISPLAY_ROW {
+            Some(display_option())
+        } else {
+            as_start_row(o)
+        };
+        let fixed = if let Some(i) = start_i {
+            extra::fixed(i).then(|| extra::STARTS[i].first.unwrap_or("LARP_*"))
         } else {
             s.opts[o].def.env.filter(|_| s.opts[o].env.is_some())
         };
@@ -666,7 +718,13 @@ fn act_on(s: &mut State, act: u32) {
             Some(var) => {
                 s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
             }
-            None => s.menu.edit = Some(if o == DISPLAY_ROW { extra::current(s, display_option()) } else { index(s.opts[o].wanted) }),
+            None => {
+                s.menu.edit = Some(if let Some(i) = start_i {
+                    extra::current(s, i)
+                } else {
+                    index(s.opts[o].wanted)
+                })
+            }
         }
     } else if act & BACK != 0 {
         close(s);
@@ -1215,8 +1273,9 @@ fn show_controls(s: &State) {
 
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
+/// MFG Unlocker confirm uses the look overlay even while classic is selected.
 fn show(s: &State) {
-    if !classic(s) && super::look::show(s) {
+    if (!classic(s) || s.menu.look.ask_mfg) && super::look::show(s) {
         return;
     }
     show_classic(s);
@@ -1252,16 +1311,22 @@ fn show_classic(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        if o == DISPLAY_ROW {
-            let i = display_option();
+        if o == DISPLAY_ROW || as_start_row(o).is_some() {
+            let i = if o == DISPLAY_ROW {
+                display_option()
+            } else {
+                as_start_row(o).expect("start row")
+            };
             let fixed = extra::fixed(i);
             let choice = s.menu.edit.filter(|_| selected).unwrap_or_else(|| extra::current(s, i));
             let value = extra::name(extra::STARTS[i].values[choice].1);
             let value = if selected && s.menu.edit.is_some() { format!("< {value} >") } else { value.to_owned() };
+            let label_key = format!("look.start.{}.label", extra::STARTS[i].key);
+            let label = i18n::text(&label_key).to_owned();
             rows.push(row(
                 if selected { Band::Selected } else { Band::Plain },
                 vec![
-                    span(LABEL_AT, i18n::text("look.start.display_mode.label"), if selected { Tone::Heading } else { Tone::Text }),
+                    span(LABEL_AT, label, if selected { Tone::Heading } else { Tone::Text }),
                     span(VALUE_AT, value, if fixed { Tone::Fixed } else { Tone::Value }),
                     span(WHEN_AT, i18n::text(if fixed { "menu.when.env" } else { "menu.when.now" }), if fixed { Tone::Fixed } else { Tone::Now }),
                 ],
@@ -1332,13 +1397,34 @@ fn show_classic(s: &State) {
     rows.push(rule());
     let style_row = list.get(at) == Some(&STYLE_ROW);
     let display_row = list.get(at) == Some(&DISPLAY_ROW);
-    let selected = list.get(at).filter(|&&o| o != STYLE_ROW && o != DISPLAY_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW).map(|&o| &s.opts[o]);
+    let start_about = list.get(at).and_then(|&o| {
+        let i = if o == DISPLAY_ROW {
+            Some(display_option())
+        } else {
+            as_start_row(o)
+        }?;
+        Some(format!("look.start.{}.about", extra::STARTS[i].key))
+    });
+    let selected = list
+        .get(at)
+        .filter(|&&o| {
+            o != STYLE_ROW
+                && o != DISPLAY_ROW
+                && o != PRESET_ROW
+                && o != IMPORT_ROW
+                && o != EXPORT_ROW
+                && as_start_row(o).is_none()
+        })
+        .map(|&o| &s.opts[o]);
     let mut about = match selected {
         Some(o) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
         None if matches!(list.get(at), Some(&IMPORT_ROW) | Some(&EXPORT_ROW)) => wrap(super::share::help(), (COLUMNS - 2) as usize),
         None if list.get(at) == Some(&PRESET_ROW) => wrap(larp_core::i18n::text("look.start.graphics_preset.about"), (COLUMNS - 2) as usize),
         None if style_row => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
-        None if display_row => wrap(i18n::text("look.start.display_mode.about"), (COLUMNS - 2) as usize),
+        None if display_row || start_about.is_some() => {
+            let key = start_about.as_deref().unwrap_or("look.start.display_mode.about");
+            wrap(i18n::text(key), (COLUMNS - 2) as usize)
+        }
         None => Vec::new(),
     };
     about.resize(ABOUT_ROWS, String::new());
@@ -1367,7 +1453,9 @@ fn show_classic(s: &State) {
                 (file::when_localized(when), tone, running)
             }
         },
-        None if display_row => (file::when_localized(When::Now), Tone::Now, String::new()),
+        None if display_row || list.get(at).is_some_and(|&o| as_start_row(o).is_some()) => {
+            (file::when_localized(When::Now), Tone::Now, String::new())
+        }
         None => (String::new(), Tone::Dim, String::new()),
     };
     let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
@@ -1416,7 +1504,14 @@ mod translation_tests {
             path: dir.join("settings.ini"), file: file::File::parse(""), opts: Vec::new(),
             menu: Menu::default(), manager: None, live: true, applied: false,
         };
-        assert_eq!(on_page(&s, TAB_PICTURE), [DISPLAY_ROW, PRESET_ROW, STYLE_ROW, IMPORT_ROW, EXPORT_ROW]);
+        let page = on_page(&s, TAB_PICTURE);
+        assert_eq!(page.first(), Some(&DISPLAY_ROW));
+        assert!(page.contains(&PRESET_ROW));
+        for key in CLASSIC_START_KEYS {
+            let i = extra::start(key).expect(key);
+            assert!(page.contains(&start_row(i)), "{key}");
+        }
+        assert!(page.windows(3).any(|w| w == [STYLE_ROW, IMPORT_ROW, EXPORT_ROW]));
         assert_eq!(extra::current(&s, display_option()), 0);
         act_on(&mut s, CONFIRM);
         act_on(&mut s, DOWN);

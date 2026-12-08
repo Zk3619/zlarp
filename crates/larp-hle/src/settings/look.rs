@@ -30,6 +30,8 @@ pub(super) struct Place {
     row: Vec<usize>,
     /// Asking whether to reset the tab's options to their defaults.
     ask_reset: bool,
+    /// Asking whether to enable MFG Unlocker (next start).
+    pub(super) ask_mfg: bool,
     /// Choosing a value of the row from its list (Enter opened it): the
     /// value the cursor is on.
     pub(super) choosing: Option<usize>,
@@ -106,13 +108,40 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["+graphics_preset", "upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
+            ("look.section.upscaler", &[
+                "+graphics_preset",
+                "upscaler",
+                "scaling_mode",
+                "upscaler_mode",
+                "upscaler_sharpening",
+                "+dlss_preset",
+                "+sr_backend",
+            ]),
             ("look.section.detail", &["taa", "texture_detail"]),
+        ],
+    ),
+    (
+        "look.tab.dlss5",
+        &[
+            ("look.section.dlss5_core", &["dlss_nr", "dlss_nr_preset", "dlss_nr_style", "dlss_nr_passes", "dlss_nr_split"]),
+            (
+                "look.section.dlss5_appearance",
+                &[
+                    "dlss_nr_intensity",
+                    "dlss_nr_local_tone",
+                    "dlss_nr_local_structure",
+                    "dlss_nr_auto_mask",
+                    "dlss_nr_skin_structure",
+                    "dlss_nr_mask_blend",
+                ],
+            ),
+            ("look.section.dlss5_guides", &["dlss_nr_blend", "dlss_nr_mix", "dlss_nr_depth", "dlss_nr_mvec"]),
         ],
     ),
     (
         "look.tab.frames",
         &[
+            // `fg_preset` stays in STARTS/env for diagnostics; official APIs cannot apply it.
             ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
             ("look.section.compat", &["+mfg_unlocker"]),
             ("look.section.latency", &["reflex"]),
@@ -279,6 +308,9 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         }
         Item::Start(i) => {
             if super::extra::current(s, i) != to {
+                if ask_before_mfg(s, i, to) {
+                    return;
+                }
                 super::extra::set(s, i, to);
             }
         }
@@ -295,6 +327,34 @@ fn set_to(s: &mut State, item: Item, to: usize) {
     }
 }
 
+/// Enabling MFG Unlocker asks first (#2686); returns true when the change is pending.
+pub(super) fn ask_before_mfg(s: &mut State, i: usize, to: usize) -> bool {
+    if super::extra::is_mfg_unlocker(i) && to == super::extra::ON && super::extra::current(s, i) != super::extra::ON {
+        s.menu.look.ask_mfg = true;
+        true
+    } else {
+        false
+    }
+}
+
+/// Confirm or cancel a pending MFG Unlocker enable (shared by new look and classic).
+pub(super) fn act_on_mfg_ask(s: &mut State, act: u32) -> bool {
+    if !s.menu.look.ask_mfg {
+        return false;
+    }
+    if act & CONFIRM != 0 {
+        if let Some(i) = super::extra::start("mfg_unlocker") {
+            super::extra::set(s, i, super::extra::ON);
+        }
+        s.menu.look.ask_mfg = false;
+        s.menu.note = None;
+    } else if act & BACK != 0 {
+        s.menu.look.ask_mfg = false;
+        s.menu.note = None;
+    }
+    true
+}
+
 /// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
     let tabs = tabs(s);
@@ -306,6 +366,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
     s.menu.note = None;
+    if act_on_mfg_ask(s, act) {
+        return;
+    }
     // Reset the tab? Yes or no, nothing else.
     if s.menu.look.ask_reset {
         if act & CONFIRM != 0 {
@@ -428,6 +491,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
                 let to = if act & RESET != 0 { super::extra::default(i) } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                if ask_before_mfg(s, i, to) {
+                    return;
+                }
                 super::extra::set(s, i, to);
             }
             Some(Item::See) => {
@@ -500,6 +566,7 @@ struct View {
     foot_note: Option<String>,
     pad: bool,
     ask_reset: bool,
+    ask_mfg: bool,
     see: u8,
     /// The text's own scale (letters and button prompts, not the layout).
     text: f32,
@@ -513,6 +580,8 @@ struct Words {
     buttons: [(String, char); 5],
     reset_title: String,
     reset_text: String,
+    mfg_title: String,
+    mfg_text: String,
     yes: String,
     no: String,
 }
@@ -839,6 +908,7 @@ fn view(s: &State) -> View {
         foot_note,
         pad: s.menu.look.pad,
         ask_reset: s.menu.look.ask_reset,
+        ask_mfg: s.menu.look.ask_mfg,
         see: menu::see(s),
         text: text_size(s).2,
         words: Words {
@@ -852,6 +922,8 @@ fn view(s: &State) -> View {
             ],
             reset_title: upper(t("look.reset.title"), chinese),
             reset_text: t("look.reset.text").to_owned(),
+            mfg_title: upper(t("look.mfg_unlocker.title"), chinese),
+            mfg_text: t("look.mfg_unlocker.text").to_owned(),
             yes: upper(t("look.reset.yes"), chinese),
             no: upper(t("look.reset.no"), chinese),
         },
@@ -1678,19 +1750,24 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         c.text(geo.x(33.0), mid, &note, f, PINK);
     }
 
-    // Reset the tab? Over all of it.
-    if v.ask_reset {
+    // Confirm overlay (reset tab or enable MFG Unlocker).
+    if v.ask_reset || v.ask_mfg {
+        let (title, text) = if v.ask_mfg {
+            (&v.words.mfg_title, &v.words.mfg_text)
+        } else {
+            (&v.words.reset_title, &v.words.reset_text)
+        };
         c.rect(0.0, 0.0, w as f32, h as f32, (0x72, 0x3A, 0x60), 1.0, true);
         let big = (HEAD_FACE, geo.px(80.0), 400);
         let mut yy = 448.0;
-        for l in c.wrap(&v.words.reset_title, big, geo.s(900.0)) {
+        for l in c.wrap(title, big, geo.s(900.0)) {
             c.text(geo.x(480.0), geo.y(yy), &l, big, WHITE);
             yy += 86.0;
         }
         let ly = yy - 86.0 + 53.0;
         c.gradient(geo.x(480.0), geo.y(ly), geo.x(1130.0), geo.y(ly) + geo.s(2.0).max(1.0), PINK, mix_rgb(PINK, (0x72, 0x3A, 0x60), 0.8));
         let mut ty = ly + 45.0;
-        for l in c.wrap(&v.words.reset_text, help_font, geo.s(620.0)) {
+        for l in c.wrap(text, help_font, geo.s(620.0)) {
             c.text(geo.x(480.0), geo.y(ty), &l, help_font, WHITE);
             ty += 39.0;
         }
@@ -1730,6 +1807,9 @@ mod tests {
                 }
             }
         }
+        for key in ["look.mfg_unlocker.title", "look.mfg_unlocker.text", "look.reset.title", "look.reset.text"] {
+            require(key);
+        }
     }
 
     #[test]
@@ -1742,7 +1822,7 @@ mod tests {
         assert_eq!(untested_tab("lighting_quality"), 0);
     }
 
-    fn sample(ask_reset: bool) -> View {
+    fn sample(ask_reset: bool, ask_mfg: bool) -> View {
         let row = |label: &str, control| Line::Row {
             label: label.into(),
             value: "b".into(),
@@ -1766,6 +1846,7 @@ mod tests {
             foot_note: Some("pending".into()),
             pad: false,
             ask_reset,
+            ask_mfg,
             see: 20,
             text: 1.0,
             words: Words {
@@ -1773,6 +1854,8 @@ mod tests {
                 buttons: [('Y', "RESET ALL"), ('X', "RESET"), ('T', "TAB"), ('A', "SELECT"), ('B', "BACK")].map(|(k, w)| (w.to_owned(), k)),
                 reset_title: "RESET?".into(),
                 reset_text: "text".into(),
+                mfg_title: "ENABLE MFG?".into(),
+                mfg_text: "unlocker warning".into(),
                 yes: "YES".into(),
                 no: "NO".into(),
             },
@@ -1781,13 +1864,13 @@ mod tests {
 
     #[test]
     fn paints() {
-        for ask in [false, true] {
-            let (w, h, px) = paint(&sample(ask), 1280, 720).expect("painted");
+        for (ask_reset, ask_mfg) in [(false, false), (true, false), (false, true)] {
+            let (w, h, px) = paint(&sample(ask_reset, ask_mfg), 1280, 720).expect("painted");
             assert_eq!(px.len(), (w * h) as usize);
             assert!(px.iter().any(|p| p[3] == 255));
         }
         // The background is see-through.
-        let (_, _, px) = paint(&sample(false), 1280, 720).unwrap();
+        let (_, _, px) = paint(&sample(false, false), 1280, 720).unwrap();
         assert!(px.iter().any(|p| p[3] == 204));
     }
 
@@ -1796,7 +1879,7 @@ mod tests {
     #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
     fn look_picture() {
         let Some(path) = std::env::var_os("LARP_MENU_SHOT") else { return };
-        let (w, h, px) = paint(&sample(false), 1920, 1080).unwrap();
+        let (w, h, px) = paint(&sample(false, false), 1920, 1080).unwrap();
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
         for p in px {
             ppm.extend_from_slice(&p[..3]);

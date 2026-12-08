@@ -1,6 +1,7 @@
 //! Native mod DLL/ASI loader and MFG Unlocker loader for `larp`.
 //!
-//! - `LARP_MFG_UNLOCKER=1` (or `true`/`on`) or `LARP_MFG_UNLOCKER_DLL=<path>`: enables the
+//! - `LARP_MFG_UNLOCKER=1` (or `true`/`on`) or `LARP_MFG_UNLOCKER_DLL=<path>` (unless
+//!   `LARP_MFG_UNLOCKER=0`/`false`/`off`, which wins over the path): enables the
 //!   built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada / RTX 50 Blackwell) and also loads
 //!   an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) before the D3D12 device or
 //!   Streamline initializes when present (for RTX 30/20-series GPUs). When an external unlocker
@@ -40,9 +41,25 @@ fn load_library(_path: &Path) -> Result<(), u32> {
 
 /// Whether MFG Unlocker is asked for: `LARP_MFG_UNLOCKER=1`/`true`/`on` (the
 /// environment's, or the settings menu's start option) or
-/// `LARP_MFG_UNLOCKER_DLL`.
+/// `LARP_MFG_UNLOCKER_DLL`, unless `LARP_MFG_UNLOCKER` says off.
 fn mfg_asked() -> bool {
-    std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()) || larp_hle::mfg::enabled()
+    mfg_asked_by(
+        std::env::var("LARP_MFG_UNLOCKER").ok().as_deref(),
+        std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()),
+    )
+}
+
+/// [`mfg_asked`] from the value of `LARP_MFG_UNLOCKER` (`switch`) and whether
+/// `LARP_MFG_UNLOCKER_DLL` names a file (`dll_named`). An explicit off
+/// (`0`, `false`, `off`) wins over the path: a launcher can keep the path set
+/// and turn the unlocker off with the switch alone.
+fn mfg_asked_by(switch: Option<&str>, dll_named: bool) -> bool {
+    let switch = switch.map(|v| v.trim().to_ascii_lowercase());
+    match switch.as_deref() {
+        Some("0" | "false" | "off") => false,
+        Some("1" | "true" | "on") => true,
+        _ => dll_named,
+    }
 }
 
 /// Where an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) is
@@ -152,11 +169,7 @@ fn fg_warning(missing: Missing, streamline: Option<&larp_hle::slfg::MissingFile>
              backend, where the unlocker refuses DLSS frame generation",
             folders(searched)
         ));
-        lines.push(
-            "put sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll and sl.pcl.dll in the streamline \
-             folder beside larp.exe, or set LARP_STREAMLINE_DIR to their folder"
-                .to_owned(),
-        );
+        lines.push(larp_core::i18n::text("mods.mfg.streamline_put").to_owned());
     }
     lines.join("\n  ")
 }
@@ -165,6 +178,19 @@ fn fg_warning(missing: Missing, streamline: Option<&larp_hle::slfg::MissingFile>
 fn use_builtin_unlocker(has_dll: bool, explicit_dll: bool, arch: larp_hle::mfg::Arch) -> bool {
     !has_dll && !explicit_dll
         && matches!(arch, larp_hle::mfg::Arch::Ada | larp_hle::mfg::Arch::Blackwell)
+}
+
+/// Whether the DLSSG-SM86 proxy (`version.dll` with its `dlssg_sm86.ini`) is
+/// in `dir` and not switched off by `Enabled=0`.
+fn sm86_proxy_in(dir: &Path) -> bool {
+    dir.join("version.dll").is_file()
+        && std::fs::read_to_string(dir.join("dlssg_sm86.ini")).is_ok_and(|ini| {
+            !ini.lines().any(|line| {
+                line.replace(' ', "")
+                    .trim_end()
+                    .eq_ignore_ascii_case("Enabled=0")
+            })
+        })
 }
 
 /// Loads external MFG Unlocker before D3D12 / Streamline initialization when
@@ -177,14 +203,30 @@ pub fn load_mfg() {
     let searched = mfg_candidates();
     let dll = searched.iter().find(|p| p.is_file()).cloned();
     let explicit_dll = std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty());
-    if use_builtin_unlocker(dll.is_some(), explicit_dll, larp_hle::mfg::arch()) {
+    let arch = larp_hle::mfg::arch();
+    if use_builtin_unlocker(dll.is_some(), explicit_dll, arch) {
         tracing::info!(
             "LARP_MFG_UNLOCKER=1: built-in native MFG unlocker active (no external mfg\\winmm.dll needed on RTX 40/50)"
         );
         return;
     }
     let backend_named = std::env::var_os("LARP_FG_BACKEND").is_some_and(|v| !v.to_string_lossy().trim().is_empty());
-    let streamline = larp_hle::slfg::find_runtime();
+    let streamline = larp_hle::slfg::find_fg_runtime();
+    // Two NGX hooks in one process: NGX then does not initialise (0xBAD00007),
+    // and DLSS upscaling is lost along with frame generation (community #3414).
+    if !explicit_dll
+        && matches!(arch, larp_hle::mfg::Arch::AmpereTuring)
+        && std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(sm86_proxy_in))
+    {
+        if !backend_named && streamline.is_ok() {
+            larp_hle::slfg::prefer();
+        }
+        tracing::warn!(
+            "MFG Unlocker (external) not loaded: the DLSSG-SM86 version.dll beside larp.exe already \
+             provides DLSS frame generation, and with both loaded NGX fails to initialise (0xBAD00007)"
+        );
+        return;
+    }
     let choice = fg_choice(true, backend_named, streamline.is_ok(), dll.is_some());
     if let Some(missing) = choice.warn {
         tracing::warn!("{}", fg_warning(missing, streamline.as_ref().err(), &searched));
@@ -207,8 +249,20 @@ pub fn load_mfg() {
                 );
             }
             larp_hle::mfg::set_external_loaded(true);
-            if matches!(larp_hle::mfg::arch(), larp_hle::mfg::Arch::AmpereTuring) {
-                tracing::warn!("external MFG Unlocker: RTX 20/30 NGX detours may break DLSS upscaling (0xBAD00004); disable the unlocker for native DLSS upscaling");
+            if matches!(arch, larp_hle::mfg::Arch::AmpereTuring) {
+                // Community #1371: Streamline FG already owns generation; the hard
+                // 0xBAD00004 risk is mainly NGX SR + unlocker detours together.
+                if choice.streamline {
+                    tracing::info!(
+                        "external MFG Unlocker on RTX 20/30 with Streamline FG: NGX upscaling detour risk is reduced; \
+                         disable the unlocker if native NGX SR still fails (0xBAD00004)"
+                    );
+                } else {
+                    tracing::warn!(
+                        "external MFG Unlocker: RTX 20/30 NGX detours may break DLSS upscaling (0xBAD00004); \
+                         disable the unlocker for native DLSS upscaling"
+                    );
+                }
             }
             tracing::info!(path = %dll.display(), "MFG Unlocker loaded (Backspace opens its menu)");
             eprintln!("{}", larp_core::i18n::format("mods.mfg.loaded", &[&dll.display()]));
@@ -368,6 +422,21 @@ mod fg_choice_tests {
     }
 
     #[test]
+    fn sm86_proxy_is_seen_only_when_complete_and_enabled() {
+        let dir = std::env::temp_dir().join(format!("larp-sm86-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!super::sm86_proxy_in(&dir));
+        std::fs::write(dir.join("version.dll"), b"").unwrap();
+        assert!(!super::sm86_proxy_in(&dir), "another version.dll proxy, no ini");
+        std::fs::write(dir.join("dlssg_sm86.ini"), "[General]\r\nEnabled=1\r\n").unwrap();
+        assert!(super::sm86_proxy_in(&dir));
+        std::fs::write(dir.join("dlssg_sm86.ini"), "[General]\r\nEnabled = 0\r\n").unwrap();
+        assert!(!super::sm86_proxy_in(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn proxy_beside_executable_is_last_fallback_unless_explicit() {
         let candidates = super::mfg_candidates();
         if let Some(explicit) = std::env::var_os("LARP_MFG_UNLOCKER_DLL").filter(|v| !v.is_empty()) {
@@ -380,6 +449,30 @@ mod fg_choice_tests {
     use super::*;
 
     const LEFT: FgChoice = FgChoice { streamline: false, warn: None };
+
+    #[test]
+    fn an_explicit_off_wins_over_the_dll_path() {
+        for off in ["0", "false", "off", " OFF ", "False"] {
+            assert!(!mfg_asked_by(Some(off), true), "{off:?} with a path");
+            assert!(!mfg_asked_by(Some(off), false), "{off:?} without a path");
+        }
+    }
+
+    #[test]
+    fn the_dll_path_alone_still_asks_for_the_unlocker() {
+        assert!(mfg_asked_by(None, true));
+        assert!(mfg_asked_by(Some(""), true));
+        assert!(!mfg_asked_by(None, false));
+        assert!(!mfg_asked_by(Some(""), false));
+    }
+
+    #[test]
+    fn an_explicit_on_asks_with_or_without_the_path() {
+        for on in ["1", "true", "on", " On "] {
+            assert!(mfg_asked_by(Some(on), true), "{on:?} with a path");
+            assert!(mfg_asked_by(Some(on), false), "{on:?} without a path");
+        }
+    }
 
     #[test]
     fn without_the_unlocker_nothing_is_picked_or_warned_of() {
@@ -444,6 +537,7 @@ mod fg_choice_tests {
         assert!(text.contains("Streamline's sl.interposer.dll was not found"), "{text}");
         assert!(text.contains(r"C:\larp\bin\streamline, C:\larp\bin\dlss"), "{text}");
         assert!(text.contains("LARP_STREAMLINE_DIR"), "{text}");
+        assert!(text.contains("nvngx_dlssg.dll"), "{text}");
         assert!(!text.contains("winmm.dll"), "{text}");
         assert_eq!(text.lines().count(), 2, "{text}");
     }

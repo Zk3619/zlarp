@@ -285,6 +285,7 @@ pub fn run(
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
+    crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
@@ -517,6 +518,13 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         for line in larp_hle::dlssfg::prepare() {
             println!("dlss           {line}");
         }
+        let data_dir = larp_hle::runtime::title()
+            .settings_file()
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .map(std::path::Path::to_path_buf);
+        println!("dlss 5         {}", larp_hle::dlssnr::prepare(data_dir.as_deref()));
     }
     Ok(())
 }
@@ -855,6 +863,9 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             _ => None,
         }),
         ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
+        ("dlss_preset", "LARP_DLSS_PRESET", dlss_preset_from_menu),
+        ("fg_preset", "LARP_FG_PRESET", fg_preset_from_menu),
+        ("sr_backend", "LARP_SR_BACKEND", sr_backend_from_menu),
         ("fg_backend", "LARP_FG_BACKEND", fg_backend_from_menu),
         ("perf_overlay", "LARP_PERF_OVERLAY", |v| match v {
             "mini" => Some("mini"),
@@ -926,22 +937,91 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 fn fg_backend_from_menu(value: &str) -> Option<&'static str> {
     match value {
         "ngx" => Some("ngx"),
-        "streamline" => Some("streamline"),
+        "streamline" | "sl" => Some("streamline"),
+        _ => None,
+    }
+}
+
+fn sr_backend_from_menu(value: &str) -> Option<&'static str> {
+    match value {
+        "ngx" => Some("ngx"),
+        "streamline" | "sl" => Some("streamline"),
+        _ => None,
+    }
+}
+
+fn dlss_preset_from_menu(value: &str) -> Option<&'static str> {
+    const NUM: [&str; 15] = [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+    ];
+    match value.trim() {
+        "" | "default" | "auto" => None,
+        "A" | "a" => Some("A"),
+        "B" | "b" => Some("B"),
+        "C" | "c" => Some("C"),
+        "D" | "d" => Some("D"),
+        "E" | "e" => Some("E"),
+        "F" | "f" => Some("F"),
+        "G" | "g" => Some("G"),
+        "H" | "h" => Some("H"),
+        "I" | "i" => Some("I"),
+        "J" | "j" => Some("J"),
+        "K" | "k" => Some("K"),
+        "L" | "l" => Some("L"),
+        "M" | "m" => Some("M"),
+        "N" | "n" => Some("N"),
+        "O" | "o" => Some("O"),
+        other => other
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| NUM.get(n.checked_sub(1)?).copied()),
+    }
+}
+
+fn fg_preset_from_menu(value: &str) -> Option<&'static str> {
+    match value.trim() {
+        "" | "default" | "auto" => None,
+        "A" | "a" => Some("A"),
+        "B" | "b" => Some("B"),
+        "C" | "c" => Some("C"),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod fg_backend_tests {
-    use super::fg_backend_from_menu;
+    use super::{dlss_preset_from_menu, fg_backend_from_menu, fg_preset_from_menu, sr_backend_from_menu};
 
     #[test]
     fn explicit_ngx_blocks_mfg_auto_selection_while_auto_leaves_it_available() {
         assert_eq!(fg_backend_from_menu("ngx"), Some("ngx"));
         assert_eq!(fg_backend_from_menu("streamline"), Some("streamline"));
+        assert_eq!(fg_backend_from_menu("sl"), Some("streamline"));
         assert_eq!(fg_backend_from_menu("auto"), None);
         assert_eq!(fg_backend_from_menu(""), None);
         assert_eq!(fg_backend_from_menu("unknown"), None);
+    }
+
+    #[test]
+    fn sr_backend_defaults_and_aliases() {
+        assert_eq!(sr_backend_from_menu("ngx"), Some("ngx"));
+        assert_eq!(sr_backend_from_menu("streamline"), Some("streamline"));
+        assert_eq!(sr_backend_from_menu("sl"), Some("streamline"));
+        assert_eq!(sr_backend_from_menu("auto"), None);
+    }
+
+    #[test]
+    fn dlss_and_fg_presets_skip_default() {
+        assert_eq!(dlss_preset_from_menu("default"), None);
+        assert_eq!(dlss_preset_from_menu("M"), Some("M"));
+        assert_eq!(dlss_preset_from_menu("j"), Some("J"));
+        assert_eq!(dlss_preset_from_menu("13"), Some("13"));
+        assert_eq!(dlss_preset_from_menu("1"), Some("1"));
+        assert_eq!(dlss_preset_from_menu("15"), Some("15"));
+        assert_eq!(dlss_preset_from_menu("0"), None);
+        assert_eq!(dlss_preset_from_menu("16"), None);
+        assert_eq!(fg_preset_from_menu("auto"), None);
+        assert_eq!(fg_preset_from_menu("B"), Some("B"));
     }
 }
 

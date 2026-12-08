@@ -103,7 +103,7 @@ const fn version<T>() -> u32 {
     size_of::<T>() as u32 | 1 << 16
 }
 
-/// `NV_LATENCY_MARKER_TYPE`.
+/// `NV_LATENCY_MARKER_TYPE` (same numbering as Streamline `sl::PCLMarker`).
 #[derive(Clone, Copy)]
 #[repr(u32)]
 enum Kind {
@@ -113,6 +113,8 @@ enum Kind {
     SubmitEnd = 3,
     PresentStart = 4,
     PresentEnd = 5,
+    /// Input was sampled for this frame (before simulation); helps Reflex / PCL pacing.
+    InputSample = 6,
 }
 
 struct Api {
@@ -172,7 +174,11 @@ pub fn status() -> String {
 /// which needs Reflex.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
+    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::streamline_requested_count() != 0 {
+        Mode::On as u8
+    } else {
+        wanted
+    }
 }
 
 fn api() -> Option<&'static Api> {
@@ -383,11 +389,18 @@ fn sleep_enabled() -> bool {
     })
 }
 
-/// The title's update thread is about to run a game tick: the driver's
-/// sleep, then the simulation of a new frame begins.
+/// Whether the pre-tick Reflex sleep runs (for Streamline buffer defaults).
+pub(crate) fn sleep_is_enabled() -> bool {
+    sleep_enabled()
+}
+
+/// The title's update thread is about to run a game tick: input sample,
+/// the driver's sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
     let Some(api) = api() else { return };
     let frame = number();
+    // InputSample before sleep/simulation so Reflex / PCL see the sample→photon chain.
+    mark(api, frame, Kind::InputSample);
     if sleep_enabled() {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let _note = crate::stall::doing(crate::stall::Doing::ReflexSleep, frame);

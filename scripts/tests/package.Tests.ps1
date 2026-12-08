@@ -93,6 +93,8 @@ try {
             Assert ((Entry-Text $full 'Larp/options.ini') -notmatch '(?m)^\s*frame_rate\s*=') 'Default options still configure a launcher cap'
             Assert ($null -eq $update.GetEntry('Larp/options.ini')) 'UPDATE overwrites user options'
             Assert ($null -eq $update.GetEntry('Larp/bin/dlss/nvngx_dlss.dll')) 'UPDATE unexpectedly ships DLLs'
+            Assert ($null -eq $update.GetEntry('Larp/bin/streamline/sl.interposer.dll')) 'UPDATE unexpectedly ships Streamline DLLs'
+            Assert ($null -ne $full.GetEntry('Larp/bin/streamline/sl.interposer.dll')) 'FULL missing Streamline runtime'
             Assert ((Entry-Text $update 'INSTALL-UPDATE.txt').Contains("v$version")) 'Wrong update version'
             foreach ($entry in $update.Entries | Where-Object { $_.FullName -like 'Larp/*' -and $_.FullName -ne 'Larp/release-manifest.json' }) {
                 Assert ((Entry-Hash $entry) -eq (Entry-Hash ($full.GetEntry($entry.FullName)))) "FULL/UPDATE differ: $($entry.FullName)"

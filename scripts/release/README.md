@@ -17,7 +17,7 @@ files from this device's `dist/` to the new checkout's `dist/`:
 
 `dist/` and its backup directories are ignored by Git. Copy only the three files
 above; no compilation or repackaging is required. Their manifest source commit is
-`e83c34915681476735fee03278138388e802eaad`, which must match `v0.0.1`.
+`c6e7d830b8450aff99856f3a36740a4cce60e54a`, which must match `v0.0.1`.
 The publishing script can come from a newer commit; it checks the package's source
 against the remote tag, rather than requiring the checkout HEAD to match.
 

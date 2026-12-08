@@ -1790,6 +1790,17 @@ pub fn handle_window_message(
                     let next = crate::vehicle::cycle_auto_center();
                     let _ = set_vehicle_auto_center_mode(next);
                     return true;
+                } else if wparam == 0x7A /* VK_F11 */ && larp_gpu::dlssnr::ready() {
+                    // Only once NR is available so F11 stays free for controls.ini otherwise.
+                    let ctrl = unsafe {
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x11) < 0
+                    };
+                    if ctrl {
+                        larp_gpu::dlssnr::cycle_split();
+                    } else {
+                        larp_gpu::dlssnr::toggle();
+                    }
+                    return true;
                 } else if CAPTURED.load(Ordering::Relaxed) {
                     if wparam == 0xDB /* '[' */ {
                         let next = adjust_sensitivity(1.0 / 1.15);

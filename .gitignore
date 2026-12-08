@@ -38,9 +38,13 @@ __pycache__/
 # Temporary files and editor backups
 /tmp/
 /temp/
+tmp/
+temp/
+.tmp*
 *.tmp
 *.temp
 *.bak
+*-bak/
 *.rs.bk
 *.orig
 *.rej
@@ -48,6 +52,10 @@ __pycache__/
 .DS_Store
 Thumbs.db
 Desktop.ini
+.package.lock
+
+# Local scratch notes
+/docs/bugs.txt
 
 # Local upstream PR inventories and review queues
 /docs/pr-inventory-*.json

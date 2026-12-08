@@ -189,6 +189,7 @@ fn localize_start_reason(why: &str) -> &str {
         "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.gpu_upload",
         "intro movies are selected before the title starts" => "setting.start_reason.intro",
         "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
+        "switching to or from XeFG changes the swap chain" => "setting.start_reason.xefg",
         _ => return why,
     };
     larp_core::i18n::text(key)

@@ -1,6 +1,8 @@
 {
-  "source": "larp-v1.1.11-windows-nvidia-FULL.zip",
+  "source": "larp-v1.1.11-windows-nvidia-FULL.zip + NVIDIA Streamline SDK v2.14.16",
   "source_sha256": "f17d5e59c9c5f46b2fe37daa29f7a0d4497e6aba1f246c0dc6334a668c217cfb",
+  "streamline_source": "streamline-sdk-v2.14.16.zip",
+  "streamline_source_sha256": "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
   "files": [
     {
       "path": "bin/D3D12/D3D12Core.dll",
@@ -56,6 +58,36 @@
       "path": "bin/vcruntime140_1.dll",
       "bytes": 47264,
       "sha256": "e6bfb3662ab4b1969a73441dbe35c96d51441b6bff8cf1fe7430bd5b246ca605"
+    },
+    {
+      "path": "bin/streamline/sl.common.dll",
+      "bytes": 843904,
+      "sha256": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75"
+    },
+    {
+      "path": "bin/streamline/sl.dlss.dll",
+      "bytes": 422016,
+      "sha256": "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e"
+    },
+    {
+      "path": "bin/streamline/sl.dlss_g.dll",
+      "bytes": 637056,
+      "sha256": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f"
+    },
+    {
+      "path": "bin/streamline/sl.interposer.dll",
+      "bytes": 652928,
+      "sha256": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf"
+    },
+    {
+      "path": "bin/streamline/sl.pcl.dll",
+      "bytes": 360064,
+      "sha256": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770"
+    },
+    {
+      "path": "bin/streamline/sl.reflex.dll",
+      "bytes": 388736,
+      "sha256": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122"
     }
   ]
 }
