@@ -2,6 +2,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$')][string]$Version,
+    # Optional test-channel suffix: -Rc 1 → version 1.2.6-rc.1 (do not also put -rc.n in -Version).
+    [ValidatePattern('^([1-9][0-9]*)?$')][string]$Rc = '',
+    # Filename/manifest GPU label. Empty omits the segment (…-windows-UPDATE.zip).
+    [ValidateSet('nvidia', 'amd', 'NVIDIA', 'AMD', 'Nvidia', 'Amd', '')][string]$Gpu = 'nvidia',
     [ValidateSet('Both', 'FULL', 'UPDATE')][string]$Package = 'Both',
     [string]$OutputDirectory,
     [string]$ExecutablePath,
@@ -13,11 +17,25 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $Version = $Version -replace '^v', ''
+if ($Rc -ne '') {
+    if ($Version -match '-') {
+        throw "Version already includes a prerelease suffix ($Version); omit -Rc or pass a plain X.Y.Z."
+    }
+    $Version = "$Version-rc.$Rc"
+}
+$Gpu = $Gpu.ToLowerInvariant()
+$gpuSegment = if ($Gpu -ne '') { "-$Gpu" } else { '' }
+$gpuLabel = switch ($Gpu) {
+    'nvidia' { 'NVIDIA' }
+    'amd' { 'AMD' }
+    default { '' }
+}
+$stem = "zlarp-v$Version-windows$gpuSegment"
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'dist' }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 $kinds = @(if ($Package -eq 'Both') { 'FULL'; 'UPDATE' } else { $Package })
-$outputs = @($kinds | ForEach-Object { Join-Path $OutputDirectory "zlarp-v$Version-windows-nvidia-$_.zip" })
-$checksumPath = Join-Path $OutputDirectory "zlarp-v$Version-windows-nvidia-$Package-SHA256SUMS.txt"
+$outputs = @($kinds | ForEach-Object { Join-Path $OutputDirectory "$stem-$_.zip" })
+$checksumPath = Join-Path $OutputDirectory "$stem-$Package-SHA256SUMS.txt"
 if (-not $ExecutablePath) {
     Push-Location -LiteralPath $root
     try {
@@ -109,9 +127,10 @@ function Add-TextEntry($Archive, [string]$Name, [string]$Text) {
     } finally { $stream.Dispose() }
 }
 
+$platformTitle = if ($gpuLabel -ne '') { "Windows ($gpuLabel)" } else { 'Windows' }
 # Both ZIPs use these exact bytes for shared files and metadata.
 $readme = @"
-zlarp v$Version - Windows (NVIDIA)
+zlarp v$Version - $platformTitle
 
 Extract the Larp folder. On first installation, run configure.cmd and select
 the folder containing game_scarlett_master.exe.
@@ -135,7 +154,7 @@ No game files are included. Third-party runtime provenance: RUNTIME-NOTICE.md.
 Source: https://github.com/Zk3619/zlarp
 Commit: $commit (working tree modified: $dirty)
 "@
-$buildInfo = "zlarp v$Version - Windows (NVIDIA)`nCommit: $commit`nWorking tree modified: $dirty`nlarp.exe SHA-256: $exeHash`nBuilt package UTC: $($timestamp.ToString('o'))`n"
+$buildInfo = "zlarp v$Version - $platformTitle`nCommit: $commit`nWorking tree modified: $dirty`nlarp.exe SHA-256: $exeHash`nBuilt package UTC: $($timestamp.ToString('o'))`n"
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $outputRoot = (Resolve-Path -LiteralPath $OutputDirectory).Path
 # Serialize backup and publication in this directory. Keep the empty lock file so
@@ -147,7 +166,7 @@ try {
     # Archive every previous release in the output root, including other versions
     # and package kinds. Existing backups and unrelated files stay in place.
     $previous = @(Get-ChildItem -LiteralPath $outputRoot -File | Where-Object {
-        $_.Name -match '^zlarp-v.+-windows-nvidia-((FULL|UPDATE)\.zip|(Both|FULL|UPDATE)-SHA256SUMS\.txt)$'
+        $_.Name -match '^zlarp-v.+-windows(-(nvidia|amd))?-((FULL|UPDATE)\.zip|(Both|FULL|UPDATE)-SHA256SUMS\.txt)$'
     } | Sort-Object Name)
     if ($previous.Count -gt 0) {
         $backupName = '{0}-{1}-bak' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'), [Guid]::NewGuid().ToString('N')
@@ -199,11 +218,12 @@ try {
                 Add-TextEntry $zip 'Larp/README.txt' $readme
                 Add-TextEntry $zip 'Larp/BUILD.txt' $buildInfo
                 $manifest = [ordered]@{
-                    product = 'zlarp'; version = $Version; platform = 'windows'; gpu = 'nvidia'
+                    product = 'zlarp'; version = $Version; platform = 'windows'
                     package = $kind; root = 'Larp'; commit = $commit; dirty = $dirty
                     executable_sha256 = $exeHash; runtime_source_sha256 = $runtimeManifest.source_sha256
                     files = $records
                 }
+                if ($Gpu -ne '') { $manifest['gpu'] = $Gpu }
                 Add-TextEntry $zip 'Larp/release-manifest.json' ($manifest | ConvertTo-Json -Depth 6)
                 if ($kind -eq 'UPDATE') {
                     Add-TextEntry $zip 'INSTALL-UPDATE.txt' "zlarp v$Version UPDATE`nExtract Larp over an existing complete Larp installation. Keep user options.ini, controls.ini, game-dir.txt, data, cache and mods. This ZIP contains no default options.ini.`n"

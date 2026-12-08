@@ -33,8 +33,11 @@
 # 使用已确认来自同次构建的程序和着色器，生成 FULL 和 UPDATE。
 .\scripts\release\package.ps1 -Version 1.2.0
 
-# 单包或预发布版本；v 前缀可省略。
+# 单包或预发布版本；v 前缀可省略，也可把 rc 写进 -Version。
 .\scripts\release\package.ps1 -Version v1.2.1-rc.1 -Package UPDATE
+
+# 可选：-Rc n 追加 -rc.n；-Gpu nvidia|amd|''（空则文件名不含厂商段，默认 nvidia）。
+.\scripts\release\package.ps1 -Version 1.2.6 -Rc 1 -Gpu amd -Package UPDATE
 
 # 自定义现有构建产物，例如 Cargo 已配置了 target triple。
 .\scripts\release\package.ps1 -Version 1.2.0 `
@@ -43,7 +46,8 @@
 ```
 
 默认输出到被 Git 忽略的 `dist/`，可用 `-OutputDirectory` 指定发布文件位置。
-`-Version` 是发布版本唯一输入，独立于 Cargo 工作区内部的 `0.1.0` 版本。
+`-Version` 是发布版本主输入，独立于 Cargo 工作区内部的 `0.1.0` 版本；不要同时在
+`-Version` 里写预发布后缀又传 `-Rc`。上传时用匹配的完整版本（含 `-rc.n`）和 `--gpu`。
 每次打包在产物检查通过后，将输出目录根部已有的 zlarp FULL / UPDATE ZIP 及配套
 校验文件移入 `<时间戳>-<唯一标识>-bak/`，再生成新包；不同版本和同版本重打均适用。
 默认备份位于 `dist/`，自定义 `-OutputDirectory` 时位于该输出目录。已有备份目录和
@@ -52,6 +56,7 @@
 
 示例输出为 `zlarp-v1.2.0-windows-nvidia-FULL.zip`、
 `zlarp-v1.2.0-windows-nvidia-UPDATE.zip` 和相应 `SHA256SUMS.txt`。
+`-Version 1.2.6 -Rc 1 -Gpu amd` 会生成 `zlarp-v1.2.6-rc.1-windows-amd-*.zip`。
 两个包的运行目录名称始终为 `Larp/`；切换版本只改变发布文件名及 README、
 BUILD、清单、升级说明中的版本信息，不改变内部安装路径。
 

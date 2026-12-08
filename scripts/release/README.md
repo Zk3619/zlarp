@@ -29,13 +29,19 @@ python scripts/release/publish.py --version 0.0.1 --check
 python scripts/release/publish.py --version 0.0.1
 
 # Upload any missing files, verify them, then publish the release as Latest.
-python scripts/release/publish.py --version 0.0.1 --publish --notes-file scripts/release/v0.0.1.md
+# Notes default to docs/changelog/v0.0.1.md when that file exists; override with --notes-file.
+python scripts/release/publish.py --version 0.0.1 --publish
 ```
 
 Use `--direct` to bypass system/environment proxies if direct connectivity is faster.
-Use `--dist D:\release-files` to read files from another directory, or `--repo owner/repo`
-to select another repository. The selected repository must already contain the tag
-pointing to the package source commit; the script never moves a tag.
+Use `--dist D:\release-files` to read files from another directory, `--gpu nvidia|amd|none`
+to match the package filename label (default `nvidia`), or `--repo owner/repo` to select
+another repository. Pass the full package version including any `-rc.n` suffix. When
+`--notes-file` is omitted, the script uses `docs/changelog/vVERSION.md` if present
+(so `0.0.2` picks up `docs/changelog/v0.0.2.md`); otherwise it keeps draft notes or a
+short default body. The selected repository must already contain the tag pointing to
+the package source commit; the script never moves a tag. Versions with a prerelease
+suffix publish as GitHub prereleases and are not marked Latest.
 
 ## Interrupted uploads
 
@@ -47,10 +53,11 @@ draft are removed before retrying. Differing completed assets cause an error and
 are retained. Published releases are only accepted if all expected assets already
 match; their attachments are never replaced by this script.
 
-Without `--notes-file`, publishing preserves existing draft notes, or uses a short
-download description if the draft is empty. Package CRCs, manifest hashes, clean
-source status, shared FULL/UPDATE files and the tag's commit are checked before
-publication. Unrelated files and `*-bak` directories in `dist/` are never uploaded.
+Without `--notes-file` and without a matching `docs/changelog/vVERSION.md`, publishing
+preserves existing draft notes, or uses a short download description if the draft is
+empty. Package CRCs, manifest hashes, clean source status, shared FULL/UPDATE files
+and the tag's commit are checked before publication. Unrelated files and `*-bak`
+directories in `dist/` are never uploaded.
 
 For future versions, build and package using `scripts/build/build.ps1` and
 `scripts/release/package.ps1 -Version X.Y.Z`, then push the matching source tag before

@@ -28,8 +28,22 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def validate_packages(directory, version):
-    prefix = f"zlarp-v{version}-windows-nvidia-"
+def package_stem(version, gpu="nvidia"):
+    require(gpu in ("", "nvidia", "amd"), "GPU must be nvidia, amd, or empty")
+    suffix = f"-{gpu}" if gpu else ""
+    return f"zlarp-v{version}-windows{suffix}"
+
+
+def resolve_notes_path(root, version, notes_file=None):
+    if notes_file is not None:
+        require(notes_file.is_file(), f"Release notes not found: {notes_file}")
+        return notes_file
+    candidate = Path(root) / "docs" / "changelog" / f"v{version}.md"
+    return candidate if candidate.is_file() else None
+
+
+def validate_packages(directory, version, gpu="nvidia"):
+    prefix = package_stem(version, gpu) + "-"
     paths = [directory / (prefix + suffix) for suffix in
              ("FULL.zip", "UPDATE.zip", "Both-SHA256SUMS.txt")]
     for path in paths:
@@ -59,6 +73,10 @@ def validate_packages(directory, version):
             require(manifest["product"] == "zlarp" and manifest["version"] == version
                     and manifest["package"] == kind and manifest["dirty"] is False,
                     f"Unexpected or dirty manifest: {path.name}")
+            if gpu:
+                require(manifest.get("gpu") == gpu, f"Unexpected GPU label: {path.name}")
+            else:
+                require(not manifest.get("gpu"), f"Unexpected GPU label: {path.name}")
             require(re.fullmatch(r"[0-9a-f]{40}", manifest["commit"]) is not None,
                     "Invalid source commit")
             records = manifest["files"]
@@ -161,8 +179,9 @@ def asset_matches(asset, path, digest):
             and asset.get("digest") == "sha256:" + digest)
 
 
-def publish(client, version, paths, digests, commit, publish_now=False, notes=None):
+def publish(client, version, paths, digests, commit, publish_now=False, notes=None, gpu="nvidia"):
     tag = "v" + version
+    channel = "-" in version
     try:
         ref = client.request("/git/ref/tags/" + tag)
     except ValueError as error:
@@ -188,7 +207,7 @@ def publish(client, version, paths, digests, commit, publish_now=False, notes=No
     if release is None:
         release = client.request("/releases", "POST", {
             "tag_name": tag, "target_commitish": commit, "name": "ZLarp " + tag,
-            "draft": True, "prerelease": False})
+            "draft": True, "prerelease": channel})
     release_path = "/releases/" + str(release["id"])
     assets = client.assets(release["id"])
     for path in paths:
@@ -210,38 +229,49 @@ def publish(client, version, paths, digests, commit, publish_now=False, notes=No
         require(any(a["name"] == path.name and asset_matches(a, path, digests[path.name])
                     for a in actual), f"Remote verification failed: {path.name}")
     if publish_now and release["draft"]:
+        label = {"nvidia": "NVIDIA", "amd": "AMD"}.get(gpu, "")
+        platform = f"Windows / {label}" if label else "Windows"
         body = notes if notes is not None else release.get("body") or (
-            f"zlarp {version} · Windows / NVIDIA\n\n"
+            f"zlarp {version} · {platform}\n\n"
             "FULL.zip: first installation. UPDATE.zip: existing complete installation.\n"
             "SHA256SUMS.txt: package checksums.\n\nSource commit: " + commit)
         release = client.request(release_path, "PATCH", {
-            "body": body, "draft": False, "prerelease": False, "make_latest": "true"})
+            "body": body, "draft": False, "prerelease": channel,
+            "make_latest": "false" if channel else "true"})
         require(not release["draft"], "Release remained a draft")
     print(("Draft ready: " if release["draft"] else "Published: ") + release["html_url"], flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True, help="Package version, e.g. 0.0.1")
+    parser.add_argument("--version", required=True, help="Package version, e.g. 0.0.1 or 1.2.6-rc.1")
+    parser.add_argument("--gpu", default="nvidia",
+                        help="GPU filename label: nvidia (default), amd, or none to omit")
     parser.add_argument("--repo", default="Zk3619/zlarp", help="GitHub owner/repository")
     root = Path(__file__).resolve().parents[2]
     parser.add_argument("--dist", type=Path, default=root / "dist")
     parser.add_argument("--check", action="store_true", help="Validate local packages only; no network or auth")
     parser.add_argument("--publish", action="store_true", help="Publish after all three assets are verified")
     parser.add_argument("--direct", action="store_true", help="Bypass system/environment proxies")
-    parser.add_argument("--notes-file", type=Path, help="UTF-8 release notes (otherwise preserve draft notes)")
+    parser.add_argument("--notes-file", type=Path,
+                        help="UTF-8 release notes (default: docs/changelog/vVERSION.md when present)")
     args = parser.parse_args()
     require(re.fullmatch(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?", args.version),
             "Invalid version")
     require(re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo), "Invalid owner/repository")
     version = args.version.removeprefix("v")
-    paths, digests, commit = validate_packages(args.dist.resolve(), version)
+    gpu = "" if args.gpu.lower() in ("", "none", "omit") else args.gpu.lower()
+    require(gpu in ("", "nvidia", "amd"), "GPU must be nvidia, amd, or none")
+    paths, digests, commit = validate_packages(args.dist.resolve(), version, gpu)
     print("Package source: " + commit, flush=True)
     if args.check:
         return
-    notes = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else None
+    notes_path = resolve_notes_path(root, version, args.notes_file)
+    if notes_path is not None:
+        print("Release notes: " + str(notes_path), flush=True)
+    notes = notes_path.read_text(encoding="utf-8-sig") if notes_path is not None else None
     publish(GitHub(args.repo, get_token(root), args.direct), version, paths, digests, commit,
-            args.publish, notes)
+            args.publish, notes, gpu)
 
 
 if __name__ == "__main__":

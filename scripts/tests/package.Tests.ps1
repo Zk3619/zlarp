@@ -135,6 +135,32 @@ try {
     # Single-kind output and v-prefixed versions must use the same version everywhere.
     & $packager -Version 'v1.2.5-test' -Package UPDATE -ExecutablePath "$work\larp.exe" -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
     Assert (Test-Path "$work\output\zlarp-v1.2.5-test-windows-nvidia-UPDATE.zip") 'Single UPDATE / version normalization failed'
+    # Optional -Rc / -Gpu attachments: rc.n in the version, amd or omitted vendor segment.
+    & $packager -Version '1.2.6' -Rc 1 -Gpu amd -Package UPDATE -ExecutablePath "$work\larp.exe" `
+        -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+    $rcAmd = "$work\output\zlarp-v1.2.6-rc.1-windows-amd-UPDATE.zip"
+    Assert (Test-Path $rcAmd) 'Rc + amd naming failed'
+    $rcZip = [IO.Compression.ZipFile]::OpenRead($rcAmd)
+    try {
+        $rcManifest = Entry-Text $rcZip 'Larp/release-manifest.json' | ConvertFrom-Json
+        Assert ($rcManifest.version -eq '1.2.6-rc.1' -and $rcManifest.gpu -eq 'amd') 'Rc/amd manifest mismatch'
+    } finally { $rcZip.Dispose() }
+    & $packager -Version '1.2.7' -Rc 2 -Gpu '' -Package UPDATE -ExecutablePath "$work\larp.exe" `
+        -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+    $rcPlain = "$work\output\zlarp-v1.2.7-rc.2-windows-UPDATE.zip"
+    Assert (Test-Path $rcPlain) 'Rc without GPU segment failed'
+    $plainZip = [IO.Compression.ZipFile]::OpenRead($rcPlain)
+    try {
+        $plainManifest = Entry-Text $plainZip 'Larp/release-manifest.json' | ConvertFrom-Json
+        Assert ($plainManifest.version -eq '1.2.7-rc.2') 'Plain rc version mismatch'
+        Assert (-not $plainManifest.PSObject.Properties['gpu']) 'Omitted GPU still present in manifest'
+    } finally { $plainZip.Dispose() }
+    $failed = $false
+    try {
+        & $packager -Version '1.2.8-rc.1' -Rc 2 -Package UPDATE -ExecutablePath "$work\larp.exe" `
+            -ShaderDirectory "$work\shaders" -OutputDirectory "$work\output"
+    } catch { $failed = $_.Exception.Message -like '*already includes a prerelease*' }
+    Assert $failed 'Combined Version prerelease and -Rc was accepted'
 
     # Exercise scripts at installed paths, including whitespace in installation/game paths.
     $installationParent = "$work\installed with spaces"

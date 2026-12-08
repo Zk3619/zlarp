@@ -24,7 +24,8 @@ class ReleaseTests(unittest.TestCase):
             content = b"test executable"
             digest = hashlib.sha256(content).hexdigest()
             manifest = {"product": "zlarp", "version": "0.0.1", "package": kind,
-                        "dirty": False, "commit": COMMIT, "executable_sha256": digest,
+                        "gpu": "nvidia", "dirty": False, "commit": COMMIT,
+                        "executable_sha256": digest,
                         "files": [{"path": "Larp/bin/larp.exe", "bytes": len(content), "sha256": digest}]}
             with zipfile.ZipFile(path, "w") as archive:
                 archive.writestr("Larp/bin/larp.exe", content)
@@ -48,6 +49,26 @@ class ReleaseTests(unittest.TestCase):
             for name, content in entries.items():
                 archive.writestr(name, content)
         self.write_sums()
+
+    def test_package_stem_gpu_variants(self):
+        self.assertEqual(publish.package_stem("1.2.6-rc.1", "nvidia"),
+                         "zlarp-v1.2.6-rc.1-windows-nvidia")
+        self.assertEqual(publish.package_stem("1.2.6-rc.1", "amd"),
+                         "zlarp-v1.2.6-rc.1-windows-amd")
+        self.assertEqual(publish.package_stem("1.2.6-rc.1", ""),
+                         "zlarp-v1.2.6-rc.1-windows")
+
+    def test_resolve_notes_path_defaults_to_changelog(self):
+        root = Path(self.temp.name)
+        changelog = root / "docs" / "changelog"
+        changelog.mkdir(parents=True)
+        notes = changelog / "v0.0.2.md"
+        notes.write_text("zlarp 0.0.2 notes", encoding="utf-8")
+        self.assertEqual(publish.resolve_notes_path(root, "0.0.2"), notes)
+        self.assertIsNone(publish.resolve_notes_path(root, "0.0.3"))
+        explicit = root / "custom.md"
+        explicit.write_text("custom", encoding="utf-8")
+        self.assertEqual(publish.resolve_notes_path(root, "0.0.2", explicit), explicit)
 
     def test_valid_packages_ignore_unrelated_files(self):
         (self.directory / "unrelated.zip").write_bytes(b"unrelated")
