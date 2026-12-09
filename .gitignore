@@ -61,3 +61,8 @@ Desktop.ini
 /docs/pr-inventory-*.json
 /docs/pr-open-queue-*.md
 
+
+# Local Cursor / PR tooling scratch (not part of releases)
+.cursor/
+tools/pr-groups/
+
