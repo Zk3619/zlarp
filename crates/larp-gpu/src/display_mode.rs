@@ -215,6 +215,17 @@ mod tests {
     }
 
     #[test]
+    fn request_revision_bumps_do_not_change_the_mode_nibble() {
+        let borderless = DisplayMode::next_request(0, DisplayMode::Borderless);
+        let bumped = borderless.wrapping_add(4); // focus/exclusive counter style
+        assert_eq!(DisplayMode::from_request(borderless), DisplayMode::Borderless);
+        assert_eq!(DisplayMode::from_request(bumped), DisplayMode::Borderless);
+        let windowed = DisplayMode::next_request(borderless, DisplayMode::Windowed);
+        assert_eq!(DisplayMode::from_request(windowed), DisplayMode::Windowed);
+        assert_ne!(windowed >> 32, borderless >> 32);
+    }
+
+    #[test]
     fn alt_enter_remembers_the_selected_fullscreen_kind() {
         assert_eq!(
             DisplayMode::Exclusive.toggled(DisplayMode::Exclusive),

@@ -11,7 +11,7 @@ Native, opt-in **DLSS 5 Neural Rendering** (NGX Feature `18`) in `larp`, disable
 - **Streamline frame generation:** with `LARP_FG_BACKEND=streamline` NR runs on the back buffer Streamline generates its frames from, and reads the frame's depth and motion vectors without taking them, so Streamline still gets them that present.
 - **Colour defaults:** `style = natural`, `local_tone = 0.0`, `blend_mode = mix` at `mix_amount = 0.6`, so the title's grade is kept; the model's `default` style with local tone `0.5` and a direct resolve is still one setting away (`F10 -> DLSS 5`, `dlss5.ini`).
 - **HDR10 bridge (opt-in, #3190):** with `LARP_HDR=1` the title's picture is PQ/BT.2020 (`R10G10B10A2`); without the bridge NR reads those codes as SDR. Set `LARP_DLSS_NR_HDR=1` or `hdr_bridge = on` in `dlss5.ini` to tone-map a SDR copy for NR and bring only NR's change back in linear light (faded above ~2× paper white). Optional `LARP_DLSS_NR_HDR_CURVE=maxrgb` / `hdr_bridge_curve = maxrgb` keeps saturation ratios through the shoulder. Off by default; inert in SDR.
-- **Safety:** 250 ms rebuild debounce for `310.9.16` create-time parameters, GPU-fence-safe retirement of all textures and NGX handles, and a 3-failure circuit breaker that cleanly disables NR without crashing the title.
+- **Safety:** 250 ms rebuild debounce for `310.9.16` create-time parameters (F10/F11 apply before `settings.ini` is written; queued FG pictures are flushed on toggle/rebuild so the new look is not stuck behind the pacer). GPU-fence-safe retirement of all textures and NGX handles, and a 3-failure circuit breaker that cleanly disables NR without crashing the title.
 
 ## Setup & Trust Boundary (User-Supplied `nvngx_dlssnr.dll`)
 

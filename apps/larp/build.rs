@@ -5,13 +5,16 @@
 //! by the layer from `target/shader-replace/`, compiled. They are compiled
 //! here so that no build of the program leaves them out or behind their
 //! sources: each `<16 hex>.<stage>.hlsl` into `<16 hex>.<stage>.dxil` when
-//! that is missing or older than the source or than any include (`*.hlsli`,
-//! `*.h` under `shaders/`); and a `.views` or `.interface` file beside a
-//! source is copied beside the output. A file that fails, or is misnamed,
-//! fails the build.
+//! that is missing or older than the source, any include (`*.hlsli`, `*.h`
+//! under `shaders/`), or the compiler; and a `.views` or `.interface` file
+//! beside a source of the same name is copied beside the output. A file that
+//! fails, is misnamed, or names no source, and a subdirectory under
+//! `shaders/replace`, fails the build.
 //!
 //! The compiler is dxc: the one `DXC` names, else on a Windows host the
-//! newest of the Windows Kits, else `dxc` on the path. Flags: `-O3` (dxc's
+//! newest of the Windows Kits, else the file `PATH` gives for `dxc` (with
+//! `PATHEXT` on Windows). Bare names in `DXC` are resolved the same way.
+//! Flags: `-O3` (dxc's
 //! default, stated); validation on, which also writes the container's hash
 //! (native D3D12 refuses a container without one outside developer mode);
 //! `-Qstrip_reflect` drops the reflection part, which no runtime reads;
@@ -19,11 +22,9 @@
 //! (without `-Zi`/`-Zs`, current SDK 10.0.26100 emits none, keeping `.dxil`
 //! outputs byte-for-byte identical).
 //!
-//! The script runs again when anything under `shaders/` changes, and when
-//! the output folder does: a compiled file taken out of it (to see a fault
-//! go with a replacement) is put back by the next build. A build that
-//! wrote into that folder is therefore followed by one more run of the
-//! script, which writes nothing.
+//! The script runs again when shader inputs, the resolved dxc executable,
+//! or the output folder changes. A compiled file taken out of the output
+//! folder is put back by the next build.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,12 +32,43 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
+/// The commit the program is built from, for the first line of its log
+/// (`src/header.rs`): `LARP_COMMIT` where the build sets it (a source
+/// archive has no repository), else what git says of the checkout, with
+/// `-dirty` when tracked files differ from it. "unknown" without either.
+fn source_commit() {
+    println!("cargo:rerun-if-env-changed=LARP_COMMIT");
+    println!("cargo:rerun-if-env-changed=LARP_BUILD");
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git").args(args).output().ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        (out.status.success() && !text.trim().is_empty()).then(|| text.trim().to_owned())
+    };
+    // A commit or a checkout moves HEAD's log (a linked worktree has its own).
+    for file in ["HEAD", "logs/HEAD"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", file]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let commit = std::env::var("LARP_COMMIT").ok().filter(|c| !c.trim().is_empty()).or_else(|| {
+        let commit = git(&["rev-parse", "--short=12", "HEAD"])?;
+        let dirty = Command::new("git").args(["diff", "--quiet", "HEAD"]).status().is_ok_and(|s| !s.success());
+        Some(if dirty { format!("{commit}-dirty") } else { commit })
+    });
+    let commit = commit.unwrap_or_else(|| "unknown".to_owned());
+    let commit: String = commit.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')).collect();
+    println!("cargo:rustc-env=LARP_COMMIT_BUILT={commit}");
+}
+
 #[path = "build_support/shader_sources.rs"]
 mod shader_sources;
+#[path = "build_support/dxc_path.rs"]
+mod dxc_path;
 use shader_sources::source_files;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    source_commit();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
@@ -69,24 +101,35 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// The newest include under `dir`, by modification time.
-fn newest_include(dir: &Path, newest: &mut Option<SystemTime>) {
+/// Track every shader input and return the newest include modification time.
+fn shader_inputs(dir: &Path, newest: &mut Option<SystemTime>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.is_dir() {
-            newest_include(&path, newest);
-        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("hlsli" | "h")) {
+            shader_inputs(&path, newest);
+            continue;
+        }
+        let Some(kind) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !matches!(kind, "hlsl" | "hlsli" | "h" | "views" | "interface") {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", path.display());
+        if matches!(kind, "hlsli" | "h") {
             *newest = (*newest).max(modified(&path));
         }
     }
 }
 
 fn dxc() -> PathBuf {
-    if let Some(named) = std::env::var_os("DXC").filter(|d| !d.is_empty()) {
+    let named = std::env::var_os("DXC").filter(|d| !d.is_empty());
+    if let Some(named) = &named
+        && !dxc_path::is_bare(named)
+    {
         return named.into();
     }
-    #[cfg(windows)]
-    {
+    if cfg!(windows) && named.is_none() {
         let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
         let mut found: Vec<PathBuf> = std::fs::read_dir(kits)
             .into_iter()
@@ -100,7 +143,12 @@ fn dxc() -> PathBuf {
             return newest;
         }
     }
-    "dxc".into()
+    println!("cargo:rerun-if-env-changed=PATH");
+    println!("cargo:rerun-if-env-changed=PATHEXT");
+    let name = named.unwrap_or_else(|| "dxc".into());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let pathext = cfg!(windows).then(|| std::env::var("PATHEXT").unwrap_or_default());
+    dxc_path::on_path(&name, &path, pathext.as_deref(), Path::is_file).unwrap_or_else(|| name.into())
 }
 
 /// One file compiled; written beside the output and renamed, so a reader
@@ -151,15 +199,29 @@ fn replacements() {
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-env-changed=LARP_DXC_JOBS");
+    let compiler = dxc();
+    if compiler.is_file() {
+        println!("cargo:rerun-if-changed={}", compiler.display());
+    } else {
+        println!("cargo:warning=dxc ({}) is not a file; compiler replacement will not be cache-tracked; set DXC to its path", compiler.display());
+    }
     let mut files = source_files(&sources).unwrap_or_else(|e| {
         panic!(
             "{e}; include `shaders/replace` (also in sparse checkouts); refusing incomplete build"
         )
     });
+    for path in &files {
+        if path.is_dir() {
+            panic!("{}: subdirectories under shaders/replace are not compiled", path.display());
+        }
+    }
     files.sort();
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
     let mut include = None;
-    newest_include(&shaders, &mut include);
+    shader_inputs(&shaders, &mut include);
+    if compiler.is_file() {
+        include = include.max(modified(&compiler));
+    }
     let mut failed: Vec<String> = Vec::new();
     let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str)> = Vec::new();
     for path in &files {
@@ -177,6 +239,11 @@ fn replacements() {
         };
         let from = modified(path);
         if kind != "hlsl" {
+            let source = sources.join(format!("{name}.hlsl"));
+            if !source.is_file() {
+                failed.push(format!("{}: no source named {}", path.display(), source.display()));
+                continue;
+            }
             let to = out.join(format!("{name}.{kind}"));
             if modified(&to) < from
                 && let Err(e) = std::fs::copy(path, &to)
@@ -186,7 +253,9 @@ fn replacements() {
             continue;
         }
         let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let uses_layout = source.lines().any(|line| line.trim() == "#include \"view_heap_layout.hlsli\"");
+        let uses_layout = source.lines().any(|line| {
+            line.trim_start().starts_with("#include") && line.contains("view_heap_layout.hlsli")
+        });
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
         let variants: Vec<(PathBuf, Option<u32>, &str)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3"),
@@ -208,41 +277,33 @@ fn replacements() {
         }
     }
     if !jobs.is_empty() {
-        let compiler = dxc();
-        // Keep large compute shaders (e.g. >150 KiB such as 191ecaed66eea3b1)
-        // serialized so peak compiler RAM never stacks across parallel workers (#249).
-        const HEAVY_SHADER_BYTES: u64 = 150 * 1024;
-        let (serial_jobs, parallel_jobs_list): (Vec<_>, Vec<_>) = jobs
-            .into_iter()
-            .partition(|(from, _, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
-        for (from, to, profile, heap_size, opt_flag) in serial_jobs {
-            if let Err(e) = compile(&compiler, from, &to, profile, heap_size, opt_flag) {
-                failed.push(e);
-            }
-        }
-        if !parallel_jobs_list.is_empty() {
-            let workers = parallel_jobs().min(parallel_jobs_list.len());
-            let next = AtomicUsize::new(0);
-            let compile_failed = Mutex::new(Vec::new());
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| {
-                        loop {
-                            let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(&(from, ref to, profile, heap_size, opt_flag)) = parallel_jobs_list.get(index) else {
-                                break;
-                            };
-                            if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag) {
-                                compile_failed.lock().unwrap().push((index, e));
-                            }
+        // One pool, largest source first, so a long compile starts with the
+        // others instead of alone at the end. Four workers peaked near 900 MiB
+        // on a cold rebuild and matched a >150 KiB serial schedule byte for
+        // byte in about a third of the time. `LARP_DXC_JOBS=1` runs the pool
+        // one job at a time; the cap stays 16.
+        jobs.sort_by_cached_key(|(from, ..)| std::cmp::Reverse(std::fs::metadata(from).map_or(0, |m| m.len())));
+        let workers = parallel_jobs().min(jobs.len());
+        let next = AtomicUsize::new(0);
+        let compile_failed = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(from, ref to, profile, heap_size, opt_flag)) = jobs.get(index) else {
+                            break;
+                        };
+                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag) {
+                            compile_failed.lock().unwrap().push((index, e));
                         }
-                    });
-                }
-            });
-            let mut compile_failed = compile_failed.into_inner().unwrap();
-            compile_failed.sort_by_key(|(index, _)| *index);
-            failed.extend(compile_failed.into_iter().map(|(_, e)| e));
-        }
+                    }
+                });
+            }
+        });
+        let mut compile_failed = compile_failed.into_inner().unwrap();
+        compile_failed.sort_by_key(|(index, _)| *index);
+        failed.extend(compile_failed.into_iter().map(|(_, e)| e));
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
 }

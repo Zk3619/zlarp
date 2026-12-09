@@ -3194,6 +3194,7 @@ fn create() -> windows::core::Result<Host> {
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }
+        say_card(adapter.as_ref());
         tracing::info!("host device: D3D12 device made");
         Ok(Host {
             device,
@@ -3223,6 +3224,79 @@ fn create() -> windows::core::Result<Host> {
     }
 }
 
+/// The log's `gpu` line: the card the host device is on, as a report needs
+/// it: its name, its PCI ids, the driver's version as DXGI gives it (with
+/// NVIDIA's public number for it on an NVIDIA card), its own memory and the
+/// budget the system gives this process of it.
+fn card_line(name: &str, vendor: u32, device: u32, driver: Option<u64>, own_mb: u64, budget_mb: Option<u64>) -> String {
+    let driver = match driver {
+        Some(v) => {
+            let part = |shift: u32| (v >> shift) & 0xffff;
+            let mut text = format!("driver {}.{}.{}.{}", part(48), part(32), part(16), part(0));
+            if vendor == 0x10de {
+                let public = Host::nvidia_driver_version_from_umd(v);
+                text.push_str(&format!(" (NVIDIA {}.{:02})", public / 100, public % 100));
+            }
+            text
+        }
+        None => "driver version not given by the system".to_owned(),
+    };
+    let budget = match budget_mb {
+        Some(mb) => format!("the system's budget for this process {mb} MB"),
+        None => "budget not given by the system".to_owned(),
+    };
+    format!(
+        "gpu            {name} (vendor {vendor:#06x}, device {device:#06x}), {driver}, {own_mb} MB of its own memory, {budget}"
+    )
+}
+
+/// Says [`card_line`] for the host device's adapter in the log's summary
+/// lines, and keeps it for the summary a crashed run ends with.
+fn say_card(adapter: Option<&IDXGIAdapter3>) {
+    // SAFETY: plain queries of a live adapter that fill our structures.
+    let line = adapter.and_then(|adapter| unsafe {
+        let desc = adapter.GetDesc1().ok()?;
+        let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        let name = String::from_utf16_lossy(&desc.Description[..end]);
+        let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok().map(|v| v as u64);
+        let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        let budget = adapter
+            .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)
+            .is_ok()
+            .then_some(own.Budget >> 20);
+        Some(card_line(
+            name.trim(),
+            desc.VendorId,
+            desc.DeviceId,
+            driver,
+            (desc.DedicatedVideoMemory >> 20) as u64,
+            budget,
+        ))
+    });
+    let line = line.unwrap_or_else(|| "gpu            the adapter of the host device is not named by the system".to_owned());
+    larp_core::runinfo::set("gpu", line["gpu".len()..].trim_start());
+    println!("{line}");
+}
+
+#[cfg(test)]
+#[test]
+fn the_card_line_names_the_card_its_driver_and_its_memory() {
+    assert_eq!(
+        card_line("NVIDIA GeForce RTX 5060 Laptop GPU", 0x10de, 0x2d19, Some(0x0020_0000_000f_23b8), 7899, Some(7131)),
+        "gpu            NVIDIA GeForce RTX 5060 Laptop GPU (vendor 0x10de, device 0x2d19), driver 32.0.15.9144 (NVIDIA \
+         591.44), 7899 MB of its own memory, the system's budget for this process 7131 MB"
+    );
+    assert_eq!(
+        card_line("AMD Radeon RX 7800 XT", 0x1002, 0x747e, None, 16_368, None),
+        "gpu            AMD Radeon RX 7800 XT (vendor 0x1002, device 0x747e), driver version not given by the system, \
+         16368 MB of its own memory, budget not given by the system"
+    );
+}
+
+/// Selects the first high-performance hardware D3D12 adapter that supports
+/// enhanced barriers (`#852`), so hybrid-GPU laptops do not stall on an iGPU
+/// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
+/// default adapter if `IDXGIFactory6` enumeration yields none.
 unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     // Preserve Wine/VKD3D adapter selection; use DXGI preference on native Windows.
     if !on_wine()
@@ -3256,9 +3330,11 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
                     Ok(()) => {
                         if let Some(ref d) = desc {
                             crate::mfg::set_device_adapter(d.AdapterLuid);
+                            larp_shader::emit::set_host_nvidia(vendor == 0x10de);
                         } else {
                             // SAFETY: live D3D12 device.
                             crate::mfg::set_device_adapter(unsafe { dev.GetAdapterLuid() });
+                            larp_shader::emit::set_host_nvidia(false);
                         }
                         tracing::info!(
                             adapter = %name,
@@ -3266,6 +3342,12 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
                             vram_mb,
                             "host device: selected high-performance adapter"
                         );
+                        if vendor == 0x10de && larp_shader::emit::host_float_bits() != 0 {
+                            tracing::info!(
+                                bits = larp_shader::emit::host_float_bits(),
+                                "NVIDIA float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
+                            );
+                        }
                         return Ok(dev);
                     }
                     Err(e) => {
@@ -3295,7 +3377,19 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let device = device.ok_or_else(windows::core::Error::empty)?;
     enhanced_barriers(&device)?;
     // SAFETY: live D3D12 device.
-    crate::mfg::set_device_adapter(unsafe { device.GetAdapterLuid() });
+    let luid = unsafe { device.GetAdapterLuid() };
+    crate::mfg::set_device_adapter(luid);
+    let nvidia = unsafe { CreateDXGIFactory1::<IDXGIFactory4>() }
+        .and_then(|factory| unsafe { factory.EnumAdapterByLuid::<IDXGIAdapter1>(luid) })
+        .and_then(|adapter| unsafe { adapter.GetDesc1() })
+        .is_ok_and(|desc| desc.VendorId == 0x10de);
+    larp_shader::emit::set_host_nvidia(nvidia);
+    if nvidia && larp_shader::emit::host_float_bits() != 0 {
+        tracing::info!(
+            bits = larp_shader::emit::host_float_bits(),
+            "NVIDIA float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
+        );
+    }
     Ok(device)
 }
 
@@ -10777,11 +10871,11 @@ impl Host {
 
     fn execute_own(&self, list: &HostList, textures: impl IntoIterator<Item = usize>) -> u64 {
         late_threads();
+        self.sweep(true);
         let active = enter_submit_guard();
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
         let was_working = working(true);
         submitting(1, 1);
-        self.sweep(&mut submitted, true);
         let number = active.advance_started();
         crate::queues::submitted(crate::queues::GRAPHICS);
         self.object_send(number);
@@ -10830,10 +10924,10 @@ impl Host {
         number
     }
 
-    /// Runs [`sweep`] under the submission lock (`_submitted`) before a
-    /// submission counts as started: immediately when no flights are in the
-    /// air, or after [`SWEEP_SETTLE_MS`] while flights stay in the air.
-    fn sweep(&self, _submitted: &mut [u64; 2], late: bool) {
+    /// Runs [`sweep`] before a submission takes the submission lock:
+    /// immediately when no flights are in the air, or after
+    /// [`SWEEP_SETTLE_MS`] while flights stay in the air.
+    fn sweep(&self, late: bool) {
         tick();
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
@@ -10845,8 +10939,20 @@ impl Host {
         // guard in-flight resources via IDLE_FRAMES, refcounts, and deferred
         // retirement (`retire_release`).
         static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let now = now_ms();
-        if should_sweep_before_submit(behind, now, SWEPT.load(Ordering::Relaxed)) {
+        if should_sweep_before_submit(behind, now, SWEPT.load(Ordering::Relaxed))
+            && SWEEPING
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        {
+            struct Sweeping;
+            impl Drop for Sweeping {
+                fn drop(&mut self) {
+                    SWEEPING.store(false, Ordering::Release);
+                }
+            }
+            let _sweeping = Sweeping;
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
@@ -10881,7 +10987,6 @@ impl Host {
         queue: usize,
         after: [u64; 2],
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
-        let active = enter_submit_guard();
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         // Diagnostics, with the fed heap's check: the lists' host queue,
         // for its lines (`crate::heapfeed::Reads::check`).
@@ -10895,6 +11000,10 @@ impl Host {
         crate::copystat::submission_begins();
         // Diagnostics: the phases of the submission (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Begin);
+        crate::submitzones::to(crate::submitzones::Place::Sweep);
+        self.sweep(late);
+        crate::submitzones::to(crate::submitzones::Place::Lock);
+        let active = enter_submit_guard();
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
@@ -10927,8 +11036,6 @@ impl Host {
                 self.settle(&mut submitted, why);
             }
         }
-        crate::submitzones::to(crate::submitzones::Place::Sweep);
-        self.sweep(&mut submitted, late);
         crate::submitzones::to(crate::submitzones::Place::Begin);
         let behind = late && flying();
         // The slots that waited for a texture's host copy, before the
@@ -12761,15 +12868,19 @@ impl HostList {
     /// (Or at the list's close, on the recording thread, for a table's
     /// constant view whose source is in the transient pool:
     /// `crate::fillclose`.)
-    pub(crate) fn defer_fill(&self, dst: *mut u8, src: *const u8, len: usize, from: StepFrom) {
+    ///
+    /// Returns whether the fill was held for close (`true`: cacheable under
+    /// `LARP_OPT_CBV_REUSE`; `false`: submit-time `Step::Fill`).
+    pub(crate) fn defer_fill(&self, dst: *mut u8, src: *const u8, len: usize, from: StepFrom) -> bool {
         // A piece's address is not memory: its system copy is read
         // (`crate::pieces`).
         let src = crate::pieces::readable(src as u64, len as u64, crate::pieces::Reader::Fill) as *const u8;
         let mut deferred = self.deferred();
         if deferred.at_close.hold(dst as usize, src as usize, len, from) {
-            return;
+            return true;
         }
         deferred.copies.push(Step::Fill(dst as usize, src as usize, len, from));
+        false
     }
 
     /// Diagnostics: a bind of `pipeline` names `size` bytes of constants at
@@ -12827,15 +12938,26 @@ impl HostList {
 
     /// Shaders of the list write `[address, address + len)` of a buffer's
     /// host copy: copied back into title memory once the list has run.
+    /// With `LARP_OPT_STEADY_UAV`, one step per range until a title copy
+    /// intervenes (same epoch as [`Self::defer_refresh`]; key bit `1<<62`
+    /// keeps GpuWrite apart from Exact's `1<<63`).
     pub(crate) fn defer_gpu_write(
         &self,
         shadow: &std::sync::Arc<crate::shadow::Shadow>,
         address: usize,
         len: usize,
     ) {
-        self.deferred()
-            .copies
-            .push(Step::GpuWrite(shadow.clone(), address, len));
+        let mut deferred = self.deferred();
+        let key = (
+            std::sync::Arc::as_ptr(shadow) as usize,
+            address,
+            len | 1 << 62,
+        );
+        if !crate::perf_flags::opt_steady_uav() || deferred.refreshed.insert(key) {
+            deferred
+                .copies
+                .push(Step::GpuWrite(shadow.clone(), address, len));
+        }
     }
 
     /// A read back: once the list has run, `rows` rows of `row` bytes go
@@ -14772,7 +14894,14 @@ fn apply_window_call(p: &mut Presenter, value: WindowCallResult, frame: u64) {
     match value {
         WindowCallResult::Display { request, exclusive, size, fallback, resize_error } => {
             p.exclusive = exclusive;
-            p.display_request = fallback.unwrap_or(request);
+            let mut applied = fallback.unwrap_or(request);
+            // Absorb revision-only bumps that landed while the window thread
+            // ran (focus/exclusive counters): same mode → do not re-configure.
+            let now = DISPLAY_REQUEST.load(Ordering::Acquire);
+            if DisplayMode::from_request(now) == DisplayMode::from_request(applied) {
+                applied = now;
+            }
+            p.display_request = applied;
             p.resize_pending = resize_error.is_some();
             if let Some(error) = resize_error {
                 tracing::warn!(%error, width = size.0, height = size.1, "swap chain: window-thread resize failed");
@@ -15198,7 +15327,7 @@ impl Meter {
         {
             let m = |i: usize| crate::shadow::MAPPED[i].load(Ordering::Relaxed);
             let c = |i: usize| SCRATCH_ON_CARD[i].load(Ordering::Relaxed);
-            tracing::debug!(
+            tracing::info!(
                 "buffers in the card's memory that the CPU maps (GPU upload heaps), since the start: windows outside buffers \
                  {} MB alive ({} made, {} left in the PC's memory for room), {} declarations of \
                  shader writes to them (the CPU reads those over the bus); list scratch {} chunks {} MB",
@@ -15267,6 +15396,9 @@ impl Meter {
         );
         crate::overlay::perf::second(busy, copy_mb);
         crate::hostmem::second();
+        if crate::framewaits::on() && !crate::cardzones::times() {
+            crate::framewaits::report_own();
+        }
         crate::heapfeed::line(frames);
         copy_line(frames);
         presents_ahead_line();
@@ -15351,7 +15483,9 @@ impl Meter {
                 let merge: [f64; 4] = std::array::from_fn(|i| {
                     crate::shadow::MERGE_SETTLES[i].swap(0, Ordering::Relaxed) as f64 / line_frames
                 });
-                tracing::debug!(
+                // Info while sizing CARD_LEAST for native 4K60 (§1.6): ordinary
+                // release must show whether SMALL[2] bus traffic is real.
+                tracing::info!(
                     "small title buffers' copies (under the least size of a copy in the card's memory) alive: {} in the \
                      PC's memory; per frame: {:.0} asked for in the card's memory, {:.0} in the PC's memory only; \
                      settles asked by the merge of title bytes under flights' writes, per frame, by why: not \
@@ -15368,7 +15502,7 @@ impl Meter {
             }
             {
                 let per_frame = |i: usize| card[i] as f64 / frames;
-                tracing::debug!(
+                tracing::info!(
                     "host copies in the card's memory: {} copies {} MB, their bytes from before {} MB; per frame: \
                      {:.1} MB sent up in {:.0} ranges, {:.0} pieces compared on the card, {:.0} of them fetched \
                      ({:.1} MB) with {:.1} more waits for the card ({:.1} ms)",
@@ -15447,12 +15581,21 @@ impl Meter {
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
                  on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
-                 {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions; {busy}",
+                 {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions; {busy}{bind_memo}{prepare_io}",
                 making = crate::pipeline::making(),
                 busy = busy_text(busy),
+                bind_memo = crate::draw::bind_memo_per_frame(line_frames).map_or(String::new(), |(hit, miss)| {
+                    format!(", bind memo {hit:.1} hits/frame {miss:.1} misses/frame")
+                }),
+                prepare_io = crate::draw::prepare_io_per_frame(line_frames).map_or(String::new(), |(hit, full)| {
+                    format!(", prepare-io {hit:.1} skips/frame {full:.1} full used_by/frame")
+                }),
             );
             if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
-                tracing::info!("{}", card_memory_line(groups));
+                let line = card_memory_line(groups);
+                // Kept for the summary a crashed run ends with.
+                larp_core::runinfo::set("card memory", line.trim_start());
+                tracing::info!("{line}");
             }
             crate::reflex::line();
             crate::memwatch::start();
@@ -16119,24 +16262,46 @@ impl Host {
         // without waiting for Present itself (non-Streamline path below).
         reap_window_calls(p, frame, 0);
         let request = DISPLAY_REQUEST.load(Ordering::Acquire);
-        if p.resize_pending || request != p.display_request || (p.width, p.height, p.format) != (width, height, format) {
+        let size_changed = (p.width, p.height, p.format) != (width, height, format);
+        // Focus / exclusive counters bump the request word without changing the
+        // mode nibble. Comparing the full u64 re-entered configure every Present
+        // (dozens of "display mode: applied" / sec), skipped Present, and hung
+        // with commit+disk at 100% — same failure class as FG Off↔On.
+        let mode_changed =
+            DisplayMode::from_request(request) != DisplayMode::from_request(p.display_request);
+        if p.resize_pending || mode_changed || size_changed {
+            // One Display job at a time: do not stack settle/configure while the
+            // window thread still owns the previous transition.
+            if p.resize_pending && !p.window_calls.is_empty() {
+                return None;
+            }
             // Presents sent ahead hold back buffers until they have run.
             while let Some(pending) = p.window_calls.pop_front() {
                 let _ = pending.wait();
             }
-            settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::dlssnr::before_resize();
-            if let Some(own) = crate::present_queue::get() {
-                own.idle();
-            }
-            p.retiring_nr.clear();
-            crate::slfg::resizing();
-            if let Some(xefg) = p.xefg.as_ref() {
-                let mut xefg = xefg.lock().unwrap_or_else(|e| e.into_inner());
-                if !xefg.before_resize_buffers() {
-                    tracing::warn!("XeFG: could not sync before resize");
-                    return None;
+            // DXGI: Exclusive enter/leave (and any real buffer size/format change)
+            // needs a drained ResizeBuffers. Windowed↔Borderless with the same
+            // buffers does not — see display_mode tests. Hammering settle + FG
+            // teardown on that edge skipped Present and froze the title.
+            let exclusive_edge = p.exclusive
+                || DisplayMode::from_request(request) == DisplayMode::Exclusive
+                || DisplayMode::from_request(p.display_request) == DisplayMode::Exclusive;
+            let need_buffers = p.resize_pending || size_changed || exclusive_edge;
+            if need_buffers {
+                settle_now(WHY_SYNC);
+                crate::dlssfg::before_resize();
+                crate::dlssnr::before_resize();
+                if let Some(own) = crate::present_queue::get() {
+                    own.idle();
+                }
+                p.retiring_nr.clear();
+                crate::slfg::resizing();
+                if let Some(xefg) = p.xefg.as_ref() {
+                    let mut xefg = xefg.lock().unwrap_or_else(|e| e.into_inner());
+                    if !xefg.before_resize_buffers() {
+                        tracing::warn!("XeFG: could not sync before resize");
+                        return None;
+                    }
                 }
             }
             // DXGI calls run on the HWND owner. The render thread returns so
@@ -16145,10 +16310,11 @@ impl Host {
             let hwnd = p.hwnd;
             let hwnd_value = hwnd.0 as usize;
             let previous = p.exclusive;
-            let resize = p.resize_pending || request != p.display_request
-                || (p.width, p.height, p.format) != (width, height, format);
+            let resize = need_buffers;
             let size = (width, height, format);
-            match window_call::post(hwnd, move || configure_swap_chain(chain, previous, HWND(hwnd_value as *mut _), request, size, resize)) {
+            match window_call::post(hwnd, move || {
+                configure_swap_chain(chain, previous, HWND(hwnd_value as *mut _), request, size, resize)
+            }) {
                 Ok(pending) => p.window_calls.push_back(pending),
                 Err(error) => tracing::warn!(%error, "display mode: could not queue work on the window thread"),
             }
@@ -16192,6 +16358,8 @@ impl Host {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
+        // Settle NR create-time debounce / ini reload even when NR is off this frame.
+        crate::dlssnr::poll_config();
         let nr_wanted = !read_now && crate::dlssnr::active();
         let nr_inputs = if nr_wanted { crate::dlssfg::submitted_inputs_for_nr(streamline) } else { None };
             // SAFETY: our swap chain, list and a live source texture.

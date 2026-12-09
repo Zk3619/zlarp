@@ -238,6 +238,14 @@ fn tabs(s: &State) -> Vec<Tab> {
         .map(Item::Opt)
         .collect();
     tabs[0].sections.push(Section { title: "look.section.other", items: other });
+    let performance: Vec<Item> = (0..s.opts.len())
+        .filter(|&o| s.opts[o].def.page == Page::Performance)
+        .map(Item::Opt)
+        .collect();
+    tabs.push(Tab {
+        name: "look.tab.performance",
+        sections: vec![Section { title: "look.section.performance", items: performance }],
+    });
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
         if opt.def.page == Page::Untested {

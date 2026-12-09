@@ -971,6 +971,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         return E_INVALIDARG;
     }
     larp_tracy::title_thread_name("title: records lists");
+    recording_priority();
     let _zone = larp_tracy::zone!("list: reset");
     crate::dlssfg::discard_recording(this);
     // Every submission of the list has run (submissions are waited for).
@@ -1000,6 +1001,36 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         state.reset(pipeline);
     });
     S_OK
+}
+
+/// Once per thread, at the first list reset: raise to `THREAD_PRIORITY_HIGHEST`
+/// when lower. Never lowers (render thread at `TIME_CRITICAL` is left alone).
+/// Title job threads already run at HIGHEST; recording workers start at NORMAL
+/// and lose the scheduler on 8-core hosts (§10.6 / upstream #3674).
+fn recording_priority() {
+    if !crate::perf_flags::opt_record_priority() {
+        return;
+    }
+    thread_local! {
+        static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if DONE.with(|d| d.replace(true)) {
+        return;
+    }
+    // SAFETY: current-thread pseudo-handle.
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        };
+        let now = GetThreadPriority(GetCurrentThread());
+        if now < THREAD_PRIORITY_HIGHEST.0 {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            tracing::info!(
+                from = now,
+                "recording thread raised to THREAD_PRIORITY_HIGHEST (LARP_OPT_RECORD_PRIORITY)"
+            );
+        }
+    }
 }
 
 /// A resource barrier as titles pass it: type, flags, then a resource and

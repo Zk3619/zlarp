@@ -1418,6 +1418,13 @@ impl Snapshot {
         Self(read_record::<8>(handle))
     }
 
+    /// Transient fill contract ([`crate::tablefill`]): nothing writes the
+    /// table after the fill returns until the next fill of that address.
+    /// Skip the view-heap stripe/seqlock used by [`Self::read`].
+    pub(crate) fn read_transient(handle: u64) -> Self {
+        Self(read_words::<8>(handle))
+    }
+
     pub(crate) fn fingerprint(&self) -> [u64; 4] {
         // Both arrays contain exactly the same 32 initialized bytes.
         unsafe { std::mem::transmute(self.0) }

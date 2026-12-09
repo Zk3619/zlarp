@@ -146,15 +146,21 @@ fn wait_ex_with_spin(
     wait_with_spin(timeout_ms, spin_us, |timeout| wait(timeout, alertable))
 }
 
-/// The title's WaitForSingleObject, with the optional poll-before-block path.
-extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
+fn caller_place(caller: usize) -> usize {
+    runtime::main_image()
+        .and_then(|base| caller.checked_sub(base))
+        .unwrap_or(0)
+}
+
+/// Spin-only `WaitForSingleObject` (no return-address attribution).
+extern "system" fn WaitForSingleObject_spin(handle: HANDLE, timeout_ms: u32) -> u32 {
     wait_with_spin(timeout_ms, wait_spin_us(), |timeout| unsafe {
         host_wait_for_single_object(handle, timeout)
     })
 }
 
-/// The title's WaitForSingleObjectEx; alertable waits are never polled.
-extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
+/// Spin-only `WaitForSingleObjectEx` (no return-address attribution).
+extern "system" fn WaitForSingleObjectEx_spin(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
     wait_ex_with_spin(
         timeout_ms,
         wait_spin_us(),
@@ -163,13 +169,54 @@ extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alerta
     )
 }
 
+/// `WaitForSingleObject`: return address is on the stack only here.
+#[unsafe(naked)]
+extern "system" fn WaitForSingleObject(_handle: HANDLE, _timeout_ms: u32) {
+    core::arch::naked_asm!("mov r8, [rsp]", "jmp {from}", from = sym wait_single_from)
+}
+
+extern "system" fn wait_single_from(handle: HANDLE, timeout_ms: u32, caller: usize) -> u32 {
+    let place = caller_place(caller);
+    let spin = wait_spin_us();
+    larp_gpu::framewaits::title_wait(place, || {
+        wait_with_spin(timeout_ms, spin, |timeout| unsafe {
+            host_wait_for_single_object(handle, timeout)
+        })
+    })
+}
+
+/// `WaitForSingleObjectEx`: return address is on the stack only here.
+#[unsafe(naked)]
+extern "system" fn WaitForSingleObjectEx(_handle: HANDLE, _timeout_ms: u32, _alertable: i32) {
+    core::arch::naked_asm!("mov r9, [rsp]", "jmp {from}", from = sym wait_ex_from)
+}
+
+extern "system" fn wait_ex_from(handle: HANDLE, timeout_ms: u32, alertable: i32, caller: usize) -> u32 {
+    let place = caller_place(caller);
+    let spin = wait_spin_us();
+    larp_gpu::framewaits::title_wait(place, || {
+        wait_ex_with_spin(timeout_ms, spin, alertable, |timeout, alertable| unsafe {
+            host_wait_for_single_object_ex(handle, timeout, alertable)
+        })
+    })
+}
+
 pub(crate) fn module() -> HleModule {
     let mut exports = vec![hle_export!(Sleep)];
     // Do not install wait hooks at all unless explicitly enabled. The default
     // path therefore adds no per-wait branch or atomic read.
-    if wait_spin_us() != 0 {
+    if larp_gpu::framewaits::on() {
         exports.push(hle_export!(WaitForSingleObject));
         exports.push(hle_export!(WaitForSingleObjectEx));
+    } else if wait_spin_us() != 0 {
+        exports.push(crate::HleExport {
+            name: "WaitForSingleObject",
+            address: WaitForSingleObject_spin as *const () as usize,
+        });
+        exports.push(crate::HleExport {
+            name: "WaitForSingleObjectEx",
+            address: WaitForSingleObjectEx_spin as *const () as usize,
+        });
     }
 
     HleModule {

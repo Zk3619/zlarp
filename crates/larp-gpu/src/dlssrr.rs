@@ -1,26 +1,23 @@
-//! DLSS Ray Reconstruction (RR / DLSSD) readiness — **not wired**.
+//! DLSS Ray Reconstruction (RR / DLSSD) inventory and probe helpers.
 //!
-//! Formal evaluate / menu switch stay off until the RR investigation gate
-//! (`docs/dlss-rr-investigation-gate-2026-12-08.zh-CN.md`) clears material
-//! inputs. This module only inventories runtime files, Streamline plugin
-//! presence, and the guide-buffer gaps versus today's SR path.
+//! The live path is NGX feature 13 via [`crate::dlss`] (`LARP_UPSCALER=dlss-rr`
+//! / F10): G-buffer watch ([`crate::gbuffer`]), guide decode
+//! ([`crate::rrdecode`]), CreateFeature / Evaluate with Super Resolution
+//! fallback when guides or camera are missing. This module keeps readiness
+//! probes (`LARP_RR_PROBE`) and the Streamline plugin inventory.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-/// NGX feature id used by NVIDIA Ray Reconstruction providers (guide /
-/// community mappings). Confirmed at CreateFeature time when RR is wired;
-/// not a public stable ABI guarantee across driver OTAs.
-pub const NGX_FEATURE_RAY_RECONSTRUCTION: i32 = 12;
+/// `NVSDK_NGX_Feature_RayReconstruction` (`nvsdk_ngx_defs_dlssd.h`).
+pub const NGX_FEATURE_RAY_RECONSTRUCTION: i32 = 13;
 
-/// Guide buffers RR needs beyond the current SR set (Color / Depth / MV /
-/// Exposure / Bias). None of these are bound yet.
-pub const MISSING_GUIDE_BUFFERS: &[&str] = &[
+/// Guide buffers RR needs beyond the SR set; produced from the title's
+/// deferred G-buffer through [`crate::rrdecode`] when `dlss-rr` is taken.
+pub const GUIDE_BUFFERS: &[&str] = &[
     "albedo (diffuse reflectance)",
     "specular albedo",
-    "normals",
-    "roughness (or packed normal+roughness)",
-    "optional: specular motion vectors / hit distance",
+    "normals + roughness (packed)",
 ];
 
 /// RR inputs that must come from the title (per Streamline DLSS_RR guide).
@@ -52,25 +49,6 @@ pub const SR_BOUND_BUFFER_TAGS: &[(&str, &str)] = &[
     ("BUFFER_BIAS_CURRENT_COLOR_HINT (29)", "optional FFX reactive @ 0xD8"),
 ];
 
-/// Candidate integration seams for a future RR prototype (still off by default).
-pub const PROTOTYPE_ACCESS_POINTS: &[&str] = &[
-    "dlss::dispatch — hijack FFX upscale dispatch; FG already captured depth/MV in dlssfg::dispatched",
-    "slsr::evaluate — mirror slsr tags with FEATURE_DLSS_RR + BUFFER_ALBEDO|NORMALS|… (needs guide textures)",
-    "dlssnr::apply in host.rs / dlssfg.rs — post-tonemap insert before FG; wrong stage for RR but shows queue/list hook",
-    "gbuf_material_bind_instances_q → tableslots — per-draw material texture-index tables (indices into view heap, not proved GBuffer RTs)",
-    "heapfeed::Event::Material — uploads material constant pool bytes when instances finalize (layouts/constants, not SRVs)",
-    "Title PIX markers via list.rs / pix::wire — e.g. GBufferResolve naming; correlate passes with bind tables in diagnostics",
-];
-
-/// In-repo investigation entry points (diagnostics / hooks), not proof of
-/// bindable resources.
-pub const INVESTIGATION_HOOKS: &[&str] = &[
-    "tableslots: gbuf_material_bind_instances_q + RT hit record material tables",
-    "heapfeed::Event::Material (material constant uploads)",
-    "host list PIX begin \"GBuffer\" (naming clue only)",
-    "slfg::abi FEATURE_DLSS_RR / BUFFER_ALBEDO|SPECULAR_ALBEDO|NORMALS|ROUGHNESS",
-];
-
 fn env_probe() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -92,31 +70,30 @@ pub(crate) fn probe_material_upload(bytes: usize) {
     tracing::info!(
         target: "dlssrr",
         bytes,
-        "RR probe: heapfeed Event::Material (material constant pool upload; carries CB layouts/texture slot indices, not guide-buffer SRVs — compare to shader reflection)"
+        "RR probe: heapfeed Event::Material (material constant pool upload; RR guides come from deferred RTs via gbuffer/rrdecode)"
     );
 }
 
-/// `nvngx_dlssd.dll` beside the DLSS model folder (shipped, **not wired**).
+/// `nvngx_dlssd.dll` beside the DLSS model folder.
 pub fn model_dll_present() -> bool {
     crate::dlss::model_folder()
         .map(PathBuf::from)
         .is_some_and(|d| d.join("nvngx_dlssd.dll").is_file())
 }
 
-/// Streamline `sl.dlss_d.dll` next to the interposer (optional; not in the
-/// default FULL manifest until RR ships).
+/// Streamline `sl.dlss_d.dll` next to the interposer (optional; NGX path
+/// does not need it).
 pub fn streamline_plugin_present() -> bool {
     crate::slfg::rr_plugin_present()
 }
 
-/// Whether RR evaluate is available. Always false until inputs and CreateFeature
-/// are wired; probes only affect logging.
+/// Whether NGX reported Ray Reconstruction available at prepare time.
 pub fn wired() -> bool {
-    false
+    crate::dlss::ray_reconstruction_ready()
 }
 
-/// Honest status for menus / logs. Empty unless `LARP_RR_PROBE=1` so everyday
-/// HUD stays quiet.
+/// Honest status for menus / logs. Empty unless probing so everyday HUD
+/// stays quiet; the upscaler status line covers live RR / SR fallback.
 pub fn status() -> String {
     if !env_probe() && !std::env::var_os("LARP_RR").is_some_and(|v| !v.is_empty() && v != "0") {
         return String::new();
@@ -126,8 +103,11 @@ pub fn status() -> String {
 
 /// Full readiness note (also used by reports when probing).
 pub fn inventory_note() -> String {
-    let mut parts = Vec::with_capacity(6);
-    parts.push(larp_core::i18n::text("status.rr_not_wired").to_owned());
+    let mut parts = Vec::with_capacity(4);
+    parts.push(
+        "DLSS Ray Reconstruction: NGX path (dlss-rr / feature 13); falls back to Super Resolution without guides."
+            .to_owned(),
+    );
     parts.push(if model_dll_present() {
         larp_core::i18n::text("status.rr_model_present").to_owned()
     } else {
@@ -138,16 +118,11 @@ pub fn inventory_note() -> String {
     } else {
         larp_core::i18n::text("status.rr_streamline_plugin_missing").to_owned()
     });
-    parts.push(larp_core::i18n::format(
-        "status.rr_missing_guides",
-        &[&MISSING_GUIDE_BUFFERS.len()],
-    ));
+    parts.push(format!("guides: {}", GUIDE_BUFFERS.join(", ")));
     parts.join(" ")
 }
 
-/// One-shot log when `LARP_RR_PROBE=1`: file presence, model-folder search
-/// paths, and investigation hooks. Still does **not** CreateFeature or bind
-/// guides (gate: `docs/dlss-rr-investigation-gate-2026-12-08.zh-CN.md`).
+/// One-shot log when `LARP_RR_PROBE=1`: file presence and wiring note.
 pub fn probe_log() {
     if !env_probe() {
         return;
@@ -161,27 +136,13 @@ pub fn probe_log() {
         streamline_plugin = streamline_plugin_present(),
         ngx_feature = NGX_FEATURE_RAY_RECONSTRUCTION,
         sl_feature = crate::slfg::abi::FEATURE_DLSS_RR,
-        missing_guides = MISSING_GUIDE_BUFFERS.len(),
-        missing = MISSING_GUIDE_BUFFERS.join("; "),
-        rr_required = RR_REQUIRED_GEOMETRY.join("; "),
-        rr_optional = RR_OPTIONAL_OR_SR.join("; "),
-        "DLSS-RR probe: not wired; guide buffers unbound"
+        ngx_rr = crate::dlss::ray_reconstruction_ready(),
+        guides = GUIDE_BUFFERS.join("; "),
+        "DLSS-RR probe: NGX CreateFeature/Evaluate wired via dlss-rr; Streamline RR plugin optional"
     );
     for (tag, source) in SR_BOUND_BUFFER_TAGS {
         tracing::info!(target: "dlssrr", tag, source, "RR probe: SR path binds today");
     }
-    for hook in INVESTIGATION_HOOKS {
-        tracing::info!(target: "dlssrr", "RR investigation hook: {hook}");
-    }
-    for point in PROTOTYPE_ACCESS_POINTS {
-        tracing::info!(target: "dlssrr", "RR prototype seam: {point}");
-    }
-    tracing::info!(
-        target: "dlssrr",
-        "RR probe checklist: required=[{}]; optional/SR=[{}]; still missing material guides + noisy-color source; with diagnostics watch tableslots bind logs + PIX pass names; no menu switch until verified",
-        RR_REQUIRED_GEOMETRY.join(", "),
-        RR_OPTIONAL_OR_SR.join(", "),
-    );
 }
 
 #[cfg(test)]
@@ -189,12 +150,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rr_stays_unwired_and_lists_guide_gaps() {
-        assert!(!wired());
-        assert!(MISSING_GUIDE_BUFFERS.len() >= 4);
+    fn rr_feature_id_matches_ngx_header() {
+        assert_eq!(NGX_FEATURE_RAY_RECONSTRUCTION, 13);
+        assert!(GUIDE_BUFFERS.len() >= 3);
         assert!(RR_REQUIRED_GEOMETRY.len() >= 7);
         assert!(!SR_BOUND_BUFFER_TAGS.is_empty());
-        assert!(!PROTOTYPE_ACCESS_POINTS.is_empty());
         assert_eq!(crate::slfg::abi::FEATURE_DLSS_RR, 1001);
         assert_eq!(crate::slfg::abi::BUFFER_ALBEDO, 7);
         assert_eq!(crate::slfg::abi::BUFFER_SPECULAR_ALBEDO, 8);

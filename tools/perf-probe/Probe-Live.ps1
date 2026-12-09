@@ -13,6 +13,7 @@ param(
     [string]$ProcessName = 'larp',
     [string]$LogPath,
     [string]$StacksPath,
+    [string]$ResourcesPath,
     [string]$OutRoot,
     [string]$Tag,
     [ValidateRange(0, 3600)][int]$ResourcesSeconds = 30,
@@ -68,11 +69,13 @@ if (-not $AnalyzeOnly) {
     }
 
     if (-not $SkipResources -and $ResourcesSeconds -gt 0 -and $pidResolved -gt 0) {
-        Write-Host "Sampling resources pid=$pidResolved for ${ResourcesSeconds}s ..."
+        Write-Host "Sampling occupancy (CPU/mem/GPU/VRAM) pid=$pidResolved for ${ResourcesSeconds}s ..."
         & (Join-Path $here 'Sample-Resources.ps1') -ProcessId $pidResolved -OutDir $OutRoot `
             -Seconds $ResourcesSeconds -Tag $Tag | ForEach-Object { Write-Host $_ }
         $receipt.artifacts.resources_csv = Join-Path $OutRoot 'phase-sample.csv'
         $receipt.artifacts.resources_summary = Join-Path $OutRoot 'phase-summary.txt'
+        $ResourcesPath = Join-Path $OutRoot ("{0}.resources.json" -f $Tag)
+        $receipt.artifacts.resources_json = $ResourcesPath
     }
 
     if (-not $SkipStacks -and $StackRounds -gt 0 -and $pidResolved -gt 0) {
@@ -120,6 +123,16 @@ if (-not $SkipAnalyze) {
         if ($StacksPath -and (Test-Path -LiteralPath $StacksPath)) {
             $analyzeArgs += @('--stacks', $StacksPath)
             $receipt.artifacts.stacks = $StacksPath
+        }
+        if (-not $ResourcesPath) {
+            $guessJson = Join-Path $OutRoot ("{0}.resources.json" -f $Tag)
+            $guessCsv = Join-Path $OutRoot 'phase-sample.csv'
+            if (Test-Path -LiteralPath $guessJson) { $ResourcesPath = $guessJson }
+            elseif (Test-Path -LiteralPath $guessCsv) { $ResourcesPath = $guessCsv }
+        }
+        if ($ResourcesPath -and (Test-Path -LiteralPath $ResourcesPath)) {
+            $analyzeArgs += @('--resources', $ResourcesPath)
+            $receipt.artifacts.resources = $ResourcesPath
         }
         $analyzeArgs += @('--tag', $Tag)
         Write-Host "Analyzing log → $stem.*"

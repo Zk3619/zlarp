@@ -199,6 +199,9 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// Startup variables populated from settings.ini, rather than supplied by
+/// the process environment. They must not make their own F10 rows read-only.
+static STARTUP_FILE_ENVS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 fn test_state_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -398,6 +401,11 @@ fn parse_upscaler_scale(s: &Setting, text: &str) -> Option<f64> {
 
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
+    if matches!(s.target, Target::StartupEnv { .. })
+        && STARTUP_FILE_ENVS.lock().unwrap_or_else(|e| e.into_inner()).contains(&var)
+    {
+        return None;
+    }
     let text = if matches!(s.target, Target::OutputSize { .. }) {
         ["LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE", var]
             .into_iter()
@@ -406,6 +414,21 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         std::env::var(var).ok()?
     };
     let value = match s.target {
+        Target::StartupEnv { default_on, .. } => {
+            let text = text.trim();
+            Some(if if default_on {
+                text != "0" && !text.eq_ignore_ascii_case("off")
+            } else {
+                text == "1"
+                    || text.eq_ignore_ascii_case("on")
+                    || text.eq_ignore_ascii_case("true")
+                    || text.eq_ignore_ascii_case("yes")
+            } {
+                1.0
+            } else {
+                0.0
+            })
+        }
         Target::UpscalerScale => parse_upscaler_scale(s, &text),
         Target::SkipIntro | Target::WindowTopmost | Target::BlockIme => match text.trim() {
             "0" => Some(0.0),
@@ -425,7 +448,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" => Some(1.0),
             "2" => Some(2.0),
             "3" => Some(3.0),
-            "4" if s.target == Target::FrameGenerator => Some(4.0),
+            "4" => Some(4.0),
             "5" if s.target == Target::FrameGenerator => Some(5.0),
             "6" if s.target == Target::FrameGenerator => Some(6.0),
             "7" if s.target == Target::FrameGenerator => Some(7.0),
@@ -601,7 +624,7 @@ fn ours(target: Target, value: Option<f64>) {
             larp_core::i18n::set_language(tag);
         }
         // Used by run startup when native worker pools are created.
-        Target::RecordingWorkers => {}
+        Target::RecordingWorkers | Target::StartupEnv { .. } => {}
         Target::Field { .. } | Target::OutputSize { .. } => {}
     }
 }
@@ -680,7 +703,7 @@ fn ours_status(target: Target) -> String {
         | Target::DlssNrDepth
         | Target::DlssNrMvec
         | Target::DlssNrSplit => larp_gpu::dlssnr::status(),
-        Target::Language | Target::RecordingWorkers | Target::FirstPerson | Target::SkipIntro | Target::WindowTopmost | Target::BlockIme | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::Language | Target::RecordingWorkers | Target::StartupEnv { .. } | Target::FirstPerson | Target::SkipIntro | Target::WindowTopmost | Target::BlockIme | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -724,6 +747,30 @@ pub fn recording_workers_at_start(settings: &Path) -> Option<usize> {
         .last()
         .flatten()
         .map(|pick| pick.value(def) as usize)
+}
+
+/// Apply startup-only F10 choices through the environment consumed by the
+/// optimization flags. A process environment value always wins. `default`
+/// leaves the variable unset so the flag's own default remains authoritative.
+pub fn apply_startup_env(settings: &Path) {
+    let Ok(text) = read_text(settings) else { return };
+    let file = file::File::parse(&text);
+    for def in SETTINGS {
+        let Target::StartupEnv { env, .. } = def.target else { continue };
+        if std::env::var_os(env).is_some() {
+            continue;
+        }
+        let choice = file
+            .entries()
+            .filter(|entry| entry.key == def.key)
+            .filter_map(|entry| parse(def, entry.value))
+            .last();
+        let Some(Some(choice)) = choice else { continue };
+        let value = if choice.value(def) == 0.0 { "0" } else { "1" };
+        // SAFETY: run calls this before the title or layer starts worker threads.
+        unsafe { std::env::set_var(env, value) };
+        STARTUP_FILE_ENVS.lock().unwrap_or_else(|e| e.into_inner()).push(env);
+    }
 }
 
 /// The menu's own file beside the settings file (`menu::menu_file`).
@@ -785,7 +832,7 @@ pub fn menu_value(settings: &Path, key: &str) -> Option<String> {
 
 /// The settings file's keys that are the layer's own and no option of the
 /// menu: `larp run` reads them before the title starts ([`layer_value`]).
-pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines"];
+pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir"];
 
 /// The value of one of the layer's own keys ([`LAYER_KEYS`]) in the
 /// settings file at `settings`, as written (its last line); none without
@@ -1317,7 +1364,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
                 read(block, width_at, Kind::U32) as u32,
                 read(block, height_at, Kind::U32) as u32,
             )),
-            Target::UpscalerScale
+            Target::StartupEnv { .. }
+            | Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
@@ -1368,7 +1416,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 write(block, width_at, Kind::U32, f64::from(w));
                 write(block, height_at, Kind::U32, f64::from(h));
             }
-            Target::UpscalerScale
+            Target::StartupEnv { .. }
+            | Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening

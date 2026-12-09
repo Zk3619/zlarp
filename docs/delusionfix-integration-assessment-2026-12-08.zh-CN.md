@@ -123,7 +123,7 @@ Git 能证实的范围更窄：唯一 remote 是 DelusionFix 自己；69 个提�
 | 顶层 `WM_CLOSE` | `lifecycle.rs` 293–302 行把顶层 `WM_CLOSE` 当成关闭 | `lifecycle.rs` 316–320 行处理 `WM_SYSCOMMAND` / `SC_CLOSE`，注释写控制台标题不会看到 `WM_CLOSE` | DelusionFix 独有（窗口过程上多一条关闭来源） |
 | 退出时停震动 | `lifecycle.rs` 443 行 `stop_all_rumble` | `lifecycle.rs` 454–460 行：`shutdown` 之后 `stop_rumble_before_exit`，注释写明否则 DualSense 马达继续转 | zlarp 已有等价或更完整 |
 | 地址表放在 CPU 映射显存或 staged VRAM | `memory.rs` 214–233 行，`LARP_STAGED_MEMORY_DIRECTORY` | `memory.rs` 第 1–38 行是按页目录 + 阴影副本，没有该环境变量，也没有 DelusionUMFIX 日志。`nvapi.rs` 另有 Resizable BAR / CVV 堆 | 部分重叠。目录职责相同，放置策略无法判定为同一实现 |
-| 光线重建 | F10 `dlss-rr`，NGX 特征号 13（`dlss.rs` 65–71、375、878 行） | `dlssrr.rs` 第 1–6 行写明 **not wired**；特征号常量是 12（第 14 行）。超分菜单无 `dlss-rr`（`settings.rs` 392–398 行）。本地文档把正式 RR 留在调查门槛之后 | 冲突。接入对方菜单会越过本地门槛；特征号也不相同 |
+| 光线重建 | F10 `dlss-rr`，NGX 特征号 13（`dlss.rs` 65–71、375、878 行） | 已接线：F10／`LARP_UPSCALER=dlss-rr`；NGX 特征 13；`gbuffer`／`rrdecode`；无引导回退 SR。`dlssrr.rs` 为库存／探针 | 已兼容整合（opt-in，非默认） |
 | 帧率上限 | README 称 F10 有 90/120/144/240/uncapped，`options.ini` 接受 1–1000 | `settings.rs` 第 379–389 行：默认 unlimited，档位含 30、40、60、90、120、144、165、240 | zlarp 已有等价或更完整 |
 | 键鼠、手柄、设置菜单 | README 第 76–89 行描述 `controls.ini`、`bindings.ini`、F10、直接原始鼠标 | 本地输入走社区版状态与钩子（`docs/zlarp-integration.md` 第 39 行）。本轮没有逐函数对照两边的 `gameinput` | 无法判定等价程度。输入栈不整包替换 |
 | 音频 / XMA / DSP | README 与 `cnf-integration.md` 第 37–40 行列了跨缓冲重组、DSP 顺序、增益和混响 | `modules/audio.rs`、`larp-formats/src/xma.rs` 已有 XMA 解码与优先级。本轮没有对照 carry / DSP 顺序是否同一套 | 部分重叠。不整包接入音频 |
@@ -133,7 +133,7 @@ Git 能证实的范围更窄：唯一 remote 是 DelusionFix 自己；69 个提�
 | NVIDIA shader heap | `LarpGpuFixer` 调用 `nv-profile --mb 2048`（`main.rs` 305–306 行） | `apps/larp/src/main.rs` 与 `settings/extra.rs` 第 469–495 行已有 `nv-profile` | zlarp 已有等价或更完整（CLI）。修复器是额外的交互程序 |
 | 混合显卡首选高性能 GPU | 修复器写注册表 `GpuPreference=2`（`main.rs` 243–248 行） | `host.rs` 第 2486 行用 `EnumAdapterByGpuPreference` 高优先级适配器。本轮没有在运行时路径看到同一条 HKCU 写入 | 部分重叠。手段不同 |
 | 发行构建单 codegen unit | `Cargo.toml` 第 73 行 `codegen-units = 1` | 工作区 `Cargo.toml` 无 `codegen-units` | DelusionFix 独有的构建开关，无运行时接口 |
-| 动态 MFG、内置 NR、FSR/XeSS 菜单 | 补帧菜单最高 4x（`settings.rs` 380–385 行）；生成器含 Skodar，无动态 MFG 字段 | `dlssfg.rs` 动态 MFG；本地 DLSS 文档写明 NR/HDR10/Apex ANR 已接线且默认关，正式未接线的大功能是 RR | zlarp 已有等价或更完整（补帧与 NR）。RR 见上一行 |
+| 动态 MFG、内置 NR、FSR/XeSS 菜单 | 补帧菜单最高 4x（`settings.rs` 380–385 行）；生成器含 Skodar，无动态 MFG 字段 | `dlssfg.rs` 动态 MFG；NR/HDR10/Apex ANR／RR 已接线且默认关 | zlarp 已有等价或更完整（补帧、NR、RR） |
 
 ## 5. 整合评估
 
@@ -236,4 +236,5 @@ Git 能证实的范围更窄：唯一 remote 是 DelusionFix 自己；69 个提�
 - **显存监视：** 默认开启，独立线程每分钟看一次。修剪点沿用 v1.7.2 的 100%（`LARP_MEM_TRIM_PCT`），只用 `cardmem::press` 在超过预算时把层内预算压到当前占用，不改 `may_place`。`LARP_MEM_WATCH=0` 关闭。低内存提示只撤掉自己的顶栏面板。
 - **天气：** 已知构建 `b99f876b…` 默认安装 sov87 的动态天气挂钩；每个入口先校验字节，不匹配则跳过该处。`LARP_WEATHER_FIX=0` 整表关闭。不改输入和设置事务。
 - **串流预算：** 小于 10 GiB 的卡仍自动按显存三分之一降低（这是 zlarp 已有行为，不是 DelusionFix 那个默认关闭的 `LARP_STREAM_AUTO`）。仅当该三分之一低于 1536 MB 且进程预算装得下时，抬到 1536 MB，避免共享显卡时串流饿死。8 GB 卡在满预算下的三分之一仍高于该地板，数字不变。
-- **仍不接入：** Skodar、F10 光线重建、`SHARE_UNDER` 12 GiB、低显存 50% `may_place`、`codegen-units = 1`、第二套回读序号锁、staged 地址目录，以及会写 HKCU 的 `LarpGpuFixer`。zlarp 已按高性能适配器枚举设备，并自带 `nv-profile`。
+- **光线重建（后续）：** 已按 DelusionFix／dilih 路径接入 NGX 特征 13：`gbuffer`／`rrdecode`／`dlss` Create·Evaluate，F10／`LARP_UPSCALER=dlss-rr`（非默认）。无 guides／相机时当帧回退 SR；创建／评估失败后本局固定 SR。详见 `docs/dlss-rr-investigation-gate-2026-12-08.zh-CN.md`。
+- **仍不接入：** Skodar、`SHARE_UNDER` 12 GiB、低显存 50% `may_place`、`codegen-units = 1`、第二套回读序号锁、staged 地址目录，以及会写 HKCU 的 `LarpGpuFixer`。zlarp 已按高性能适配器枚举设备，并自带 `nv-profile`。

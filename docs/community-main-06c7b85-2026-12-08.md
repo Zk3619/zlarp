@@ -69,7 +69,7 @@
 
 - owned copy 优先复用本地 alias pool，其余不超过 1 MiB 的小缓冲在 16 MiB 零化共享堆内按 64 KiB 对齐。范围只分配一次，保持首次使用的零值；大缓冲、增长限制或宿主拒绝放置时退回 committed buffer。
 - live/kept 控制被小对象钉住的整堆增长；heap 引用和记账通过资源私有 COM lease 随实际 D3D12 资源释放，而不随 `Shadow` 包装提前释放。保留本地描述符与在途提交持有关系，新增长期 churn、失败回退、非复用范围及 COM 生命周期回归。
-- 只对明确启用 `LARP_OPT_SKIP_UNTOUCHED_LISTS` 的 title 空列表尝试省略提交，默认关闭。barrier、query/open query、named 对象、own list、deferred work 和 PIX 均阻止省略；保留本地 fence/重入提交协议，并在跳过时清理 timestamp zones。
+- 对未触碰的 title 空列表尝试省略提交（`LARP_OPT_SKIP_UNTOUCHED_LISTS`，默认开启，`0`/`off` 可关）。barrier、query/open query、named 对象、own list、deferred work 和 PIX 均阻止省略；保留本地 fence/重入提交协议，并在跳过时清理 timestamp zones。
 - 帧等待在一次时钟锁内取得 tick、wait 和 interval，诊断使用相同快照；未以这项改动替代其他帧率处理。
 
 ### 音频回退、游戏钩子与设置编码

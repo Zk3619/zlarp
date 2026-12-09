@@ -61,6 +61,10 @@ const TITLE: [Words; 25] = [
     [0x15, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
+/// Invalidates larp's older static-sampler pipeline blobs without changing
+/// root signatures or the driver's own shader cache.
+const GENERATION: u32 = 1;
+
 /// The samplers made, by place, and their root signatures: kept, so that the
 /// driver keeps the places.
 struct Made {
@@ -109,6 +113,7 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
     };
     let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
     let mut name = b"sampler places".to_vec();
+    name.extend(GENERATION.to_le_bytes());
     for s in samplers {
         let w = words(s);
         let place = made.samplers.iter().position(|m| *m == w).unwrap_or_else(|| {

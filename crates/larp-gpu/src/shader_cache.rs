@@ -43,10 +43,10 @@ pub(crate) fn counts() -> (u64, u64) {
 
 /// What identifies this translator: the BLAKE3 of its sources
 /// (`larp_shader::sources`: the rules by hash are not among them, each
-/// program's key takes its own, [`cached`]), of this file (the entries' encoding), of
-/// the package version, and of the translation settings it runs with (the loop limit, the view heap's null slot and the
+/// program's key takes its own, [`cached`]), of this file (the entries' encoding), and of the translation settings it runs with (the loop limit, the view heap's null slot and the
 /// end of the title's slots there, the clean-up passes, and every
-/// `LARP_` switch a translation reads, `larp_shader::SWITCHES`).
+/// `LARP_` switch a translation reads, `larp_shader::SWITCHES`). The package
+/// version is not part of the key.
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
@@ -62,7 +62,6 @@ fn build() -> &'static [u8; 32] {
             hash.update(&(source.len() as u64).to_le_bytes());
             hash.update(source.as_bytes());
         }
-        hash.update(env!("CARGO_PKG_VERSION").as_bytes());
         hash.update(&limit.to_le_bytes());
         // So are the view heap's null slot (it differs by host GPU) and the
         // null slot that ends the title's slots there (it follows from the
@@ -74,6 +73,12 @@ fn build() -> &'static [u8; 32] {
         // And whether the host runs waves of 32 (wave64 programs are made
         // for them then): known once the host is made, as it is now.
         hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
+        // And whether the host is NVIDIA's, whose graphics stages read user
+        // data at rows the driver cannot know (`larp_shader::emit::USER_ZERO`).
+        hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
+        // `LARP_HOST_FLOAT` is opt-in and NVIDIA-only. Hash the bits actually
+        // applied so a warm entry from another mode is not reused.
+        hash.update(&larp_shader::emit::host_float_bits().to_le_bytes());
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

@@ -147,11 +147,18 @@ pub(crate) extern "system" fn wait(
         wait = Duration::ZERO;
     }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    // Windows `Sleep(0)` still yields the timeslice. A late frame already sets
+    // `wait` to zero (§10.6 / #3350); sleeping then costs the title thread for
+    // nothing. Same for a zero timeout poll.
     let hr = if wait > limit {
-        std::thread::sleep(limit);
+        if !limit.is_zero() {
+            std::thread::sleep(limit);
+        }
         TIMEOUT
     } else {
-        std::thread::sleep(wait);
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };

@@ -92,9 +92,41 @@ fn now() -> u64 {
     FIRST.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
+/// Whether frame-wait instrumentation runs (`LARP_CARD_TIMES` or
+/// picture-safe `LARP_FRAME_WAITS`).
+pub fn on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let times = crate::cardzones::times();
+        let frame_waits = std::env::var("LARP_FRAME_WAITS").is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
+        });
+        if frame_waits {
+            tracing::info!(
+                "LARP_FRAME_WAITS: title Sleep and kernel wait instrumentation (no GPU timestamps)"
+            );
+        }
+        times || frame_waits
+    })
+}
+
+fn tag() -> &'static str {
+    if crate::cardzones::times() {
+        "LARP_CARD_TIMES"
+    } else {
+        "LARP_FRAME_WAITS"
+    }
+}
+
+/// Presents since the last [`report_own`] reset.
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+
 /// `what` happens now.
 pub(crate) fn happened(what: Then) {
-    if !crate::cardzones::times() {
+    if !on() {
         return;
     }
     let ms = now().saturating_sub(PRESENT_AT.load(Relaxed)) / 1_000_000;
@@ -122,11 +154,14 @@ pub(crate) struct Timed(Option<(Call, Instant)>);
 /// The title made the call `what` on this thread: timed until what this
 /// returns is dropped.
 pub(crate) fn call(what: Call) -> Timed {
-    if !crate::cardzones::times() || INSIDE.replace(true) {
+    if !on() || INSIDE.replace(true) {
         return Timed(None);
     }
     match what {
-        Call::Present => PRESENT_AT.store(now(), Relaxed),
+        Call::Present => {
+            PRESENT_AT.store(now(), Relaxed);
+            FRAMES.fetch_add(1, Relaxed);
+        }
         Call::Execute => happened(Then::Execute),
         _ => {}
     }
@@ -147,7 +182,7 @@ impl Drop for Timed {
 
 /// A wait for a frame event slept `us` microseconds.
 pub(crate) fn slept(us: u64) {
-    if us > 0 && crate::cardzones::times() {
+    if us > 0 && on() {
         SLEPT[0].fetch_add(1, Relaxed);
         SLEPT[1].fetch_add(us, Relaxed);
     }
@@ -171,7 +206,7 @@ const PENDING_MOST: usize = 4096;
 
 /// The title called a queue's `Signal` of `fence` to `value`.
 pub(crate) fn signalled(fence: usize, value: u64) {
-    if !crate::cardzones::times() {
+    if !on() {
         return;
     }
     let mut fences = FENCES.lock().unwrap_or_else(|e| e.into_inner());
@@ -184,7 +219,7 @@ pub(crate) fn signalled(fence: usize, value: u64) {
 /// `fence` has taken `value`: the title's signals of it up to there have
 /// what they asked for.
 pub(crate) fn reached(fence: usize, value: u64) {
-    if !crate::cardzones::times() {
+    if !on() {
         return;
     }
     let mut fences = FENCES.lock().unwrap_or_else(|e| e.into_inner());
@@ -216,23 +251,61 @@ const PLACES: usize = 256;
 struct Place {
     at: AtomicUsize,
     sums: [AtomicU64; 4],
+    /// Nanoseconds asleep in present-relative buckets: [0,6), [6,12), [12,28), [28,∞) ms.
+    phase: [AtomicU64; 4],
 }
 
-static SLEEPS: [Place; PLACES + 1] =
-    [const { Place { at: AtomicUsize::new(0), sums: [const { AtomicU64::new(0) }; 4] } }; PLACES + 1];
+static SLEEPS: [Place; PLACES + 1] = [const {
+    Place {
+        at: AtomicUsize::new(0),
+        sums: [const { AtomicU64::new(0) }; 4],
+        phase: [const { AtomicU64::new(0) }; 4],
+    }
+}; PLACES + 1];
 
-/// The sums of the place `key`, which takes a free one the first time.
-fn place(key: usize) -> &'static [AtomicU64; 4] {
+/// The place for `key`, which takes a free slot the first time.
+fn place(key: usize) -> &'static Place {
     for place in &SLEEPS[..PLACES] {
         let at = match place.at.load(Relaxed) {
             0 => place.at.compare_exchange(0, key, Relaxed, Relaxed).err().unwrap_or(key),
             at => at,
         };
         if at == key {
-            return &place.sums;
+            return place;
         }
     }
-    &SLEEPS[PLACES].sums
+    &SLEEPS[PLACES]
+}
+
+/// Credits nanoseconds of `[began_ns, end_ns)` into present-relative phase buckets.
+fn credit_phases(sums_phase: &[AtomicU64; 4], began_ns: u64, end_ns: u64) {
+    let present = PRESENT_AT.load(Relaxed);
+    if present == 0 || end_ns <= began_ns {
+        return;
+    }
+    let boundary_ns = |ms: u64| present.saturating_add(ms.saturating_mul(1_000_000));
+    let mut t = began_ns;
+    while t < end_ns {
+        let ms_since = t.saturating_sub(present) / 1_000_000;
+        let (bucket, next_ms) = if ms_since < 6 {
+            (0, 6)
+        } else if ms_since < 12 {
+            (1, 12)
+        } else if ms_since < 28 {
+            (2, 28)
+        } else {
+            (3, u64::MAX)
+        };
+        let segment_end = if bucket == 3 {
+            end_ns
+        } else {
+            end_ns.min(boundary_ns(next_ms))
+        };
+        if segment_end > t {
+            sums_phase[bucket].fetch_add(segment_end - t, Relaxed);
+        }
+        t = segment_end;
+    }
 }
 
 /// Two `Sleep` calls from one place on one thread are passes of one loop
@@ -248,35 +321,66 @@ thread_local! {
 /// The title called `Sleep(ms)` from `at` (the return address's offset in
 /// its image; 0: from below it), and `sleep` makes the call.
 pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
-    if !crate::cardzones::times() {
+    if !on() {
         return sleep();
     }
     let key = at + 1;
-    let sums = place(key);
+    let place = place(key);
     let began = Instant::now();
+    let began_ns = now();
     if let Some((last, returned)) = LAST_SLEEP.get()
         && last == key
     {
         let gap = began.duration_since(returned);
         if gap < LOOP_GAP {
-            sums[2].fetch_add(gap.as_nanos() as u64, Relaxed);
+            place.sums[2].fetch_add(gap.as_nanos() as u64, Relaxed);
         }
     }
     sleep();
     let returned = Instant::now();
-    sums[0].fetch_add(1, Relaxed);
-    sums[1].fetch_add(returned.duration_since(began).as_nanos() as u64, Relaxed);
-    sums[3].fetch_max(u64::from(ms), Relaxed);
+    let end_ns = now();
+    place.sums[0].fetch_add(1, Relaxed);
+    place.sums[1].fetch_add(returned.duration_since(began).as_nanos() as u64, Relaxed);
+    place.sums[3].fetch_max(u64::from(ms), Relaxed);
+    credit_phases(&place.phase, began_ns, end_ns);
     LAST_SLEEP.set(Some((key, returned)));
+}
+
+/// The title blocked on a waitable object from `at`; `wait` makes the call.
+pub fn title_wait(at: usize, wait: impl FnOnce() -> u32) -> u32 {
+    if !on() {
+        return wait();
+    }
+    let key = (at + 1) | (1usize << 60);
+    let place = place(key);
+    let began = Instant::now();
+    let began_ns = now();
+    if let Some((last, returned)) = LAST_SLEEP.get()
+        && last == key
+    {
+        let gap = began.duration_since(returned);
+        if gap < LOOP_GAP {
+            place.sums[2].fetch_add(gap.as_nanos() as u64, Relaxed);
+        }
+    }
+    let status = wait();
+    let returned = Instant::now();
+    let end_ns = now();
+    place.sums[0].fetch_add(1, Relaxed);
+    place.sums[1].fetch_add(returned.duration_since(began).as_nanos() as u64, Relaxed);
+    credit_phases(&place.phase, began_ns, end_ns);
+    LAST_SLEEP.set(Some((key, returned)));
+    status
 }
 
 /// The report's line for the title's `Sleep` calls.
 fn sleeps(frames: f64) {
-    let mut places: Vec<(usize, [u64; 4])> = SLEEPS
+    let mut places: Vec<(usize, [u64; 4], [u64; 4])> = SLEEPS
         .iter()
         .filter_map(|p| {
             let sums = p.sums.each_ref().map(|c| c.swap(0, Relaxed));
-            (sums[0] > 0).then(|| (p.at.load(Relaxed), sums))
+            let phase = p.phase.each_ref().map(|c| c.swap(0, Relaxed));
+            (sums[0] > 0).then(|| (p.at.load(Relaxed), sums, phase))
         })
         .collect();
     if places.is_empty() {
@@ -285,29 +389,50 @@ fn sleeps(frames: f64) {
     places.sort_by_key(|p| std::cmp::Reverse(p.1[1] + p.1[2]));
     let ms = |ns: u64| ns as f64 / 1e6 / frames;
     let all: u64 = places.iter().map(|p| p.1[1] + p.1[2]).sum();
+    let label = tag();
     let named: Vec<String> = places
         .iter()
         .take(12)
-        .map(|&(at, [calls, asleep, between, most])| {
+        .map(|&(at, [calls, asleep, between, most], phase)| {
             let place = match at {
                 0 => "further places".to_owned(),
                 1 => "below the title's image".to_owned(),
+                at if at & (1 << 60) != 0 => format!("+{:#x}", (at & !(1 << 60)) - 1),
                 at => format!("+{:#x}", at - 1),
             };
+            let kind = if at & (1 << 60) != 0 {
+                "wait".to_owned()
+            } else {
+                format!("Sleep({most})")
+            };
             format!(
-                "{place} Sleep({most}) {:.1} calls, {:.3} ms asleep, {:.3} ms between the calls of a loop",
+                "{place} {kind} {:.1} calls, {:.3} ms asleep, {:.3} ms between the calls of a loop; blocked \
+                 {:.3}/{:.3}/{:.3}/{:.3} ms in 0-6/6-12/12-28/28+ after present",
                 calls as f64 / frames,
                 ms(asleep),
-                ms(between)
+                ms(between),
+                ms(phase[0]),
+                ms(phase[1]),
+                ms(phase[2]),
+                ms(phase[3]),
             )
         })
         .collect();
     tracing::info!(
-        "the title's own Sleep calls (LARP_CARD_TIMES), per frame over {frames:.0} frames, by the place in the title's image that called (the return address; the heaviest of {} places, {:.2} ms in all of them, threads added up): {}",
+        "the title's own Sleep and wait calls ({label}), per frame over {frames:.0} frames, by the place in the title's image that called (the return address; the heaviest of {} places, {:.2} ms in all of them, threads added up): {}",
         places.len(),
         ms(all),
         named.join("; "),
     );
+}
+
+/// Picture-safe reporting when only `LARP_FRAME_WAITS` is on.
+pub(crate) fn report_own() {
+    if !on() || crate::cardzones::times() {
+        return;
+    }
+    let frames = FRAMES.swap(0, Relaxed).max(1) as f64;
+    report(frames);
 }
 
 /// Behind the report of the card's time: the sums here since the last
@@ -320,10 +445,11 @@ pub(crate) fn report(frames: f64) {
         counts.truncate(counts.iter().rposition(|&n| n > 0).map_or(0, |last| last + 1));
         counts.iter().map(|&n| format!("{:.decimals$}", n as f64 / frames)).collect::<Vec<_>>().join(" ")
     };
+    let label = tag();
     let (draws, executes) = (by_ms(Then::Draw, 0), by_ms(Then::Execute, 1));
     if !draws.is_empty() {
         tracing::info!(
-            "the title's frame by the millisecond after its present (LARP_CARD_TIMES), per frame over {frames:.0} frames, \
+            "the title's frame by the millisecond after its present ({label}), per frame over {frames:.0} frames, \
              from the first millisecond on (the {SLICES}th has all that came later): draws and dispatches recorded: {draws}; \
              ExecuteCommandLists begun: {executes}",
         );
@@ -356,7 +482,7 @@ pub(crate) fn report(frames: f64) {
         return;
     }
     tracing::info!(
-        "the title's frame in the layer (LARP_CARD_TIMES), per frame over {frames:.0} frames: its calls as ms inside (calls a \
+        "the title's frame in the layer ({label}), per frame over {frames:.0} frames: its calls as ms inside (calls a \
          frame, the longest in ms): {}; of the waits for a frame event {:.1} a frame slept, {:.2} ms; from the title's signal \
          of a fence to the fence's value: {}",
         calls.join("; "),

@@ -531,7 +531,6 @@ mod tests {
         assert_eq!(heap_line(Some(Some(2048))).unwrap(), "shader heap: 2048 MiB, from the driver profile");
     }
 
-
     #[test]
     fn every_start_option_has_a_default_first_and_distinct_values() {
         for o in STARTS {

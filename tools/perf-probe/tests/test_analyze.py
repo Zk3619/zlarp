@@ -27,6 +27,7 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(len(parsed["card_place"]), 1)
 
         stacks = (FIX / "sample-stacks.txt").read_text(encoding="utf-8")
+        resources = analyze.load_resources(FIX / "sample.resources.json")
         report = analyze.build_report(
             parsed,
             tag="fixture",
@@ -34,6 +35,7 @@ class AnalyzeTests(unittest.TestCase):
             stacks_text=stacks,
             start=None,
             end=None,
+            resources=resources,
         )
         self.assertEqual(report["schema"], analyze.SCHEMA)
         self.assertEqual(report["frames"]["windows"], 2)
@@ -54,6 +56,11 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(by_id["card_place_fallback"]["status"], "observed")
         self.assertEqual(by_id["spike_wait"]["status"], "observed")
         self.assertEqual(by_id["vram_budget"]["status"], "observed")
+        self.assertEqual(by_id["commit_vs_working_set"]["status"], "observed")
+        self.assertTrue(report["occupancy"]["present"])
+        self.assertGreater(report["occupancy"]["cpu_cores_equiv_avg"], 5)
+        self.assertGreater(report["occupancy"]["vram_dedicated_mb_peak"], 9000)
+        self.assertGreater(report["occupancy"]["gpu_3d_util_median"], 90)
 
     def test_time_window_filters_frames(self):
         lines = (FIX / "sample.log").read_text(encoding="utf-8").splitlines(keepends=True)
@@ -70,6 +77,7 @@ class AnalyzeTests(unittest.TestCase):
                 str(FIX / "sample.log"),
                 str(stem),
                 "--stacks", str(FIX / "sample-stacks.txt"),
+                "--resources", str(FIX / "sample.resources.json"),
                 "--tag", "fixture",
             ])
             self.assertEqual(rc, 0)

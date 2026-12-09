@@ -1,0 +1,57 @@
+{
+  "schema": "larp-perf-resources@2",
+  "tag": "fixture",
+  "pid": 11188,
+  "process": "larp",
+  "seconds": 10.0,
+  "samples": 20,
+  "logical_processors": 8,
+  "cpu": {
+    "core_seconds": 64.5,
+    "cores_equiv_avg": 6.45,
+    "cores_equiv_median": 6.4,
+    "cores_equiv_peak": 7.1,
+    "pct_of_logical_avg": 80.625,
+    "pct_of_logical_median": 80.0,
+    "pct_of_logical_peak": 88.75
+  },
+  "memory": {
+    "ws_mb_avg": 11264.0,
+    "ws_mb_median": 11200.0,
+    "ws_mb_peak": 12000.0,
+    "private_mb_avg": 21504.0,
+    "private_mb_median": 21400.0,
+    "private_mb_peak": 22528.0,
+    "virtual_mb_peak": 40000.0,
+    "sys_available_mb_median": 8192.0,
+    "sys_commit_pct_peak": 62.5
+  },
+  "gpu": {
+    "util_3d_median": 94.0,
+    "util_3d_peak": 99.0,
+    "util_copy_median": 12.0,
+    "util_copy_peak": 40.0,
+    "util_compute_median": 5.0,
+    "util_compute_peak": 20.0,
+    "util_video_median": null,
+    "util_other_median": null,
+    "engine_paths": 16
+  },
+  "vram": {
+    "dedicated_mb_avg": 9150.0,
+    "dedicated_mb_median": 9100.0,
+    "dedicated_mb_peak": 9400.0,
+    "shared_mb_avg": 900.0,
+    "shared_mb_median": 890.0,
+    "shared_mb_peak": 980.0,
+    "local_mb_peak": 9150.0,
+    "total_committed_mb_peak": 10000.0,
+    "adapter_dedicated_mb_peak": 11485.0,
+    "adapter_shared_mb_peak": 1200.0,
+    "process_memory_paths": 8
+  },
+  "warnings": [],
+  "limits": [
+    "working-set / private-commit / dedicated-VRAM / shared-GPU are separate ledgers; do not add them"
+  ]
+}

@@ -10,6 +10,9 @@ Produces:
   <stem>.cpu-phases.csv     per-window CPU phase rows
   <stem>.gpu-kinds.csv      heaviest GPU kind rows when present
 
+Optional --resources merges Sample-Resources.ps1 occupancy
+(larp-perf-resources@2): CPU cores/%, WS/private, GPU engtype utils, VRAM.
+
 Inclusive / sampled / overlapping intervals must not be summed into one
 frame latency. Timing-on runs are attribution only, not FPS baselines.
 """
@@ -238,6 +241,35 @@ def parse_kind_list(text: str) -> list[dict]:
     return items
 
 
+EXCLUSIVE_SECTION = re.compile(r"(graphics queue|compute queue):\s*(.*?)(?=(?:graphics queue|compute queue):|$)")
+EXCLUSIVE_FIELD = re.compile(
+    r"(?P<name>draws \(all stages together\)|dispatch command intervals|"
+    r"binding before dispatch|commands after dispatch \(including title barriers\)|"
+    r"layer|before first work|other|.+?)\s+(?P<ms>[\d.]+) ms in (?P<kinds>\d+) kinds"
+)
+
+
+def parse_exclusive_work(text: str) -> list[dict]:
+    """Parse CardStages exclusive totals: 'graphics queue: draws ... Ms in N kinds, ...'."""
+    items = []
+    # Prefer queue-section form used by current LARP_CARD_TIMES=stages reports.
+    sections = list(EXCLUSIVE_SECTION.finditer(text))
+    if sections:
+        for sec in sections:
+            queue = sec.group(1)
+            for field in EXCLUSIVE_FIELD.finditer(sec.group(2)):
+                name = field.group("name").strip().lstrip(",").strip()
+                items.append({
+                    "name": f"{queue}: {name}",
+                    "ms_per_frame": float(field.group("ms")),
+                    "kinds": int(field.group("kinds")),
+                })
+        if items:
+            return items
+    # Legacy semicolon form: 'draw 10.100; compute.bind 0.740'
+    return parse_kind_list(text)
+
+
 def windows(lines, start=None, end=None):
     """Yield present windows with optional host/GPU/VRAM continuation lines."""
     row = None
@@ -284,7 +316,7 @@ def windows(lines, start=None, end=None):
             if marker is None and "dispatch boundaries unsplit" in line:
                 marker = "dispatch boundaries unsplit:"
             if marker and marker in line:
-                row["gpu_work_totals"] = parse_kind_list(line.split(marker, 1)[1].strip())
+                row["gpu_work_totals"] = parse_exclusive_work(line.split(marker, 1)[1].strip())
             row["dispatch_boundaries"] = (
                 "split" if "dispatch boundaries split" in line else
                 "unsplit" if "dispatch boundaries unsplit" in line else None
@@ -604,6 +636,119 @@ def summarize_gpu(frames: list[dict]) -> dict:
     }
 
 
+def load_resources(path: Path | None) -> dict | None:
+    """Load Sample-Resources JSON (@2 preferred) or summarize a phase-sample.csv."""
+    if path is None or not path.is_file():
+        return None
+    if path.suffix.lower() == ".json":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("schema", "").startswith("larp-perf-resources"):
+            return data
+        return None
+    # CSV fallback: compute the same top-level occupancy fields.
+    with path.open("r", encoding="utf-8-sig", newline="") as src:
+        rows = list(csv.DictReader(src))
+    if not rows:
+        return None
+
+    def col(name):
+        values = []
+        for row in rows:
+            raw = row.get(name) or row.get(name.replace("cpu_cores_equiv", "cores_equiv"))
+            if raw in (None, ""):
+                # legacy column names from resources@1
+                legacy = {
+                    "cpu_cores_equiv": "cores_equiv",
+                    "cpu_pct_of_logical": None,
+                    "vram_dedicated_mb": None,
+                    "gpu_3d_util": "gpu_3d_util_avg",
+                }.get(name)
+                if legacy:
+                    raw = row.get(legacy)
+            if raw in (None, ""):
+                continue
+            try:
+                values.append(float(raw))
+            except ValueError:
+                continue
+        return values
+
+    cores = col("cpu_cores_equiv") or col("cores_equiv")
+    return {
+        "schema": "larp-perf-resources@2-from-csv",
+        "samples": len(rows),
+        "logical_processors": as_int(rows[0].get("logical_processors")),
+        "cpu": {
+            "cores_equiv_avg": mean(cores),
+            "cores_equiv_median": median(cores),
+            "cores_equiv_peak": peak(cores),
+            "pct_of_logical_avg": mean(col("cpu_pct_of_logical")),
+            "pct_of_logical_peak": peak(col("cpu_pct_of_logical")),
+        },
+        "memory": {
+            "ws_mb_avg": mean(col("ws_mb")),
+            "ws_mb_peak": peak(col("ws_mb")),
+            "private_mb_avg": mean(col("private_mb")),
+            "private_mb_peak": peak(col("private_mb")),
+            "sys_available_mb_median": median(col("sys_available_mb")),
+            "sys_commit_pct_peak": peak(col("sys_commit_pct")),
+        },
+        "gpu": {
+            "util_3d_median": median(col("gpu_3d_util") or col("gpu_3d_util_avg")),
+            "util_3d_peak": peak(col("gpu_3d_util") or col("gpu_3d_util_avg")),
+            "util_copy_median": median(col("gpu_copy_util")),
+            "util_compute_median": median(col("gpu_compute_util")),
+        },
+        "vram": {
+            "dedicated_mb_avg": mean(col("vram_dedicated_mb")),
+            "dedicated_mb_peak": peak(col("vram_dedicated_mb")),
+            "shared_mb_avg": mean(col("vram_shared_mb")),
+            "shared_mb_peak": peak(col("vram_shared_mb")),
+            "adapter_dedicated_mb_peak": peak(col("adapter_dedicated_mb")),
+        },
+        "csv": str(path),
+    }
+
+
+def summarize_occupancy(resources: dict | None) -> dict:
+    if not resources:
+        return {"present": False}
+    cpu = resources.get("cpu") or {}
+    mem = resources.get("memory") or {}
+    gpu = resources.get("gpu") or {}
+    vram = resources.get("vram") or {}
+    return {
+        "present": True,
+        "schema": resources.get("schema"),
+        "samples": resources.get("samples"),
+        "seconds": resources.get("seconds"),
+        "logical_processors": resources.get("logical_processors"),
+        "cpu_cores_equiv_avg": cpu.get("cores_equiv_avg"),
+        "cpu_cores_equiv_peak": cpu.get("cores_equiv_peak"),
+        "cpu_pct_of_logical_avg": cpu.get("pct_of_logical_avg"),
+        "cpu_pct_of_logical_peak": cpu.get("pct_of_logical_peak"),
+        "ws_mb_avg": mem.get("ws_mb_avg"),
+        "ws_mb_peak": mem.get("ws_mb_peak"),
+        "private_mb_avg": mem.get("private_mb_avg"),
+        "private_mb_peak": mem.get("private_mb_peak"),
+        "sys_available_mb_median": mem.get("sys_available_mb_median"),
+        "sys_commit_pct_peak": mem.get("sys_commit_pct_peak"),
+        "gpu_3d_util_median": gpu.get("util_3d_median"),
+        "gpu_3d_util_peak": gpu.get("util_3d_peak"),
+        "gpu_copy_util_median": gpu.get("util_copy_median"),
+        "gpu_compute_util_median": gpu.get("util_compute_median"),
+        "vram_dedicated_mb_avg": vram.get("dedicated_mb_avg"),
+        "vram_dedicated_mb_peak": vram.get("dedicated_mb_peak"),
+        "vram_shared_mb_avg": vram.get("shared_mb_avg"),
+        "vram_shared_mb_peak": vram.get("shared_mb_peak"),
+        "adapter_dedicated_mb_peak": vram.get("adapter_dedicated_mb_peak"),
+        "warnings": resources.get("warnings") or [],
+        "notes": resources.get("limits") or [
+            "Working set, private commit, dedicated VRAM and shared GPU are separate ledgers.",
+        ],
+    }
+
+
 def summarize_stacks(text: str | None) -> dict:
     if not text:
         return {"contexts": 0, "hints": []}
@@ -633,7 +778,9 @@ def summarize_stacks(text: str | None) -> dict:
     }
 
 
-def build_checklist(parsed: dict, frames_sum: dict, cpu_sum: dict, gpu_sum: dict, stacks_sum: dict) -> list[dict]:
+def build_checklist(parsed: dict, frames_sum: dict, cpu_sum: dict, gpu_sum: dict,
+                    stacks_sum: dict, occupancy: dict | None = None) -> list[dict]:
+    occupancy = occupancy or {"present": False}
     answers = []
 
     gpu_ms = frames_sum.get("gpu_ms_median") or gpu_sum.get("graphics_queue_ms_median")
@@ -770,6 +917,7 @@ def build_checklist(parsed: dict, frames_sum: dict, cpu_sum: dict, gpu_sum: dict
         })
 
     pct = frames_sum.get("vram_budget_peak_pct")
+    occ_vram_peak = occupancy.get("vram_dedicated_mb_peak")
     if pct is not None:
         answers.append({
             "id": "vram_budget",
@@ -779,6 +927,8 @@ def build_checklist(parsed: dict, frames_sum: dict, cpu_sum: dict, gpu_sum: dict
                 "vram_used_peak_mb": frames_sum.get("vram_used_peak_mb"),
                 "vram_budget_peak_mb": frames_sum.get("vram_budget_peak_mb"),
                 "vram_budget_peak_pct": pct,
+                "probe_vram_dedicated_mb_peak": occ_vram_peak,
+                "probe_vram_shared_mb_peak": occupancy.get("vram_shared_mb_peak"),
             },
             "reading": (
                 "专用占用接近系统预算；先看驻留优先级与 mip 缓存，再加主机副本。"
@@ -786,24 +936,59 @@ def build_checklist(parsed: dict, frames_sum: dict, cpu_sum: dict, gpu_sum: dict
                 "本窗专用占用低于报告预算的 90%。"
             ),
         })
+    elif occ_vram_peak is not None:
+        answers.append({
+            "id": "vram_budget",
+            "question": CHECKLIST[5][1],
+            "status": "observed",
+            "evidence": {
+                "probe_vram_dedicated_mb_peak": occ_vram_peak,
+                "probe_vram_shared_mb_peak": occupancy.get("vram_shared_mb_peak"),
+                "adapter_dedicated_mb_peak": occupancy.get("adapter_dedicated_mb_peak"),
+                "gpu_3d_util_median": occupancy.get("gpu_3d_util_median"),
+            },
+            "reading": "日志无 card-memory 续行；已用资源探针的进程专用／共享显存。专用与共享不能相加。",
+        })
     else:
         answers.append({
             "id": "vram_budget",
             "question": CHECKLIST[5][1],
             "status": "missing",
             "evidence": {},
-            "reading": "present 窗口旁没有 card-memory 续行。",
+            "reading": "无 card-memory 续行，也无资源探针显存采样。运行 Sample-Resources.ps1 或开 LARP_CARD_TIMES。",
         })
 
-    answers.append({
-        "id": "commit_vs_working_set",
-        "question": CHECKLIST[6][1],
-        "status": "external",
-        "evidence": {
-            "note": "工作集、私有提交、专用 GPU、共享 GPU 是四本账。",
-        },
-        "reading": "用 Sample-Resources.ps1 / phase-sample.csv 与日志对照；这些计数不能相加。",
-    })
+    if occupancy.get("present"):
+        answers.append({
+            "id": "commit_vs_working_set",
+            "question": CHECKLIST[6][1],
+            "status": "observed",
+            "evidence": {
+                "ws_mb_avg": occupancy.get("ws_mb_avg"),
+                "ws_mb_peak": occupancy.get("ws_mb_peak"),
+                "private_mb_avg": occupancy.get("private_mb_avg"),
+                "private_mb_peak": occupancy.get("private_mb_peak"),
+                "cpu_cores_equiv_avg": occupancy.get("cpu_cores_equiv_avg"),
+                "gpu_3d_util_median": occupancy.get("gpu_3d_util_median"),
+                "vram_dedicated_mb_peak": occupancy.get("vram_dedicated_mb_peak"),
+                "vram_shared_mb_peak": occupancy.get("vram_shared_mb_peak"),
+                "sys_commit_pct_peak": occupancy.get("sys_commit_pct_peak"),
+            },
+            "reading": (
+                "已分开记账：工作集、私有提交、GPU 3D 利用率、专用显存、共享显存；"
+                "系统 commit% 仅作主机压力参考，不能与进程账相加。"
+            ),
+        })
+    else:
+        answers.append({
+            "id": "commit_vs_working_set",
+            "question": CHECKLIST[6][1],
+            "status": "external",
+            "evidence": {
+                "note": "工作集、私有提交、专用 GPU、共享 GPU 是四本账。",
+            },
+            "reading": "用 Sample-Resources.ps1 / phase-sample.csv 与日志对照；这些计数不能相加。",
+        })
     return answers
 
 
@@ -862,24 +1047,52 @@ def render_summary_md(report: dict) -> str:
         for row in stacks["hints"]:
             lines.append(f"- `{row['hint']}`: {row['hits']} / {stacks['contexts']} contexts")
         lines.append("")
+    occ = report.get("occupancy") or {}
+    if occ.get("present"):
+        lines.append("## 资源占用探针（CPU／内存／GPU／显存）")
+        lines.append("")
+        lines.append(
+            f"- CPU：平均 {occ.get('cpu_cores_equiv_avg')} 核等效"
+            f"（{occ.get('cpu_pct_of_logical_avg')}% / {occ.get('logical_processors')} 逻辑处理器），"
+            f"峰值 {occ.get('cpu_cores_equiv_peak')} 核"
+        )
+        lines.append(
+            f"- 内存：工作集 avg/peak {occ.get('ws_mb_avg')} / {occ.get('ws_mb_peak')} MiB；"
+            f"私有提交 avg/peak {occ.get('private_mb_avg')} / {occ.get('private_mb_peak')} MiB"
+        )
+        lines.append(
+            f"- GPU 利用率：3D 中位/峰值 {occ.get('gpu_3d_util_median')} / {occ.get('gpu_3d_util_peak')}%；"
+            f"Copy 中位 {occ.get('gpu_copy_util_median')}%；Compute 中位 {occ.get('gpu_compute_util_median')}%"
+        )
+        lines.append(
+            f"- 显存：进程专用 avg/peak {occ.get('vram_dedicated_mb_avg')} / {occ.get('vram_dedicated_mb_peak')} MiB；"
+            f"共享 peak {occ.get('vram_shared_mb_peak')} MiB；适配器专用 peak {occ.get('adapter_dedicated_mb_peak')} MiB"
+        )
+        if occ.get("sys_commit_pct_peak") is not None:
+            lines.append(f"- 系统 commit 峰值占比 {occ.get('sys_commit_pct_peak')}%（主机压力，非进程账）")
+        lines.append("")
+        lines.append("以上四本账不能相加。")
+        lines.append("")
     lines.extend([
         "## 约束",
         "",
         "- 计时／抓栈区间不参与最终 FPS 对照。",
         "- 区间含子调用、可并行、可抽样，不能相加成单帧延迟。",
         "- 图形／计算队列重叠，不能相加当作整帧 GPU 时间。",
+        "- 工作集、私有提交、专用显存、共享 GPU 分开记账。",
         "",
     ])
     return "\n".join(lines)
 
 
 def build_report(parsed: dict, *, tag: str, log_path: Path, stacks_text: str | None,
-                 start: str | None, end: str | None) -> dict:
+                 start: str | None, end: str | None, resources: dict | None = None) -> dict:
     frames_sum = summarize_frames(parsed["frames"])
     cpu_sum = summarize_cpu(parsed["cpu_windows"])
     gpu_sum = summarize_gpu(parsed["frames"])
     stacks_sum = summarize_stacks(stacks_text)
-    checklist = build_checklist(parsed, frames_sum, cpu_sum, gpu_sum, stacks_sum)
+    occupancy = summarize_occupancy(resources)
+    checklist = build_checklist(parsed, frames_sum, cpu_sum, gpu_sum, stacks_sum, occupancy)
     return {
         "schema": SCHEMA,
         "tag": tag,
@@ -889,10 +1102,12 @@ def build_report(parsed: dict, *, tag: str, log_path: Path, stacks_text: str | N
             "start": start,
             "end": end,
             "settings_guess": parsed.get("settings") or {},
+            "resources": (resources or {}).get("csv") or (resources or {}).get("schema"),
         },
         "frames": frames_sum,
         "cpu": cpu_sum,
         "gpu": gpu_sum,
+        "occupancy": occupancy,
         "pipelines": {
             "episodes": len(parsed["pipelines"]),
             "longest_s_peak": peak([p.get("longest_s") for p in parsed["pipelines"]]),
@@ -926,6 +1141,11 @@ def main(argv=None) -> int:
     parser.add_argument("--start", help="inclusive ISO timestamp with Z or ±HH:MM")
     parser.add_argument("--end", help="exclusive ISO timestamp with Z or ±HH:MM")
     parser.add_argument("--stacks", type=Path, help="optional stacks capture (.txt)")
+    parser.add_argument(
+        "--resources",
+        type=Path,
+        help="Sample-Resources JSON (larp-perf-resources@2) or phase-sample.csv",
+    )
     parser.add_argument("--tag", help="report tag; default stem name")
     args = parser.parse_args(argv)
 
@@ -942,6 +1162,7 @@ def main(argv=None) -> int:
     stacks_text = None
     if args.stacks and args.stacks.is_file():
         stacks_text = args.stacks.read_text(encoding="utf-8", errors="replace")
+    resources = load_resources(args.resources)
 
     stem = args.stem
     if stem.suffix:
@@ -957,6 +1178,7 @@ def main(argv=None) -> int:
         stacks_text=stacks_text,
         start=args.start,
         end=args.end,
+        resources=resources,
     )
 
     json_path = Path(str(stem) + ".attribution.json")

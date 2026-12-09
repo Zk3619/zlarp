@@ -30,6 +30,8 @@ pub enum Kind {
 pub enum Target {
     /// A field of the title's settings block, at this offset.
     Field { at: usize, kind: Kind },
+    /// A startup-only optimization selected through an environment variable.
+    StartupEnv { env: &'static str, default_on: bool },
     /// The render size while an upscaler of ours answers the title's, as
     /// a part of the output size (`apps/larp` `fsr_render_size`).
     UpscalerScale,
@@ -100,6 +102,7 @@ impl Target {
     pub const fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::Field { at: 0x4f0, kind: Kind::Bool } => Some(if ASYNC_COMPUTE_DEFAULT { "on" } else { "off" }),
+            Target::StartupEnv { default_on, .. } => Some(if default_on { "on" } else { "off" }),
             Target::RecordingWorkers => Some("auto"),
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
@@ -140,7 +143,8 @@ impl Target {
     pub const fn in_block(self) -> bool {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => true,
-            Target::UpscalerScale
+            Target::StartupEnv { .. }
+            | Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
@@ -219,6 +223,8 @@ pub enum Page {
     /// Fields whose effect was read in the title's code, and the layer's
     /// own option.
     Picture,
+    /// CPU, scheduling and startup performance options.
+    Performance,
     /// Fields the title reads whose effect on this host is not known.
     Untested,
 }
@@ -394,9 +400,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside larp.exe, or LARP_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
+        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), DittoSR (dittosr beside larp.exe, or LARP_DITTOSR_PATH), or NVIDIA DLSS Ray Reconstruction (dlss-rr: denoising too; needs nvngx_dlssd.dll in the model folder; frames without G-buffer guides or the camera hook fall back to Super Resolution for that frame, and create/evaluate failure stays on SR for the run), in place of the title's own, which renders at two thirds of the output size (off).",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0), c("dlss-rr", 4.0)],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },
@@ -404,7 +410,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (DLAA / anti-aliasing alone — full output resolution, heavy at 4K), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels. Prefer changing this before play; a live jump to native at 4K can briefly overshoot card memory.",
+        about: "Render size while DLSS, FSR, DittoSR or DLSS-RR upscales, each side as a part of the output's: native 1 (DLAA / anti-aliasing alone — full output resolution, heavy at 4K), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels. Prefer changing this before play; a live jump to native at 4K can briefly overshoot card memory.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
@@ -421,7 +427,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
+        about: "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS / DLSS-RR, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),
@@ -823,16 +829,125 @@ pub const SETTINGS: &[Setting] = &[
     untested("texture_quality", "Texture quality", "Texture quality; no reader of it was found.", 0x4d4, Kind::I32, QUALITY, When::Now),
     untested("volumetrics_quality", "Volumetrics quality", "Quality of volumetric effects (fog, light shafts).", 0x4d8, Kind::I32, QUALITY, When::Now),
     untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY, When::Now),
-    untested("async_compute_enabled", "Asynchronous compute", "Uses a separate compute queue, independently of recording thread count. Requires restarting the game.", 0x4f0, Kind::Bool, SWITCH, When::Start("the graphics and compute contexts are created at startup")),
+    Setting {
+        key: "async_compute_enabled",
+        page: Page::Performance,
+        label: "Asynchronous compute",
+        about: "Uses a separate compute queue, independently of recording thread count. Requires restarting the game.",
+        target: field(0x4f0, Kind::Bool),
+        choices: SWITCH,
+        when: When::Start("the graphics and compute contexts are created at startup"),
+        env: None,
+    },
     Setting {
         key: "recording_workers",
-        page: Page::Untested,
+        page: Page::Performance,
         label: "CPU recording threads",
         about: "Number of CPU threads that record graphics work. Auto uses the maximum supported by this build (up to 8). Asynchronous compute requires 5. Takes effect after restarting the game.",
         target: Target::RecordingWorkers,
         choices: &[c("5", 5.0), c("6", 6.0), c("7", 7.0), c("8", 8.0)],
         when: When::Start("recording worker pools are created at startup"),
         env: None,
+    },
+    Setting {
+        key: "record_priority",
+        page: Page::Performance,
+        label: "Recording thread priority",
+        about: "Raises recording workers to THREAD_PRIORITY_HIGHEST and never lowers them. Restart required. Measured about 3 ms faster on an 8-core host; may slightly increase job-thread waits or latency in other processes.",
+        target: Target::StartupEnv { env: "LARP_OPT_RECORD_PRIORITY", default_on: true },
+        choices: SWITCH,
+        when: When::Start("recording thread priority is selected at startup"),
+        env: Some("LARP_OPT_RECORD_PRIORITY"),
+    },
+    Setting {
+        key: "keep_graphics_pipelines",
+        page: Page::Performance,
+        label: "Keep graphics pipelines",
+        about: "Keeps warmed graphics pipelines in RAM. Requires at least 64 GiB of system RAM and a restart. The same key under [layer] remains supported.",
+        target: Target::StartupEnv { env: "LARP_KEEP_GRAPHICS_PIPELINES", default_on: false },
+        choices: SWITCH,
+        when: When::Start("graphics pipeline residency is selected at startup"),
+        env: Some("LARP_KEEP_GRAPHICS_PIPELINES"),
+    },
+    Setting {
+        key: "copy_memo",
+        page: Page::Performance,
+        label: "Copy lookup memo",
+        about: "Experimental / NO_WIN in our A/B: memoizes per-list shadow lookups. Restart required.",
+        target: Target::StartupEnv { env: "LARP_OPT_COPY_MEMO", default_on: false },
+        choices: SWITCH,
+        when: When::Start("the experimental optimization is selected at startup"),
+        env: Some("LARP_OPT_COPY_MEMO"),
+    },
+    Setting {
+        key: "table_snapshot_reuse",
+        page: Page::Performance,
+        label: "Table snapshot reuse",
+        about: "Experimental / NO_WIN in our A/B: reuses descriptor-table snapshots within a stand call. Restart required.",
+        target: Target::StartupEnv { env: "LARP_OPT_TABLE_SNAPSHOT_REUSE", default_on: false },
+        choices: SWITCH,
+        when: When::Start("the experimental optimization is selected at startup"),
+        env: Some("LARP_OPT_TABLE_SNAPSHOT_REUSE"),
+    },
+    Setting {
+        key: "exact_prior_carry",
+        page: Page::Performance,
+        label: "Exact prior carry",
+        about: "Experimental / NO_WIN in our A/B: carries matching transient descriptor state. Restart required.",
+        target: Target::StartupEnv { env: "LARP_OPT_EXACT_PRIOR_CARRY", default_on: false },
+        choices: SWITCH,
+        when: When::Start("the experimental optimization is selected at startup"),
+        env: Some("LARP_OPT_EXACT_PRIOR_CARRY"),
+    },
+    Setting {
+        key: "stable_desc",
+        page: Page::Performance,
+        label: "Stable descriptor reuse",
+        about: "Experimental / NO_WIN in our A/B: reuses stable descriptor translations within a host-list part. Restart required.",
+        target: Target::StartupEnv { env: "LARP_OPT_STABLE_DESC", default_on: false },
+        choices: SWITCH,
+        when: When::Start("the experimental optimization is selected at startup"),
+        env: Some("LARP_OPT_STABLE_DESC"),
+    },
+    Setting {
+        key: "prepare_io",
+        page: Page::Performance,
+        label: "Prepared I/O reuse",
+        about: "Experimental / NO_WIN in our A/B: skips repeated prepared vertex/index-buffer bookkeeping. Restart required.",
+        target: Target::StartupEnv { env: "LARP_OPT_PREPARE_IO", default_on: false },
+        choices: SWITCH,
+        when: When::Start("the experimental optimization is selected at startup"),
+        env: Some("LARP_OPT_PREPARE_IO"),
+    },
+    Setting {
+        key: "feed_spin",
+        page: Page::Performance,
+        label: "Feed lock spin",
+        about: "Experimental / NO_WIN in our A/B: briefly spins on the graphics feed lock before blocking. Restart required.",
+        target: Target::StartupEnv { env: "LARP_OPT_FEED_SPIN", default_on: false },
+        choices: SWITCH,
+        when: When::Start("the experimental optimization is selected at startup"),
+        env: Some("LARP_OPT_FEED_SPIN"),
+    },
+    Setting {
+        key: "cbv_reuse",
+        page: Page::Performance,
+        label: "CBV slot reuse",
+        about: "Experimental / NO_WIN in our A/B: reuses dynamic slots for matching table constant views. Restart required.",
+        target: Target::StartupEnv { env: "LARP_OPT_CBV_REUSE", default_on: false },
+        choices: SWITCH,
+        when: When::Start("the experimental optimization is selected at startup"),
+        env: Some("LARP_OPT_CBV_REUSE"),
+    },
+    Setting {
+        key: "steady_uav",
+        page: Page::Performance,
+        label: "Steady UAV writes",
+        about: "Experimental / NO_WIN in our A/B: avoids repeated UAV declaration work within a list refresh. Restart required.",
+        target: Target::StartupEnv { env: "LARP_OPT_STEADY_UAV", default_on: false },
+        choices: SWITCH,
+        when: When::Start("the experimental optimization is selected at startup"),
+        env: Some("LARP_OPT_STEADY_UAV"),
     },
     untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", 0x4f4, Kind::I32, QUALITY, When::Now),
     untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", 0x4f8, Kind::I32, QUALITY, When::Now),

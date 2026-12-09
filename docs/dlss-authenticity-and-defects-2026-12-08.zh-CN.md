@@ -16,7 +16,7 @@
 
 1. **集成形态不是第一方游戏认证接入**：游戏以为在调 Xbox FidelityFX／FSR 超分；larp 用自定义 Project ID + 动态加载 NGX 注入。技术上是真 NGX，合规／官方意义上不是「游戏原生 DLSS」。
 2. **失败与能力缺口会被误读成假功能**：NGX 不可用时默默回退 FSR 或游戏原生 TAA2；evaluate 失败时**不写输出**（保留旧画面），外观像坏掉的超分，而不是假算法。
-3. **打包与口头表述曾偏大**：`bin/dlss` 含 `nvngx_dlssd.dll`；当前 [`RUNTIME-NOTICE.md`](../packaging/windows/RUNTIME-NOTICE.md) 已标明 **not wired**。代码**从未创建 RR 功能**；锐化走 NIS，不是 DLSS 内置锐化。
+3. **打包与口头表述曾偏大（已收口）**：`bin/dlss` 含 `nvngx_dlssd.dll`；选 `dlss-rr` 时走 NGX 特征 13，否则不用。锐化仍走 NIS，不是 DLSS 内置锐化。
 
 一句话：算法侧是真 DLSS；工程侧是「非官方、有条件完整」的兼容层注入。若 hook／输入／运行库任一环断裂，体验可以严重缺损，根因通常是**没跑成 NGX**或**输入语义不对**，不是用假 DLL 顶替。
 
@@ -115,7 +115,7 @@ NVIDIA 指南强调：错误或不精确的运动矢量是 DLSS 伪影的最常�
 
 | 声明或观感 | 实际 |
 |------------|------|
-| RUNTIME-NOTICE：`nvngx_dlssd.dll` 随包 | 文案已写 **not wired**；代码仍无 RR Feature 创建／材质输入绑定（见 [RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)） |
+| RUNTIME-NOTICE：`nvngx_dlssd.dll` 随包 | 选 `dlss-rr` 时走 NGX 特征 13；无 guides／相机则当帧 SR（见 [RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)） |
 | 「DLSS 锐化」 | evaluate 后 `Sharpness = 0`，另走 NIS（`sharpen`） |
 | 默认「开了 DLSS」 | 默认尝试 DLSS；硬件／运行库不足则 FSR／OWN |
 | F10 高倍率 MFG | 受运行库、`mfg.rs` 门控、Streamline／Unlocker 约束；见既有 MFG 评估文档 |
@@ -140,7 +140,7 @@ NVIDIA 指南强调：错误或不精确的运动矢量是 DLSS 伪影的最常�
 
 ### P2 — 功能与文案差距（易引发「不是真 DLSS」质疑）
 
-- Ray Reconstruction：DLL 在，功能无（唯一未落地的大功能；见 [RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)）。
+- Ray Reconstruction：DLL 在；选 `dlss-rr` 时走 NGX 特征 13（见 [RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)）。
 - DLSS 模型预设：F10／env 已支持字母与 `1`–`15`（**下次启动**生效，非热切换重建 feature）。
 - `PerfQualityValue`／Streamline `DLSSMode` 由渲染／输出宽高比分桶（含 ultra quality≈0.77）；与官方档位的严格对应仍可在实机核对。
 - NGX FG 路径 UI／部分可选缓冲可为空；与完整 Streamline 集成不等价。
@@ -214,7 +214,7 @@ NVIDIA 指南强调：错误或不精确的运动矢量是 DLSS 伪影的最常�
 - OWN+FG：1:1 passthrough；query 零抖动；缺 frame-reset hook 告警。
 - 菜单／i18n／环境变量：经典 Picture 页 SR／FG 启动行；隐藏无官方 API 的 `fg_preset`；状态文案区分 NGX／Streamline；预设支持字母与 `1`–`15`；`LARP_SR_BACKEND`／`LARP_SL_BUFFERS` 已文档化。
 
-**非 RR 路径已收口。** 大功能仅剩光线重建与神经渲染的**正式接线**；动态 MFG 已接线。见 [RR 调查门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)、[开工清单](rr-nr-kickoff-2026-12-08.zh-CN.md)。
+**SR／FG／NR／RR 路径均已收口。** RR 为非默认 NGX 选项（`dlss-rr`）。见 [RR 调查门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)、[开工清单](rr-nr-kickoff-2026-12-08.zh-CN.md)。
 
 与社区开放 PR 的覆盖／延期裁定：[dlss-pr-compat-2026-12-08.zh-CN.md](dlss-pr-compat-2026-12-08.zh-CN.md)（含本轮 #3414／#1371／#3140 兼容摘入）。
 

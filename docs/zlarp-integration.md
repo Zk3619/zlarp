@@ -8,7 +8,53 @@ DelusionFix v1.7.2 的 8 GB 显存看护阈值修正未移植：zlarp 当前没�
 
 验证：`cargo test -p larp-shader --lib`（63 通过、5 忽略、0 失败）；`cargo test -p larp-gpu --lib`（581 通过、40 忽略、0 失败）。本次未执行真实游戏或 AMD 硬件验证。
 
-## 最新同步：社区 06c7b85（2026-12-08）
+## 最新同步：社区 f9d8aee（2026-12-09）
+
+社区 `main` 固定为 `f9d8aeef342a809195cc261b1c57cee183646c4f`（`9135afc` 之后 38 个提交）。在当前工作区上三方合并，没有整文件覆盖本地性能优化和着色器重写，也没有提交或推送。
+
+已接入，且保留本地近期改动：
+
+- 着色器：`bitcode/opt.rs` 增加 CFG 化简和仅 bitcast 的 float phi 重定型（#3758、#3883）。本地的循环不变 `FIXED` 缓冲读取外提仍在这些 pass 之前。`lower.rs` 保留倒数舍入、`LARP_HOST_FLOAT` 和 `USER_ZERO`，并接上 f16 插值目标与修饰符（#4584）。`rayquery` 在排序和 `TraceRayInline` 之前把负的 TMin 钳到 0（#3586）。
+- 绘制与描述符：`draw.rs` 保留准备 IO、CBV 复用、稳定描述符和 bind memo。同时接入堆缓冲 span 缓存、常量区间和矩形顶点范围的溢出检查（#4178）。typed buffer 视图会对照主机 D3D12 格式支持（#4179）。
+- 管线工人退出时放下正在编译的着色器，避免同一条新着色器被编译两次（#4434）。本地的 `spawn_worker`、内存封顶和 Wine 栈保留不动。
+- 堆的空闲表改为设备释放类型（#4363）。启动时把流预算设得过低会警告一次（#4320）。
+- 标题 fence 忙等改为短自旋后 `WaitOnAddress`（#4477），`LARP_OPT_FENCE_WAIT=0` 可关。本地其余 `LARP_OPT_*` 开关保持原样。
+- DirectStorage 保留 overlapped 归档读取和本地 backfill。调度时钟改为四档优先级，实时请求不再被降级（#4014）。磁盘 store 在打开失败时排空队列并停止写入（#3292）；`seek_read` 只用在 store 自己的普通文件上。
+- 日志开头写构建、系统和显卡；崩溃记录故障指令；`zip-logs` 额外收入 `*.txt`、`BUILD.txt` 和管线旁注，并继续收入本地的 `play.err`。顾问堆修复命令由程序生成，各语言 `advisor.nv_heap_fix` 使用 `{0}`。
+- NGX 在任意分辨率都拒绝 DLSS 帧生成特性时，本轮直接放弃而不是换尺寸重试（#3280）。缺运行库时说明原因（#4191）。
+
+明确不改的本地行为：
+
+- Streamline 帧生成默认仍用单位相机轴，运动向量无效值仍是 `f32::MAX`。社区 #3838 的标题相机做成显式选项：`LARP_SLFG_CAMERA=real`（或 `title`），社区开关 `LARP_SLFG_NO_CAMERA` 在被设置时优先（`1` 单位轴，`0` 标题相机）。两者都不设时保持单位轴。首帧日志带 `camera=`。
+- 替换着色器的 DXC 已改为一个池，按源文件从大到小开工。`LARP_DXC_JOBS` 默认仍是 `min(cores, 4)`，`1` 则整池一个一个编译，上限仍是 16。依据是同一套源、同一 `dxc`（Windows SDK 10.0.26100.0）下两轮 180/180 个 DXIL 哈希一致：超过 150 KiB 先串行时 130.7s / 123.3s、峰值约 253–254 MiB；单池 36.9s / 35.2s、峰值约 897–901 MiB。着色器替换源文件没有改。
+- 与社区 `f9d8aee` 的 `shaders/replace` 相比，7 个已有 HLSL 的 DXIL 不同：6 个把 `rt_count` 的原子加收进 `LARP_REPLACEMENT_RT_COUNTS`（默认不定义，DXIL 大约少 1.0–1.8 KiB），`191ecaed66eea3b1` 把 tile list 改成 `RWBuffer<uint>`（`-O3` DXIL 少 48 字节）。另有 3 个社区没有的重建 compute（`776d835da5ffa646`、`8bbcbda6008eaa37`、`915ed81ea580a276`）和一份 `926c46bab3b86bd6` 的采样器接口。这些会改变命中对应程序时的运行时代码；本次没有重跑 4K 原生固定路线探针，所以不报帧时间。
+- 不接入社区 Radicle CI，也不恢复 `docs/launchers` 的 bat（本地启动是 `scripts/runtime/launch.ps1`）。
+- 上一轮已保留的 ownerless 磁盘后备、Classic 飞行导入和 `LARP_HOST_FLOAT` 默认策略不动。
+
+验证：`cargo check -p larp-shader --tests`、`cargo check -p larp-gpu --tests`、`cargo check -p larp-hle --tests`、`cargo check -p larp --tests` 均通过。着色器侧跑过 CFG 化简 14 项、float phi 重定型 7 项、f16 插值 2 项、负 TMin 2 项、循环外提 1 项、host float 6 项。另有 DirectStorage 四档优先级、流预算警告、矩形范围、显卡日志行和 NGX 拒绝尺寸的定向测试。未做实机、D3D12 压力或全量工作区测试。
+
+## 此前同步：社区 9135afc（2026-12-09）
+
+社区 `main` 固定为 `9135afc`（`06c7b85` 之后 29 个提交，含 v1.3.0 集成合并）。在本地主库上按功能适配，没有整树覆盖，也没有提交或推送。并行中的 DLSS、输入路由、打包和翻译改动保留。
+
+已接入：
+
+- 着色器缓存按子系统分桶。`rayquery`、`alike`、`own_bits`、lane pairs、BVH intersect、`perm` 和 counted 只进入命中程序的 key；测试与辅助源（含本地 `lowering_probe`）不再进入全局 key。包版本不再参与翻译器 key。
+- site planner 拆到 `emit/sites/plan.rs`。GFX10 增加按代码特征扫描，供上述分桶使用。
+- 32 车道 host 才把含其他标量的 lane pair 收成一对（#432 的后续修正）；64 车道 host 仍逐标量搬运。平铺阴影与 NVIDIA `USER_ZERO` 沿用已有实现。
+- `LARP_HOST_FLOAT` 在 NVIDIA 上默认开启（`0b111`），可用 `0`/`off` 关闭；写入 shader cache 与管线 manifest 身份。离线 `larp translate` 可用 `LARP_HOST_NVIDIA` 模拟厂商。
+- DXC 的 `PATH`/`PATHEXT` 解析与测试接入。这一轮大着色器仍串行编译；现行调度是上一节的单池。
+- 设置导入里的 Classic 飞行键改为 W/S 油门、数字键俯仰（#3864）。文件里整段旧 Classic 飞行键会升级；改过其中一键则保持原样。本地运行时的飞机默认键（Shift/Ctrl 油门、WASD 俯仰）不改。
+
+明确不替换现有本地行为：
+
+- ownerless 视图继续用本地磁盘后备和 `shape_limit`。不采用社区在超限时回收表项的 FIFO，也不把 `LARP_OWNERLESS_VIEWS` 改成那种回收上限。描述符 stage 的提交锁外清扫已经在本地。
+- DirectStorage 继续用 overlapped 并发读。社区的每 worker 同步句柄会在 overlapped 句柄上调用 `seek_read`，与本地读路径冲突。
+- 静态采样器代际标签已在本地；没有再改 blob 名字的编码方式。
+
+验证：`cargo check -p larp-shader --tests --locked` 通过。着色器相关测试包括 host float、64 车道 lane pair、平铺阴影、sources/scoped 完整性。`apps/larp` 的 `dxc_path` 8 项通过。设置导入 7 项通过，其中含 Classic 飞行升级。`pipeline::manifest` 的 float 身份测试通过。未做实机、GNU 交叉编译或全量工作区测试。
+
+## 此前同步：社区 06c7b85（2026-12-08）
 
 已在本地主库拉取社区 main `0d5e92c..06c7b85`，建立 195 条非 merge 提交、162 个变化路径的完整目录。同日继续适配上一轮残留功能组，沿用该快照，本次未再次 fetch。原 29 个部分适配路径已逐项复核：25 个适配、3 个已有覆盖、1 个明确排除 LOD 永久后台轮询策略。另处理 11 个依赖路径后，整体为已适配 111、部分适配 1、已有覆盖 15、保留本地策略 19、待适配 16，不能据此声称全部社区功能已经接入。
 

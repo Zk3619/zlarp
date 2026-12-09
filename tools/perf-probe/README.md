@@ -30,7 +30,8 @@ With the title already running:
   -ResourcesSeconds 30 -StackRounds 64 -TopThreads 3 -Tag ordinary
 ```
 
-- **Resources** → `phase-sample.csv` / `phase-summary.txt` (no thread suspend)
+- **Resources / occupancy** → `phase-sample.csv` / `phase-summary.txt` / `<tag>.resources.json`
+  （CPU 核等效与逻辑处理器占比、工作集／私有提交、GPU 3D/Copy/Compute 利用率、进程专用／共享显存；不暂停线程）
 - **Stacks** → `<tag>-stacks.txt` (selected hot threads; **exclude from FPS**)
 - **Analyze** → `cpu-gpu-attribution-<pid>.{attribution.json,summary.md,frames.csv,cpu-phases.csv,gpu-kinds.csv}`
 
@@ -56,7 +57,13 @@ Subdivisions:
 3. GPU heaviest kinds / exclusive work / compute intervals
 4. Pipeline waits (`longest_s`), heap index scans, card/PC placement
 5. Stack hint hits (`heapfeed.written`, `global_table_bound`, …)
-6. Hotspot-mining §6 checklist with `observed` / `missing` status
+6. Occupancy probe (`--resources`): CPU / memory / GPU util / VRAM ledgers
+7. Hotspot-mining §6 checklist with `observed` / `missing` status
+
+```powershell
+python -X utf8 tools\perf-probe\analyze.py play.log out\run `
+  --resources out\run\ordinary.resources.json
+```
 
 ## Constraints (do not ignore)
 

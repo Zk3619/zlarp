@@ -62,8 +62,8 @@ pub enum Atom {
     /// as it is read where the mask is used, (low dword, high dword); in
     /// wave32 both are the one dword. Lanes 32-63 take theirs from the high
     /// dword, whichever instruction wrote it: the halves of a mask moved
-    /// apart (two `s_mov_b32`, a parked pair restored as two scalars) are
-    /// still the pair the use reads.
+    /// apart (two `s_mov_b32` / identity `s_or_b32`·`s_and_b32`, a parked
+    /// pair restored as two scalars) are still the pair the use reads.
     Opaque(Value, Value),
     /// A constant mask other than all lanes or none.
     Constant(u64),
@@ -1369,10 +1369,16 @@ impl<'a> Lanes<'a> {
                 let (lo, hi) = (self.defs.get(&k.0).copied(), self.defs.get(&k.1).copied());
                 let def = |d: Option<(usize, usize)>| d.map(|(b, i)| &p.blocks[b].insts[i]);
                 let m = match (lo, hi) {
-                    (Some(at), Some(hi)) if at == hi => def(lo)
+                    (Some(at), Some(hi_at)) if at == hi_at => def(lo)
                         .and_then(|i| self.sop(i))
                         .and_then(|r| r.dst)
                         .map(|d| d.1),
+                    // Wave64 often parks a mask in two SGPRs and restores with
+                    // two `s_mov_b32` (halves written apart). That is still one
+                    // mask: if the source pair is already known, do not fall
+                    // through to Opaque — Opaque blocks `implies` and leaves a
+                    // per-lane `if` on every vector op behind the restore.
+                    (Some(lo_at), Some(hi_at)) => self.parked_pair_mask(lo_at, hi_at),
                     _ => None,
                 };
                 // What an EXEC write the pass does not follow leaves there.
@@ -1398,6 +1404,73 @@ impl<'a> Lanes<'a> {
         };
         cache.insert(k, m);
         (m, derived)
+    }
+
+    /// Mask restored by two dword ops writing the halves of `k` from a source
+    /// pair already analysed ([`Self::masks`] / [`Self::other`]): `s_mov_b32`,
+    /// or an identity `s_or_b32` / `s_and_b32` (OR 0 / AND −1). Cache lookup
+    /// only: no recursion into [`Self::mask`], so a cycle of parked restores
+    /// cannot loop.
+    fn parked_pair_mask(
+        &self,
+        lo_at: (usize, usize),
+        hi_at: (usize, usize),
+    ) -> Option<Bool> {
+        if !self.p.wave64 {
+            return None;
+        }
+        let lo_i = &self.p.blocks[lo_at.0].insts[lo_at.1];
+        let hi_i = &self.p.blocks[hi_at.0].insts[hi_at.1];
+        let src_key = (Self::parked_half_src(lo_i)?, Self::parked_half_src(hi_i)?);
+        self.masks
+            .get(&src_key)
+            .or_else(|| self.other.get(&src_key))
+            .copied()
+    }
+
+    /// SGPR value copied into one EXEC half by a parked restore dword: plain
+    /// `s_mov_b32`, or `s_or_b32` / `s_and_b32` with the other operand the
+    /// identity (0 / −1).
+    fn parked_half_src(inst: &Inst) -> Option<Value> {
+        let Fields::Sop { src, .. } = &inst.fields else {
+            return None;
+        };
+        let sgpr = |op: &Operand, i: &Inst| -> Option<Value> {
+            let Operand::Scalar { code, .. } = *op else {
+                return None;
+            };
+            if code == NULL {
+                return None;
+            }
+            i.read(Reg::S(code))
+        };
+        let is_zero = |op: &Operand| matches!(op, Operand::Const(128) | Operand::Literal(0));
+        let is_all_ones =
+            |op: &Operand| matches!(op, Operand::Const(193) | Operand::Literal(u32::MAX));
+        match inst.name() {
+            "s_mov_b32" => sgpr(src.first()?, inst),
+            "s_or_b32" => {
+                let (a, b) = (src.first()?, src.get(1)?);
+                if is_zero(b) {
+                    sgpr(a, inst)
+                } else if is_zero(a) {
+                    sgpr(b, inst)
+                } else {
+                    None
+                }
+            }
+            "s_and_b32" => {
+                let (a, b) = (src.first()?, src.get(1)?);
+                if is_all_ones(b) {
+                    sgpr(a, inst)
+                } else if is_all_ones(a) {
+                    sgpr(b, inst)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 
     /// A mask joined by phis at a block entry, and whether a mask coming in
@@ -2081,5 +2154,82 @@ mod tests {
         let (x, y) = (Bool(n - 1), Bool(n - 2));
         assert_eq!(b.xor(x, y), c.xor(x, y));
         assert_eq!(b.nodes, c.nodes);
+    }
+
+    /// Wave64 parks EXEC in `s[0:1]` (`s_and_saveexec_b64`) and restores with two
+    /// `s_mov_b32` into `exec_lo` / `exec_hi`. That pair is still the saved mask:
+    /// the vector op after the restore must not keep a per-lane guard.
+    #[test]
+    fn parked_exec_pair_restored_by_two_s_mov_is_not_opaque() {
+        assert_parked_restore_clears_guard(&[
+            // Restore the saved mask with two dword moves (not `s_mov_b64`).
+            sop1_mov(EXEC_LO, 0),
+            sop1_mov(EXEC_HI, 1),
+        ]);
+    }
+
+    /// Same parked pair restored with identity `s_or_b32` (OR 0) halves.
+    #[test]
+    fn parked_exec_pair_restored_by_identity_s_or_is_not_opaque() {
+        const S_OR_B32: u32 = 0x10;
+        let int0 = 128u32; // scalar const 0
+        let sop2 = |op: u32, sdst: u32, ssrc0: u32, ssrc1: u32| {
+            0x8000_0000 | op << 23 | sdst << 16 | ssrc1 << 8 | ssrc0
+        };
+        assert_parked_restore_clears_guard(&[
+            sop2(S_OR_B32, EXEC_LO, 0, int0),
+            sop2(S_OR_B32, EXEC_HI, 1, int0),
+        ]);
+    }
+
+    const EXEC_LO: u32 = 126;
+    const EXEC_HI: u32 = 127;
+
+    fn sop1_mov(sdst: u32, ssrc0: u32) -> u32 {
+        0xBE80_0000 | sdst << 16 | 0x03 << 8 | ssrc0
+    }
+
+    fn assert_parked_restore_clears_guard(restore: &[u32]) {
+        const S_AND_SAVEEXEC_B64: u32 = 0x24;
+        const S_ENDPGM: u32 = 0xBF81_0000;
+        const V_MOV_B32: u32 = 0x01;
+        const V_CMP_GT_U32: u32 = 0xc4;
+        const VCC: u32 = 106;
+        let int = |n: u32| 128 + n;
+        let sop1 = |op: u32, sdst: u32, ssrc0: u32| 0xBE80_0000 | sdst << 16 | op << 8 | ssrc0;
+        let vop1 = |op: u32, vdst: u32, src0: u32| 0x7E00_0000 | vdst << 17 | op << 9 | src0;
+        let vopc = |op: u32, src0: u32, vsrc1: u32| 0x7C00_0000 | op << 17 | vsrc1 << 9 | src0;
+        let mut words = vec![
+            vopc(V_CMP_GT_U32, int(4), 0),
+            sop1(S_AND_SAVEEXEC_B64, 0, VCC),
+        ];
+        words.extend_from_slice(restore);
+        words.push(vop1(V_MOV_B32, 1, int(0)));
+        words.push(S_ENDPGM);
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let p = crate::ir::build(&code, true, 8).expect("ir::build");
+        let st = structure(&p).expect("structure");
+        let mov = p
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .find(|i| i.name() == "v_mov_b32")
+            .expect("v_mov");
+        let (b, i) = p
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(b, block)| {
+                block
+                    .insts
+                    .iter()
+                    .position(|x| std::ptr::eq(x, mov))
+                    .map(|i| (b, i))
+            })
+            .expect("site");
+        assert!(
+            st.guards[b][i].is_none(),
+            "parked EXEC restore left a per-lane guard on v_mov"
+        );
     }
 }

@@ -45,6 +45,8 @@ const FAILURES_TO_DISABLE: u32 = 3;
 /// Startup readiness discovered by [`prepare`].
 struct Prepared {
     dll: Option<DiscoveredDll>,
+    /// Driver `_nvngx.dll` already reports Feature 18 available.
+    official: bool,
     summary: String,
 }
 
@@ -75,7 +77,10 @@ pub fn prepare(data_dir: Option<&Path>) -> String {
         }
     });
 
-    let usable = official_available || dll.is_some();
+    // READY must match what Runtime::open will accept. An unverified DLL with
+    // allow_unverified=off is kept for the status line, but must not arm
+    // active()/F11 — otherwise enable trips init_failed and stays dead.
+    let usable = dll_is_usable(official_available, dll.as_ref(), cfg.allow_unverified);
     READY.store(usable, Ordering::Relaxed);
 
     let summary = match (official_available, &dll) {
@@ -103,12 +108,14 @@ pub fn prepare(data_dir: Option<&Path>) -> String {
 
     tracing::info!(
         official_available,
+        ready = usable,
         dll = dll.as_ref().map(|d| d.path.display().to_string()),
         sha256 = dll.as_ref().map(|d| d.sha256.as_str()),
         "dlssnr: {summary}"
     );
     let _ = PREPARED.set(Prepared {
         dll,
+        official: official_available,
         summary: summary.clone(),
     });
     summary
@@ -144,10 +151,74 @@ pub fn ask_enabled(on: bool) {
     if !on {
         TRIPPED.store(false, Ordering::Relaxed);
         timing::clear();
-    } else if TRIPPED.swap(false, Ordering::Relaxed) {
-        tracing::info!("dlssnr: re-armed after previous error");
+    } else {
+        // Retry LoadLibrary after allow_unverified / a fixed DLL path: a prior
+        // refuse must not stick for the whole process.
+        if TRIPPED.swap(false, Ordering::Relaxed) {
+            tracing::info!("dlssnr: re-armed after previous error");
+        }
+        clear_session_init_failed();
+        refresh_ready();
     }
     update_live(|c| c.enabled = on);
+}
+
+fn dll_is_usable(
+    official_available: bool,
+    dll: Option<&runtime::DiscoveredDll>,
+    allow_unverified: bool,
+) -> bool {
+    official_available
+        || dll.is_some_and(|info| {
+            info.build != runtime::KnownBuild::Unknown || allow_unverified
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn unverified_dll_is_not_ready_until_allow_unverified() {
+    let unknown = runtime::DiscoveredDll {
+        path: std::path::PathBuf::from("nvngx_dlssnr.dll"),
+        sha256: "A8A237A967469C455A84654932B513AB656FBAA1E0C44504B1E1BF0890F902B8".into(),
+        build: runtime::KnownBuild::Unknown,
+    };
+    assert!(!dll_is_usable(false, Some(&unknown), false));
+    assert!(dll_is_usable(false, Some(&unknown), true));
+    assert!(dll_is_usable(true, Some(&unknown), false));
+    assert!(!dll_is_usable(false, None, true));
+}
+
+/// Recompute [`READY`] from the prepared discovery + current `allow_unverified`.
+pub(crate) fn refresh_ready() {
+    let Some(prep) = PREPARED.get() else {
+        return;
+    };
+    let allow = config::store().snapshot().allow_unverified;
+    let usable = dll_is_usable(prep.official, prep.dll.as_ref(), allow);
+    let was = READY.swap(usable, Ordering::Relaxed);
+    if was != usable {
+        tracing::info!(ready = usable, allow_unverified = allow, "dlssnr: readiness updated");
+    }
+}
+
+/// `dlss5.ini` flipped `allow_unverified` (or force_rebuild): clear a stuck
+/// refuse and re-arm so the next enable/present can LoadLibrary again.
+pub(crate) fn on_trust_or_rebuild_changed() {
+    clear_session_init_failed();
+    TRIPPED.store(false, Ordering::Relaxed);
+    refresh_ready();
+}
+
+fn clear_session_init_failed() {
+    if let Some(session) = lock_session().as_mut() {
+        session.init_failed = false;
+    }
+}
+
+/// Advances `dlss5.ini` / rebuild debounce even when NR is not evaluating
+/// this frame (so Off-time edits and settle windows are not stuck).
+pub(crate) fn poll_config() {
+    config::store().poll(Instant::now());
 }
 
 pub fn toggle() -> bool {
@@ -240,6 +311,12 @@ pub fn status() -> String {
     }
     if !cfg.enabled {
         return format!("DLSS 5 off — {} (F11 toggles live)", prep.summary);
+    }
+    if lock_session().as_ref().is_some_and(|s| s.init_failed) {
+        return format!(
+            "DLSS 5 on but runtime failed — {} (see play.log; fix DLL / allow_unverified, then toggle Off/On)",
+            prep.summary
+        );
     }
     let gpu = timing::eval_ms()
         .map(|ms| format!(", {ms:.2} ms GPU"))

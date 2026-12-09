@@ -5,10 +5,16 @@ use super::dispatch::{Operation, boundary_shader};
 use larp_shader::emit::translate;
 
 fn disassemble(bytes: &[u8]) -> String {
-    let path = std::env::temp_dir().join(format!("larp-page-boundary-{}.dxil", std::process::id()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "larp-page-boundary-{}-{}.dxil",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::write(&path, bytes).expect("write emitted DXIL");
     let result = Command::new("dxc").arg("-dumpbin").arg(&path).output();
-    std::fs::remove_file(path).expect("remove emitted DXIL");
+    let _ = std::fs::remove_file(&path);
     let output = result.expect("run dxc from PATH");
     assert!(
         output.status.success(),
@@ -134,6 +140,12 @@ fn assert_same_page_path(dump: &str, check_load: bool) {
         } else {
             assert_eq!(*terminator, "ret void");
             if in_page {
+                // First directory lookup starts from sentinel page -1; the
+                // same-page hit edge is dead until a prior miss, so a path
+                // that takes it has zero directory reads.
+                if counts.directory_reads == 0 {
+                    continue;
+                }
                 observed = true;
                 assert_eq!(
                     counts.directory_reads, 1,
@@ -164,4 +176,79 @@ fn same_page_x4_dxil() {
         let translated = translate(&boundary_shader(op, 4, true)).expect("translate x4 shader");
         assert_same_page_path(&disassemble(&translated.dxil), op != Operation::GlobalStore);
     }
+}
+
+/// Two scalar dword loads on one 64 KiB page: one directory read, then reuse.
+#[test]
+#[ignore = "requires dxc.exe on PATH to disassemble emitted DXIL"]
+fn two_same_page_directory_reuse_dxil() {
+    use super::dispatch::two_same_page_loads;
+    let translated = translate(&two_same_page_loads(0x100, 0x110)).expect("translate");
+    let dump = disassemble(&translated.dxil);
+    let (_, function) = dump
+        .split_once("define void @main() {")
+        .expect("DXIL entry point");
+    let (function, _) = function.split_once("\n}").expect("end of DXIL entry point");
+    let mut blocks: HashMap<_, Vec<_>> = HashMap::new();
+    let mut block = "0";
+    let mut heap_handles = HashSet::new();
+    for line in function
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if let Some(label) = line.strip_prefix("; <label>:") {
+            block = label.split_whitespace().next().expect("block label");
+            continue;
+        }
+        let line = line.split(';').next().unwrap().trim();
+        if let Some((result, _)) = line.split_once(" = ") {
+            if call_arguments(line, "createHandleFromHeap").is_some()
+                || call_arguments(line, "annotateHandle")
+                    .is_some_and(|args| heap_handles.contains(handle(args[1])))
+            {
+                heap_handles.insert(result);
+            }
+        }
+        blocks.entry(block).or_default().push(line);
+    }
+
+    let mut pending = vec![("0", 0usize, 0usize, 0usize)];
+    let mut saw_reuse = false;
+    while let Some((label, mut directory_reads, mut data_loads, depth)) = pending.pop() {
+        assert!(depth < blocks.len() * 2, "expected an acyclic path bound\n{dump}");
+        let (terminator, body) = blocks[label].split_last().expect("nonempty block");
+        for line in body {
+            if let Some(args) = call_arguments(line, "rawBufferLoad") {
+                if heap_handles.contains(handle(args[1])) {
+                    data_loads += 1;
+                } else if data_loads == 0 {
+                    // Same rule as assert_same_page_path: ignore directory
+                    // lookups that serve the output stores after the loads.
+                    directory_reads += 1;
+                }
+            }
+        }
+        if let Some(target) = terminator.strip_prefix("br label %") {
+            pending.push((target, directory_reads, data_loads, depth + 1));
+        } else if let Some(branch) = terminator.strip_prefix("br i1 ") {
+            let (_, targets) = branch.split_once(", label %").expect("conditional branch");
+            let (yes, no) = targets.split_once(", label %").expect("false edge");
+            pending.push((no, directory_reads, data_loads, depth + 1));
+            pending.push((yes, directory_reads, data_loads, depth + 1));
+        } else {
+            assert_eq!(*terminator, "ret void");
+            if data_loads >= 2 && directory_reads == 1 {
+                saw_reuse = true;
+            }
+            assert!(
+                directory_reads <= 1 || data_loads < 2,
+                "two same-page loads should not do more than one directory read on a live path\n{dump}"
+            );
+        }
+    }
+    assert!(
+        saw_reuse,
+        "expected a path with two data loads and one directory read\n{dump}"
+    );
 }

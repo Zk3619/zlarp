@@ -1,4 +1,4 @@
-# Starts the game with bin/larp.exe under the package root and waits for it to end. Started by
+﻿# Starts the game with bin/larp.exe under the package root and waits for it to end. Started by
 # series-x.cmd (the game sees an Xbox Series X) and series-s.cmd (which passes -SeriesS); both accept
 # -Intro, which keeps the game's intro video.
 #
@@ -18,6 +18,34 @@ param(
     [switch]$CardComputeScopes,
     [switch]$CpuTimes,
     [switch]$PresentTimes,
+    # Picture-safe frame waits (Sleep / kernel waits; no GPU timestamps).
+    [switch]$FrameWaits,
+    # Opt-in short poll before title WaitForSingleObject (µs, capped 200).
+    [ValidateRange(0, 200)][int]$WaitSpinUs = 0,
+    # §10.6 diagnostic ceiling: skip host bind/prepare (picture invalid).
+    [switch]$CeilingSkipBind,
+    # §10.6 bind tax: declare buffer UAV writes once per list refresh epoch.
+    [switch]$SteadyUav,
+    # §10.6 bind tax: reuse close-filled CBV dynamic slots within a list part.
+    [switch]$CbvReuse,
+    # §10.6: bind-memo skip withdrawn (picture bugs). Count-only hit-rate probe.
+    [switch]$BindMemoCount,
+    # §10.6: force recording threads to HIGHEST (now default-on via unset env).
+    [switch]$RecordPriority,
+    # §10.6: spin ~50µs on heapfeed FEED before blocking.
+    [switch]$FeedSpin,
+    # §10.6 bind tax: per-list find_in_list copy memo.
+    [switch]$CopyMemo,
+    # §10.6 bind tax: per-stand table snapshot reuse across build and TableRead.
+    [switch]$TableSnapshotReuse,
+    # §10.6 bind tax: transient plain slot read + exact prior View/Refused carry.
+    [switch]$ExactPriorCarry,
+    # §10.6 bind tax: list-part stable descriptor translation reuse.
+    [switch]$StableDesc,
+    # §10.6: skip repeat input used_by while VB/IB stand and bufobj::opened is still.
+    [switch]$PrepareIo,
+    # Descriptor slot lock stripes: 0=64, 1=≤1024 hashed, 2=≤16384 hashed.
+    [ValidateSet(0, 1, 2)][int]$DescriptorStripes = 0,
     # Explicit pacing experiment; ordinary launches keep the driver default.
     [ValidateSet(0, 1)][int]$ReflexSleep,
     # Device-local driver experiment; Windows Developer Mode is required.
@@ -85,6 +113,55 @@ $env:LARP_DS_TRIGGERS = '1'
 $env:LARP_PROMPTS = 'auto'
 $env:LARP_TRAINER = '1'
 if ($DescriptorEager) { $env:LARP_DESCRIPTOR_EAGER = '1' }
+if ($CeilingSkipBind) {
+    # After clearing inherited LARP_*: picture-invalid ceiling for bind-tax bound (§10.6).
+    $env:LARP_CEILING_SKIP_BIND = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($SteadyUav) {
+    $env:LARP_OPT_STEADY_UAV = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($CbvReuse) {
+    $env:LARP_OPT_CBV_REUSE = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($BindMemoCount) {
+    $env:LARP_OPT_BIND_MEMO = 'count'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($RecordPriority) {
+    $env:LARP_OPT_RECORD_PRIORITY = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($FeedSpin) {
+    $env:LARP_OPT_FEED_SPIN = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($CopyMemo) {
+    $env:LARP_OPT_COPY_MEMO = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($TableSnapshotReuse) {
+    $env:LARP_OPT_TABLE_SNAPSHOT_REUSE = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($ExactPriorCarry) {
+    $env:LARP_OPT_EXACT_PRIOR_CARRY = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($StableDesc) {
+    $env:LARP_OPT_STABLE_DESC = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($PrepareIo) {
+    $env:LARP_OPT_PREPARE_IO = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($PSBoundParameters.ContainsKey('DescriptorStripes') -and $DescriptorStripes -gt 0) {
+    $env:LARP_DESCRIPTOR_STRIPES = [string]$DescriptorStripes
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
 if ($PSBoundParameters.ContainsKey('ReflexSleep')) { $env:LARP_REFLEX_SLEEP = [string]$ReflexSleep }
 if ($DisableDriverBackgroundWork) { $env:LARP_D3D12_BACKGROUND_WORK = 'off' }
 switch ($InputProfile) {
@@ -138,6 +215,14 @@ if ($PresentTimes) {
     $env:LARP_PRESENT_TIMES = '1'
     if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
 }
+if ($FrameWaits) {
+    $env:LARP_FRAME_WAITS = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($WaitSpinUs -gt 0) {
+    $env:LARP_WAIT_SPIN_US = [string]$WaitSpinUs
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
 if ($PipelineWaitMs -gt 0) { $env:LARP_PIPELINE_WAIT_MS = [string]$PipelineWaitMs }
 if ($PSBoundParameters.ContainsKey('StallSeconds')) { $env:LARP_STALL_S = [string]$StallSeconds }
 if ($PSBoundParameters.ContainsKey('RecordingThreads')) {
@@ -145,7 +230,7 @@ if ($PSBoundParameters.ContainsKey('RecordingThreads')) {
     # Keep frame reports visible without enabling GPU timestamps or diagnostics.
     if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
 }
-if (-not $Diagnostics -and ($CardTimes -or $CardStages -or $CardScopes -or $CardComputeScopes -or $CpuTimes -or $PresentTimes -or $PSBoundParameters.ContainsKey('PipelineWaitMs') -or
+if (-not $Diagnostics -and ($CardTimes -or $CardStages -or $CardScopes -or $CardComputeScopes -or $CpuTimes -or $PresentTimes -or $FrameWaits -or ($WaitSpinUs -gt 0) -or $CeilingSkipBind -or $SteadyUav -or $CbvReuse -or $BindMemoCount -or $RecordPriority -or $FeedSpin -or $CopyMemo -or $TableSnapshotReuse -or $ExactPriorCarry -or $StableDesc -or $PrepareIo -or ($DescriptorStripes -gt 0) -or $PSBoundParameters.ContainsKey('PipelineWaitMs') -or
         $PSBoundParameters.ContainsKey('StallSeconds') -or $PSBoundParameters.ContainsKey('RecordingThreads') -or $PSBoundParameters.ContainsKey('ReflexSleep') -or $DisableDriverBackgroundWork)) {
     $log = Join-Path $logs ("release-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'), $PID)
 }
@@ -161,6 +246,8 @@ if ($ValidateOnly) {
         Filter = $env:LARP_LOG; CardTimes = $env:LARP_CARD_TIMES; StallSeconds = $env:LARP_STALL_S
         CpuTimes = $env:LARP_CPU_TIMES
         PresentTimes = $env:LARP_PRESENT_TIMES
+        FrameWaits = $env:LARP_FRAME_WAITS
+        WaitSpinUs = $env:LARP_WAIT_SPIN_US
         PipelineWaitMs = $env:LARP_PIPELINE_WAIT_MS
         RecordingThreads = $env:LARP_SUBRENDER_WORKERS
         DescriptorEager = [bool]$DescriptorEager
@@ -176,6 +263,8 @@ if ($ValidateOnly) {
       "LARP_LOG: $env:LARP_LOG", "LARP_CARD_TIMES: $env:LARP_CARD_TIMES",
       "LARP_CPU_TIMES: $env:LARP_CPU_TIMES",
       "LARP_PRESENT_TIMES: $env:LARP_PRESENT_TIMES",
+      "LARP_FRAME_WAITS: $env:LARP_FRAME_WAITS",
+      "LARP_WAIT_SPIN_US: $env:LARP_WAIT_SPIN_US",
       "LARP_STALL_S: $env:LARP_STALL_S", "LARP_PIPELINE_WAIT_MS: $env:LARP_PIPELINE_WAIT_MS",
       "LARP_SUBRENDER_WORKERS: $env:LARP_SUBRENDER_WORKERS",
       "LARP_DESCRIPTOR_EAGER: $env:LARP_DESCRIPTOR_EAGER",

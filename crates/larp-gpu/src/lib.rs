@@ -54,7 +54,11 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
-/// Ray Reconstruction readiness (not wired; see `dlssrr` + RR gate doc).
+/// Title G-buffer watch for DLSS Ray Reconstruction guides (`gbuffer` + `rrdecode`).
+mod gbuffer;
+/// Decode pass: packed title G-buffer → linear albedo / normal+roughness / specular.
+mod rrdecode;
+/// Ray Reconstruction inventory and probe helpers (`LARP_RR_PROBE`).
 pub mod dlssrr;
 /// Opt-in DLSS 5 Neural Rendering (NGX Feature 18; needs `nvngx_dlssnr.dll` or driver).
 pub mod dlssnr;
@@ -87,6 +91,7 @@ pub mod device;
 mod draw;
 mod perf_flags;
 pub mod cputimes;
+pub use perf_flags::opt_fence_wait;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;

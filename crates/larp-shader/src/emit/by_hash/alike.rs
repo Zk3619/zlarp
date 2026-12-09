@@ -1,6 +1,6 @@
-// The entries of `by_hash::ALIKE`: data only, read by the code there (which says what
-// an entry means); not part of the translator's identity (`crate::sources`): each
-// program's cache key takes what applies to it (`crate::emit::rules_for`).
+// Historical entries of `by_hash::ALIKE` (data only). Split wave64 now runs
+// `alike::find` by default in `lower`; this list remains for `rules_for` digest
+// stability and as the original proof cases. Not part of `crate::sources`.
 &[
     // CS_IrradianceCache_IntegrateIrradianceSH (64 x 1 x 1, one lane per sample of the probe's
     // 8 x 8 map). Every `v_readfirstlane_b32` reads the probe's own data, the same in every

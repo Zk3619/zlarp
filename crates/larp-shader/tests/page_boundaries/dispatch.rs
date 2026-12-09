@@ -31,6 +31,32 @@ pub(crate) enum Operation {
     ScalarLoad,
 }
 
+/// Two consecutive loads from the same 64 KiB guest page (offsets `off0` and
+/// `off1` within that page). Used to check that the second access reuses the
+/// directory entry without another `t254` load.
+pub(crate) fn two_same_page_loads(off0: u32, off1: u32) -> Vec<u8> {
+    assert!(off0 < 0x1_0000 && off1 < 0x1_0000);
+    assert_eq!(off0 & !0xffff, off1 & !0xffff);
+    const NULL: u32 = 125;
+    let mut code = Vec::new();
+    let v_mov = |dst: u32, src: u32| 0x7E00_0200 | dst << 17 | src;
+    let global = |opcode: u32, addr: u32, data: u32, dst: u32, offset: u32| {
+        [
+            0xDC00_8000 | opcode << 18 | offset,
+            dst << 24 | NULL << 16 | data << 8 | addr,
+        ]
+    };
+    code.extend([v_mov(0, 0), v_mov(1, 1)]);
+    // global_load_dword v4, v[0:1], off0 then off1; write both to the output buffer.
+    code.extend(global(0x0C, 0, 0, 4, off0));
+    code.extend(global(0x0C, 0, 0, 5, off1));
+    code.extend([0xBF8C_0000, v_mov(2, 2), v_mov(3, 3)]); // s_waitcnt 0
+    code.extend(global(0x1C, 2, 4, 0, 0));
+    code.extend(global(0x1C, 2, 5, 0, 4));
+    code.push(0xBF81_0000); // s_endpgm
+    boundary_container(&code, 6, 4 << 1, [1, 1, 1])
+}
+
 /// Encode only the guest instructions needed by the fixture. The console
 /// root constants are s[0:1] (address under test) and s[2:3] (load result).
 pub(crate) fn boundary_shader(op: Operation, width: u8, active: bool) -> Vec<u8> {
@@ -288,6 +314,7 @@ impl<'a> Stand<'a> {
             values[data.index as usize] = match data.root {
                 RootType::Constants if data.slot == 0 => args[data.dword as usize],
                 RootType::Other(USER_MEMORY_BASE) => 0,
+                RootType::Other(larp_shader::emit::USER_ZERO) => 0,
                 _ => panic!("unexpected user data {data:?}"),
             };
         }

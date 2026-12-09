@@ -11,10 +11,10 @@
 | **已覆盖** | 本地已有等价或更完整路径；开放 PR 勿整包移植 |
 | **部分覆盖** | 本地有主干；社区 diff 仍可能含值得窄移植的边角 |
 | **本轮已兼容** | 本工作日从定向 diff／评估摘入的安全补丁 |
-| **延期·RR** | 光线重建；仅调查门槛，无开关 |
+| **已接线·RR** | 光线重建；F10／`LARP_UPSCALER=dlss-rr`（非默认） |
 | **延期·其他** | （本轮无；XeSS／MAKO／Apex 已接线） |
 
-**大功能收口：** 非 RR 的 SR／NGX FG／可选 Streamline SR·FG／动态 MFG／**内置 NR（#3157）**／**NR HDR10（#3190）**／**Apex ANR（#3384，id 5）**／**XeFG（#2422，id 6）**／**MAKO（#601，id 7）**／菜单·文档·i18n 已收口；**正式未落地大功能：RR**。
+**大功能收口：** SR／NGX FG／可选 Streamline SR·FG／动态 MFG／**RR（`dlss-rr`，NGX 13）**／**内置 NR（#3157）**／**NR HDR10（#3190）**／**Apex ANR（#3384，id 5）**／**XeFG（#2422，id 6）**／**MAKO（#601，id 7）**／菜单·文档·i18n 已收口。
 
 ## 2. 本轮已兼容（代码）
 
@@ -70,7 +70,7 @@
 
 | PR／主题 | 标签 | 依据 |
 |----------|------|------|
-| RR／`nvngx_dlssd`／#1034 中的 DLSS-D | **延期·RR**（探针已增强） | 无完整内置 RR 功能 PR；#1034 仅 Wine 优先链接。`LARP_RR_PROBE`／`tableslots` 库存已加强；**仍无** CreateFeature／F10。RUNTIME-NOTICE **not wired**；[RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md) |
+| RR／`nvngx_dlssd`／#1034 中的 DLSS-D | **已接线·RR** | NGX 特征 13：`gbuffer`／`rrdecode`／F10 `dlss-rr`。#1034 仍仅 Wine 优先链接。Streamline `sl.dlss_d` 非默认路径。[RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md) |
 | **#3376** Apex Neural FG（NVIDIA 草案） | **已覆盖·由 #3384 收口** | 与 #3384 重叠；本树以 #3384 的跨厂商／自托管 NGX 路径为准 |
 
 ## 7. 队列维护约定

@@ -96,10 +96,11 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGE_COUNT: usize = 3;
+const PAGE_COUNT: usize = 4;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
-const TAB_UNTESTED: usize = 2;
+const TAB_PERFORMANCE: usize = 2;
+const TAB_UNTESTED: usize = 3;
 
 /// Look sensitivity multiplier presets offered in `F10 -> Controls`.
 const SENS_STEPS: &[f32] = &[
@@ -261,10 +262,11 @@ pub(super) fn switch_style(s: &mut State) {
     set_value(s, "style", Some(if to { "classic" } else { "new" }));
 }
 
-/// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
+/// The options of a settings page, by index.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let target = match page {
         TAB_PICTURE => Page::Picture,
+        TAB_PERFORMANCE => Page::Performance,
         TAB_UNTESTED => Page::Untested,
         _ => return Vec::new(),
     };
@@ -898,15 +900,25 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         return;
     }
     file.set(def.key, &to.map_or_else(|| "default".to_owned(), |pick| pick.text(def)), def.page);
+    // Layer-owned live options (FG, DLSS 5 NR, Reflex, …): apply before the
+    // disk write. Waiting on antivirus / cloud sync of settings.ini made
+    // Streamline FG and NR toggles look like they took effect late.
+    let apply_before_save = !def.target.in_block();
+    if apply_before_save {
+        apply_change(s, o, to);
+    }
     if let Err(e) = super::save_checked(&s.path, &file.text(), Some(&fresh_text)) {
         s.menu.note = Some(i18n::format("settings.save_failed", &[&e.to_string()]));
+        // Live apply (if any) is kept; only the file failed.
         return;
     }
     s.file = file;
-    apply_change(s, o, to);
+    if !apply_before_save {
+        apply_change(s, o, to);
+    }
 }
 
-/// Apply only after the whole settings transaction has been persisted.
+/// Apply a menu choice to the running title / layer.
 pub(super) fn apply_change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     let (was, def) = (opt.text(opt.wanted), opt.def);
@@ -1055,6 +1067,7 @@ fn title_row(page: usize) -> Row {
     let page_names = [
         larp_core::i18n::text("menu.page.picture"),
         i18n::text("menu.page.controls"),
+        larp_core::i18n::text("menu.page.performance"),
         larp_core::i18n::text("menu.page.untested"),
     ];
     let tabs_width: u16 = page_names
@@ -1295,6 +1308,7 @@ fn show_classic(s: &State) {
     rows.push(title_row(page));
     let about_page = match page {
         TAB_PICTURE => larp_core::i18n::text("menu.page_about.picture"),
+        TAB_PERFORMANCE => larp_core::i18n::text("menu.page_about.performance"),
         _ => larp_core::i18n::text("menu.page_about.untested"),
     };
     rows.push(row(

@@ -272,6 +272,18 @@ pub(crate) fn check_on() -> bool {
 }
 
 fn feed() -> std::sync::MutexGuard<'static, Feed> {
+    if crate::perf_flags::opt_feed_spin() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_micros(50);
+        loop {
+            if let Ok(guard) = FEED.try_lock() {
+                return guard;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+    }
     FEED.lock().unwrap_or_else(|e| e.into_inner())
 }
 

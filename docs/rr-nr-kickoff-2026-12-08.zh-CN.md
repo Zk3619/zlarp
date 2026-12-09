@@ -1,23 +1,26 @@
 # RR／NR 开工清单（2026-12-08）
 
-**结论：内置 NR（#3157）已接线（默认关）；RR 仍为调查门槛。**  
-正式 RR 菜单开关仍须过 [RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)。
+**结论：内置 NR（#3157）已接线（默认关）；RR 已按 NGX 路径接线（非默认，F10／`LARP_UPSCALER=dlss-rr`）。**  
+门槛记录见 [RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)。
 
 ## 1. 已就绪
 
 | 项 | 落点 |
 |----|------|
 | Streamline SR／FG／动态 MFG | `slsr`／`slfg`／`LARP_FRAME_GENERATION=dynamic` |
-| Streamline 运行库随包 | `packaging/windows/runtime/bin/streamline/`（无 `sl.dlss_d`，RR 时再加） |
-| `nvngx_dlssd.dll` 随包 | `bin/dlss/`；**未接线** |
+| Streamline 运行库随包 | `packaging/windows/runtime/bin/streamline/`（无默认加载 `sl.dlss_d`；RR 走 NGX） |
+| `nvngx_dlssd.dll` 随包 | `bin/dlss/`；选 `dlss-rr` 时由 NGX 特征 13 使用 |
+| **RR（NGX）** | `gbuffer`／`rrdecode`／`dlss` Create·Evaluate；F10 `dlss-rr`；无 guides／相机当帧回退 SR |
 | **内置 NR（#3157）** | [`dlssnr`](../crates/larp-gpu/src/dlssnr.rs)：`LARP_DLSS_NR`／`LARP_DLSS_NR_PATH`、F10「DLSS 5」、F11、`dlss5.ini`；见 [dlss5.md](dlss5.md) |
 | **NR HDR10 bridge（#3190）** | `LARP_DLSS_NR_HDR`／`hdr_bridge`（默认关）；`dlssnr/bridge.rs` + PASS 2／3 |
-| RR ABI／探测 | `FEATURE_DLSS_RR`、`dlssrr`、`LARP_RR_PROBE`（路径／引导缓冲名单已增强；仍无 Evaluate） |
+| RR 探测 | `dlssrr`、`LARP_RR_PROBE`（库存；不单独启用 RR） |
 
-## 2. RR 建议开工顺序（仍无菜单开关）
+## 2. RR 使用
 
-1. `LARP_RR_PROBE=1` + diagnostics／PIX／材质表调查引导缓冲。  
-2. 语义验证后接线原型（失败旁路）；再开 F10。
+1. 确认模型目录有 `nvngx_dlssd.dll`（启动器通常设 `LARP_DLSS_PATH=bin\dlss`）。  
+2. F10 → Upscaler → `dlss-rr`，或 `LARP_UPSCALER=dlss-rr`／`4`；可选 `LARP_DLSS_RR_PRESET=default|d|e|f`。  
+3. 延迟场景应出现 G-buffer 找到的日志；无 guides／相机时状态行说明 SR 顶替。  
+4. 可随时切回 `dlss`。Streamline `sl.dlss_d` 不是默认路径。
 
 ## 3. NR 使用
 
@@ -31,14 +34,16 @@
 
 | 变量 | 作用 |
 |------|------|
-| `LARP_RR_PROBE=1` | RR 库存日志；不启用 RR |
+| `LARP_UPSCALER=dlss-rr` | 启用 RR（非默认） |
+| `LARP_DLSS_RR_PRESET` | RR 模型提示 |
+| `LARP_RR_PROBE=1` | RR 库存日志；不单独启用 RR |
 | `LARP_DLSS_NR` | 启用内置 NR |
 | `LARP_DLSS_NR_PATH` | 显式 NR DLL／目录 |
 | `LARP_DLSS_NR_HDR` | NR HDR10 bridge（叠在 NR 上，默认关） |
 | `LARP_DLSS_NR_HDR_CURVE` | `channel`／`maxrgb` |
 
-## 5. 明确不做（直到门槛过）
+## 5. 明确不做
 
-- F10「光线重建」开关  
-- 默认加载 `sl.dlss_d`  
-- 在无引导缓冲时宣称 RR 可用  
+- 默认加载 `sl.dlss_d` 作为 RR 路径  
+- 把 `dlss-rr` 设成未选择时的自动默认  
+- 在无引导缓冲时仍宣称当帧在跑 RR（应回退 SR）  

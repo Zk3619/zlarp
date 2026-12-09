@@ -145,6 +145,9 @@ fn community(mut input: Values, skipped: &mut usize) -> Result<Values, String> {
             source.insert(k.into(), v.into());
         }
     }
+    // #3864: Classic used W/S as pitch. A file that still has that exact
+    // flight block is the previous classic, so import it as W/S throttle.
+    upgrade_previous_classic_flight(&mut input);
     source.extend(input);
     let mut out = Values::new();
     for (k, v) in source {
@@ -185,6 +188,31 @@ fn community(mut input: Values, skipped: &mut usize) -> Result<Values, String> {
     out.insert("profile".into(), "custom".into());
     Ok(out)
 }
+
+/// Classic flight before #3864: W/S were pitch, and throttle was only the numpad.
+const PREVIOUS_CLASSIC_FLIGHT: &[(&str, &str)] = &[
+    ("flight_throttle_up", "NUMADD"),
+    ("flight_throttle_down", "NUMSUBTRACT"),
+    ("flight_yaw_left", "Q, NUM7"),
+    ("flight_yaw_right", "E, NUM9"),
+    ("flight_pitch_down", "W, NUM8"),
+    ("flight_pitch_up", "S, NUM5"),
+    ("flight_roll_left", "A, NUM4"),
+    ("flight_roll_right", "D, NUM6"),
+];
+
+fn upgrade_previous_classic_flight(input: &mut Values) {
+    let previous = PREVIOUS_CLASSIC_FLIGHT.iter().all(|(k, v)| {
+        input.get(*k).is_some_and(|got| got.eq_ignore_ascii_case(v))
+    });
+    if !previous {
+        return;
+    }
+    for (k, v) in COMMUNITY_CLASSIC.iter().copied().filter(|(k, _)| k.starts_with("flight_")) {
+        input.insert((*k).into(), (*v).into());
+    }
+}
+
 fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match std::fs::read(path) {
         Ok(b) => Ok(Some(b)),
@@ -408,7 +436,35 @@ mod tests {
         .unwrap();
         assert_eq!(p.controls["jump"], "SPACE");
         assert_eq!(p.controls["sprint"], "SHIFT");
+        assert_eq!(p.controls["aircraft_accelerate"], "W, NUMADD");
+        assert_eq!(p.controls["aircraft_pitch_forward"], "NUM8, I");
+    }
+    #[test]
+    fn previous_classic_flight_block_imports_as_ws_throttle() {
+        let p = parse(
+            "[larp-settings]\nformat=larp-settings\nversion=1\n[controls]\n\
+             flight_throttle_up=NUMADD\nflight_throttle_down=NUMSUBTRACT\n\
+             flight_yaw_left=Q, NUM7\nflight_yaw_right=E, NUM9\n\
+             flight_pitch_down=W, NUM8\nflight_pitch_up=S, NUM5\n\
+             flight_roll_left=A, NUM4\nflight_roll_right=D, NUM6\n",
+        )
+        .unwrap();
+        assert_eq!(p.controls["aircraft_accelerate"], "W, NUMADD");
+        assert_eq!(p.controls["aircraft_pitch_forward"], "NUM8, I");
+        assert_eq!(p.controls["aircraft_yaw_left"], "A, NUM7");
+    }
+    #[test]
+    fn a_customized_old_flight_key_is_kept() {
+        let p = parse(
+            "[larp-settings]\nformat=larp-settings\nversion=1\n[controls]\n\
+             flight_throttle_up=NUMADD\nflight_throttle_down=NUMSUBTRACT\n\
+             flight_yaw_left=Q, NUM7\nflight_yaw_right=E, NUM9\n\
+             flight_pitch_down=W, NUM8\nflight_pitch_up=S, NUM5\n\
+             flight_roll_left=A, NUM4\nflight_roll_right=F, NUM6\n",
+        )
+        .unwrap();
         assert_eq!(p.controls["aircraft_accelerate"], "NUMADD");
+        assert_eq!(p.controls["aircraft_roll_right"], "F, NUM6");
         assert_eq!(p.controls["profile"], "custom");
     }
     #[test]
@@ -497,14 +553,14 @@ const COMMUNITY_CLASSIC: &[(&str, &str)] = &[
     ("headlights", "H"),
     ("left_stick_drag", "MOUSE4"),
     ("right_stick_drag", "MOUSE5"),
-    ("flight_throttle_up", "NUMADD"),
-    ("flight_throttle_down", "NUMSUBTRACT"),
-    ("flight_yaw_left", "Q, NUM7"),
-    ("flight_yaw_right", "E, NUM9"),
-    ("flight_pitch_down", "W, NUM8"),
-    ("flight_pitch_up", "S, NUM5"),
-    ("flight_roll_left", "A, NUM4"),
-    ("flight_roll_right", "D, NUM6"),
+    ("flight_throttle_up", "W, NUMADD"),
+    ("flight_throttle_down", "S, NUMSUBTRACT"),
+    ("flight_yaw_left", "A, NUM7"),
+    ("flight_yaw_right", "D, NUM9"),
+    ("flight_pitch_down", "NUM8, I"),
+    ("flight_pitch_up", "NUM5, K"),
+    ("flight_roll_left", "NUM4, J"),
+    ("flight_roll_right", "NUM6, L"),
     ("flight_fire", "SPACE, NUM0"),
     ("flight_gear", "G"),
 ];

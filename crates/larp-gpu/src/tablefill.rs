@@ -324,6 +324,23 @@ pub(crate) enum N {
     Carries,
     Carried,
     CarriesInPlace,
+    /// Close-filled table constant views made (`LARP_OPT_CBV_REUSE` path)
+    /// and those that reused an existing dynamic slot in the same list part.
+    ConstantsClosed,
+    ConstantsReused,
+    /// Protected descriptor reads during [`crate::draw::State::stand`].
+    SnapshotRead,
+    /// Those reads served from the per-stand slot cache (`LARP_OPT_TABLE_SNAPSHOT_REUSE`).
+    SnapshotReuse,
+    /// Transient-fill plain (no stripe) slot reads (`LARP_OPT_EXACT_PRIOR_CARRY`).
+    SnapshotPlain,
+    /// Exact prior fingerprint matches that carried `Own::View` / `Own::Refused`.
+    CarriedOwnView,
+    CarriedRefused,
+    /// Stable descriptor reuse probes / eligible inserts / hits (`LARP_OPT_STABLE_DESC`).
+    StableProbe,
+    StableEligible,
+    StableHit,
     /// Diagnostics builds' check: carried entries
     /// whose word was found again as a build finds it, and those found
     /// another.
@@ -424,7 +441,9 @@ fn text(v: &[f64; COUNTS]) -> String {
          entries' work owed again (a write lock on an object opened); {:.1} lists copied forward into a bind's scratch \
          chunk; {:.1} draws or dispatches dropped for a table nothing described; {:.1} fills whose layout has +10 or +12 \
          set; {:.0} transient lists built from the list of the fill before at their root slot, {:.0} entries carried \
-         from it, {:.0} of those lists in its place (no word changed); root arguments at a bind, sent and not sent as \
+         from it, {:.0} of those lists in its place (no word changed); close-filled constant views {:.0}, reused slots \
+         {:.0}; table snapshot reads {:.1}, reused {:.1}, plain {:.1}; exact-prior own-view/refused carried {:.0}/{:.0}; \
+         stable-desc probe/eligible/hit {:.0}/{:.0}/{:.0}; root arguments at a bind, sent and not sent as \
          the host list had them: tables {:.0} and {:.0}, views {:.0} and {:.0}, blocks of constants {:.0} and {:.0}{}",
         at(N::Fills),
         at(N::BuiltTransient),
@@ -446,6 +465,16 @@ fn text(v: &[f64; COUNTS]) -> String {
         at(N::Carries),
         at(N::Carried),
         at(N::CarriesInPlace),
+        at(N::ConstantsClosed),
+        at(N::ConstantsReused),
+        at(N::SnapshotRead),
+        at(N::SnapshotReuse),
+        at(N::SnapshotPlain),
+        at(N::CarriedOwnView),
+        at(N::CarriedRefused),
+        at(N::StableProbe),
+        at(N::StableEligible),
+        at(N::StableHit),
         at(N::RootTables),
         at(N::RootTablesSame),
         at(N::RootViews),

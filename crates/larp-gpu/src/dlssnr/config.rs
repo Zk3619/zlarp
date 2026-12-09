@@ -624,6 +624,12 @@ impl Store {
             self.eval_epoch = self.eval_epoch.wrapping_add(1);
             self.force_reset |= force_reset;
         }
+        // Off→On: pulse Reset so temporal state does not carry across the gap.
+        if self.config.enabled && !before.enabled {
+            self.eval_epoch = self.eval_epoch.wrapping_add(1);
+            self.force_reset = true;
+        }
+        let enabled_edge = self.config.enabled != before.enabled;
         let next_key = self.config.build_key();
         if next_key != self.applied_build || force_rebuild {
             self.pending_rebuild_at = Some(now + REBUILD_DEBOUNCE);
@@ -632,10 +638,18 @@ impl Store {
             }
         }
         ENABLED_FAST.store(self.config.enabled, Ordering::Relaxed);
+        // Like Streamline FG's disable_now: drop already-queued FG pictures that
+        // still carry the previous NR look, without waiting for the pacer.
+        if enabled_edge {
+            crate::dlssfg::request_nr_invalidate();
+        }
     }
 
     /// Called once per frame on the present path: polls `dlss5.ini` at most
     /// once per second and advances debounced rebuilds when due.
+    ///
+    /// Must run even while NR is off so a create-time edit made while disabled
+    /// can settle its 250 ms window before the next On.
     pub(crate) fn poll(&mut self, now: Instant) {
         let should_poll = self.last_poll.is_none_or(|t| now.duration_since(t) >= INI_POLL_INTERVAL);
         if should_poll {
@@ -648,6 +662,8 @@ impl Store {
             self.pending_rebuild_at = None;
             self.applied_build = self.config.build_key();
             self.rebuild_epoch = self.rebuild_epoch.wrapping_add(1);
+            // Rebuild is live: flush FG pictures made with the previous feature.
+            crate::dlssfg::request_nr_invalidate();
         }
     }
 
@@ -686,6 +702,7 @@ impl Store {
         self.ini_mtime = Some(mtime);
         let before = self.config.clone();
         let (force_rebuild, force_reset) = self.config.apply_ini_text(&text);
+        let trust_changed = self.config.allow_unverified != before.allow_unverified;
         self.record_diff(&before, now, force_rebuild, force_reset);
         if self.config != before || force_rebuild || force_reset {
             tracing::info!(
@@ -695,10 +712,14 @@ impl Store {
                 style = self.config.style.short_name(),
                 intensity = self.config.intensity,
                 split = self.config.compare_split,
+                allow_unverified = self.config.allow_unverified,
                 force_rebuild,
                 force_reset,
                 "dlssnr: reloaded live configuration from dlss5.ini"
             );
+        }
+        if trust_changed || force_rebuild {
+            crate::dlssnr::on_trust_or_rebuild_changed();
         }
     }
 }

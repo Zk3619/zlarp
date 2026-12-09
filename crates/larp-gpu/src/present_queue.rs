@@ -222,22 +222,21 @@ unsafe impl Sync for PresentQueue {}
 static QUEUE: OnceLock<Option<PresentQueue>> = OnceLock::new();
 
 /// Whether the swap chain goes on a queue of its own, for
-/// `LARP_PRESENT_QUEUE`'s `value`: `0` never, `1` / `fallback` always.
-/// Unset stays **off** here until the dlssfg half of larpcity #1232
-/// (`OnPresentQueue`) is also ported — enabling the swap-chain queue alone
-/// would make classic NGX/MVFG FG write the back buffer from the graphics
-/// queue (device removed on native Windows). Streamline never uses this path.
-fn wanted(value: Option<&str>, _nvidia: bool) -> bool {
+/// `LARP_PRESENT_QUEUE`'s `value`: unset with an NVIDIA card, or `1` /
+/// `fallback`, yes; `0` never. Streamline never uses this path.
+fn wanted(value: Option<&str>, nvidia: bool) -> bool {
     match value.map(str::trim) {
-        None | Some("") | Some("0") => false,
+        None | Some("") => nvidia,
+        Some("0") => false,
         Some(_) => true,
     }
 }
 
 #[cfg(test)]
 #[test]
-fn the_present_queue_is_opt_in_until_dlssfg_side_lands() {
-    assert!(!wanted(None, true));
+fn the_present_queue_is_on_for_nvidia_by_default() {
+    assert!(wanted(None, true));
+    assert!(!wanted(None, false));
     assert!(!wanted(Some(""), false));
     assert!(!wanted(Some("0"), true));
     for value in ["1", "fallback"] {

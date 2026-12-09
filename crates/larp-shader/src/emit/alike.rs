@@ -28,7 +28,9 @@
 //! bits): a branch on such a scalar counts as one at which lanes may part, so no barrier is
 //! put behind it.
 //!
-//! Only used for the programs `by_hash` names (`by_hash::ALIKE`).
+//! Used for every compute form that can be analysed: split wave64 (exchange) and
+//! native / host wave32 CS (lighting Gather / FinalGather marches). `by_hash::ALIKE`
+//! remains only as a historical allow-list for [`super::by_hash::rules_for`] digests.
 
 use std::collections::{HashMap, HashSet};
 
@@ -254,10 +256,17 @@ impl Alike {
     }
 }
 
+thread_local! {
+    #[cfg(test)]
+    pub(super) static FIND_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The analysis of `p` as `st` structures it. `own_reads`: `v_readfirstlane` results that are
 /// the lane's own value by another rule (a waterfall loop's descriptor dwords), which differ
 /// from lane to lane. `None` with an indirect exit.
 pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<Alike> {
+    #[cfg(test)]
+    FIND_HITS.set(FIND_HITS.get() + 1);
     let n = p.blocks.len();
     let regions = super::lower::branch_regions(st, true)?;
     let order = crate::ir::reverse_postorder(&p.blocks);
