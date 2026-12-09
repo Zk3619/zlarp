@@ -888,18 +888,18 @@ pub(super) fn begin_rebind(s: &mut State, control_idx: usize) {
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     if s.opts[o].wanted == to { return; }
     let def = s.opts[o].def;
-    let fresh_text = match std::fs::read_to_string(&s.path) {
+    let fresh_text = match super::read_text_strict(&s.path) {
         Ok(text) => text,
-        Err(e) => { s.menu.note = Some(format!("Settings were not saved: {e}")); return; }
+        Err(e) => { s.menu.note = Some(i18n::format("settings.save_failed", &[&e.to_string()])); return; }
     };
     let mut file = file::File::parse(&fresh_text);
     if file.get(def.key) != s.file.get(def.key) {
-        s.menu.note = Some("Setting changed externally; review the file before changing it here".into());
+        s.menu.note = Some(i18n::text("settings.external_conflict").into());
         return;
     }
     file.set(def.key, &to.map_or_else(|| "default".to_owned(), |pick| pick.text(def)), def.page);
     if let Err(e) = super::save_checked(&s.path, &file.text(), Some(&fresh_text)) {
-        s.menu.note = Some(format!("Settings were not saved: {e}"));
+        s.menu.note = Some(i18n::format("settings.save_failed", &[&e.to_string()]));
         return;
     }
     s.file = file;
@@ -1605,6 +1605,15 @@ mod translation_tests {
                 let key = format!("setting.{}.{field}", setting.key);
                 assert!(i18n::lookup(&key).is_some(), "missing {key}");
             }
+        }
+    }
+
+    #[test]
+    fn every_bundled_language_is_selectable_in_settings() {
+        let language = larp_game::settings::SETTINGS.iter()
+            .find(|setting| setting.target == larp_game::settings::Target::Language).unwrap();
+        for (tag, _) in i18n::languages() {
+            assert!(language.choices.iter().any(|choice| choice.text == tag), "missing language choice {tag}");
         }
     }
 

@@ -32,7 +32,7 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
 ### 4. I don't see `series-s.cmd`, `series-x.cmd`, or `configure.cmd`!
 Two possibilities:
 1. **Windows hides file extensions by default:** Look for files simply named **`configure`**, **`series-s`**, and **`series-x`** (with gear/command icons) in your `Larp\` folder.
-2. **You downloaded the GitHub *Source code* ZIP instead of the release FULL ZIP:** Always download the **`...-FULL.zip`** asset from [**Releases**](https://github.com/gamingwithhomie/larp/releases/latest) (not "Source code (zip)"). The FULL zip contains the complete `Larp\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\larp.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, and `bin\shader-replace\`). Use the smaller **`...-UPDATE.zip`** only when updating an existing `Larp\` folder.
+2. **You downloaded the GitHub *Source code* ZIP instead of the release FULL ZIP:** Always download the **`...-FULL.zip`** asset from [**Releases**](https://github.com/Zk3619/zlarp/releases) (not "Source code (zip)"). The FULL zip contains the complete `Larp\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\larp.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, and `bin\shader-replace\`). Use the smaller **`...-UPDATE.zip`** only when updating an existing `Larp\` folder.
 
 ---
 
@@ -92,4 +92,10 @@ zlarp requires DXR tier 1.1 for host ray tracing. Tier 1.0 runs with a warning a
 
 
 ### Why does one key trigger several actions?
-Bindings that share a physical key can send several controller buttons together; they are not mutually exclusive just because their labels describe different actions. Vehicle, aircraft and puzzle modes also route actions differently. In zlarp, use the F10 Controls page or the active `controls.ini` to give actions distinct keys, and check both primary and secondary bindings. The local semantic action names differ from community profiles; do not copy the community's raw button/action examples as local defaults. See [Controls & Input](controls-and-input.md).
+Aircraft action/movement/trigger keys suppress conflicting generic keyboard camera bindings and their prompts. Arrow alternatives can still activate shared D-pad navigation. Other bindings that share a physical key can send several controller buttons together; they are not mutually exclusive just because their labels describe different actions. Vehicle, aircraft and puzzle modes also route actions differently. In zlarp, use the F10 Controls page or the active `controls.ini` to give actions distinct keys, and check both primary and secondary bindings. The local semantic action names differ from community profiles; do not copy the community's raw button/action examples as local defaults. See [Controls & Input](controls-and-input.md).
+
+### Where are the active cache, settings and saves?
+
+Run `.\larp.exe config` (or the full executable path) in the same environment as the game. Bundled launchers set `LARP_CACHE_DIR` and `LARP_DATA_DIR` to their `Larp\cache` and `Larp\data` directories. Without overrides, the root is `LOCALAPPDATA`, then `XDG_CACHE_HOME`, then `$HOME/.cache`, with `larp/cache` and `larp/data` appended. Thus the non-Windows fallback data directory is also under `.cache`; this implementation does not use `XDG_DATA_HOME`. The title's settings, saves and storage are below `data_dir/7952987A`.
+
+Set overrides before launch; changing a path does not copy existing saves. Keep both `saves` and `storage`, and preserve backups. `LARP_PIPELINE_CACHE_DIR` overrides the saved `pipeline_cache_dir` for pipeline storage only. See [setup](setup-and-quickstart.md) and the [December 8 compatibility record](community-main-06c7b85-2026-12-08.md) for the source-level changes and remaining hardware acceptance.

@@ -459,7 +459,15 @@ static HEAP: Mutex<Option<Option<u32>>> = Mutex::new(None);
 
 /// The shader heap as `larp run` read it at the start.
 pub fn shader_heap_is(read: Option<Option<u32>>) {
+    if let Some(line) = heap_line(read) { println!("nvidia         {line}"); }
     *HEAP.lock().unwrap_or_else(|e| e.into_inner()) = read;
+}
+
+fn heap_line(read: Option<Option<u32>>) -> Option<String> {
+    Some(match read? {
+        None => "shader heap: 512 MiB, driver default (`.\\larp.exe nv-profile` raises it)".to_owned(),
+        Some(mb) => format!("shader heap: {mb} MiB, from the driver profile"),
+    })
 }
 
 pub(super) fn heap() -> Option<Option<u32>> {
@@ -514,6 +522,15 @@ pub(super) fn set_heap(mb: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_heap_log_reports_driver_default_or_profile() {
+        assert_eq!(heap_line(None), None);
+        assert!(heap_line(Some(None)).unwrap().contains("512 MiB"));
+        assert!(heap_line(Some(None)).unwrap().contains(".\\larp.exe nv-profile"));
+        assert_eq!(heap_line(Some(Some(2048))).unwrap(), "shader heap: 2048 MiB, from the driver profile");
+    }
+
 
     #[test]
     fn every_start_option_has_a_default_first_and_distinct_values() {

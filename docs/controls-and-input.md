@@ -14,7 +14,7 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 - The Windows pointer stays hidden over the focused game's client area, including the map, pause/settings overlays and controller mode. The map retains its own in-game cursor. This is independent of camera capture: `F6`/`F10` can release confinement without exposing a second Windows pointer. A separate 50 ms timer repairs cursor resets even without mouse movement; Alt+Tab, native dialogs, the title bar and window resizing retain normal system cursors.
 - While captured, the cursor stays inside the client area. A 50 ms window timer refreshes the boundary; window movement, resizing, DPI changes and borderless toggles also refresh it. Moving/resizing through the system menu temporarily releases the cursor and restores capture afterward if the game still has focus.
 - Losing focus, minimizing or destroying the window releases capture and clears mouse buttons, relative movement and queued wheel actions. The input poll independently checks foreground focus and publishes neutral keyboard/gamepad readings, including clearing pending short taps, so a missed button-up cannot leave gas, brake or movement held in the background. Click inside the focused game window to capture again.
-- Mouse confinement and focus recovery need in-game acceptance on multi-monitor and mixed-DPI setups; see the [first integration wave record](pr-integration-wave-1-2026-12-06.md).
+- Mouse confinement and focus recovery need in-game acceptance on multi-monitor and mixed-DPI setups; see the [current integration record](community-main-06c7b85-2026-12-08.md).
 
 ### Window and Fullscreen Modes
 
@@ -54,6 +54,14 @@ The file is optional. Copy [controls.example.ini](controls.example.ini) beside o
 
 Comma-separated values are alternatives, not combinations: `vehicle_fire = Mouse1, Mouse4`. At most the first two distinct valid keys are used. Setting `vehicle_fire = none` clears it even if legacy settings remain. Canonical action names take precedence over older aliases; see the inventory's migration notes. Mouse movement and the world map's pointer gestures remain direct mouse interactions, separate from the two keyboard/button slots.
 
+### File Selection, Encoding and Conflicting Keys
+
+The startup log lists the selected `controls.ini` and searched paths. `LARP_CONTROLS_INI` selects an explicit candidate; discovery also checks beside the effective settings file. On Windows, candidates differing only in case or slash direction are searched once. A present but empty file is valid, and does not produce a missing-file warning.
+
+UTF-8 (with or without BOM) and UTF-16 LE/BE with BOM are supported. Saving strictly decodes existing files and rejects damaged encoding. An explicit empty action binding unbinds it; a missing action inherits defaults. Empty scalar options do not erase an earlier effective value. Writes normalize known aliases to stable keys and use the local save/conflict transaction; they do not replace local backup state with community profile files.
+
+Movement accepts alternatives such as `move_up = W, Up`. Arrow keys may also be shared navigation/D-pad bindings: an alternative is not exclusive ownership of that key. In aircraft mode, generic keyboard camera keys claimed by aircraft actions, movement or triggers are suppressed in both actual input and prompt labels. Shared menu/navigation keys alone do not claim camera keys. Assign distinct keys if simultaneous actions are unwanted.
+
 ### PC Profiles, Walking, ADS and Stick Drag
 
 Both F10 menu styles expose **PC action profile**, **ADS sensitivity multiplier** and **Walking speed scale** under Controls. `profile=local|modern|classic|custom` is separate from `controller_layout`. Local/modern retain the local catalogue defaults; classic adds explicit community-style aircraft numpad bindings, P/M and Mouse4/Mouse5 drag bindings. Switching profiles preserves bindings that differ from the previous preset; custom freezes current actions. Reset restores local defaults.
@@ -87,6 +95,12 @@ Enhanced `larp.exe` includes **native HID support** over **both USB and Bluetoot
    - `$env:LARP_DS_TRIGGER_RUMBLE = '1'` (mirrors game rumble motors onto adaptive triggers)
    - `$env:LARP_PROMPTS = 'xbox'` (if you prefer Xbox ABXY icons on a PlayStation pad)
 
+### Capacitive Touchpad Gestures
+
+On the native HID path, DualSense/Edge and DualShock 4 USB/Bluetooth reports support `LARP_DS_TOUCHPAD=auto|on|1` (default): one finger pans the world map, two fingers pinch to zoom, and gameplay swipes send short D-pad pulses. `map` limits gestures to the map; `split` also maps right physical clicks to MENU and left/no-touch clicks to VIEW; `off` disables gestures while preserving physical VIEW clicks. Menu/map transitions and disconnects reset gestures; lift your fingers before starting a fresh gesture. Map hooks require the supported game build 1.0.2.1.
+
+Loading `SDL3.dll` selects the SDL backend instead of the native HID backend. SDL Back and physical touchpad buttons map to VIEW; this does not supply the native capacitive gestures. Do not infer native HID or adaptive-feedback coverage from an SDL button mapping. USB/Bluetooth, reconnects and mixed input still require game acceptance.
+
 ---
 
 ## 3. Native `mods\` Loader & Trainers (WorldSmith / Z-ROX / Kerosene)
@@ -98,13 +112,15 @@ Enhanced `larp.exe` loads `.dll` and `.asi` mods natively at startup — no `xin
 3. **Z-ROX Controller Hold (`LARP_TRAINER=1`):** When `LARP_TRAINER=1` is set, `larp.exe` maps the shared Z-ROX memory page (`0x5A52_4F58_0000`) so navigating the Z-ROX menu on a gamepad pauses D-Pad / A / B / LB / RB inputs in-game automatically.
 4. Set `$env:LARP_NO_MODS = '1'` if you want to temporarily boot with all mods disabled.
 
+When ViceHook loads successfully, it owns ASI loading in its own directory; zlarp avoids loading those ASIs a second time. A failed ViceHook load leaves the local ASI fallback available. This does not delegate ASIs in unrelated directories, or replace the local MFG/sm86/winmm loading rules.
+
 ### Wheel-only map mouse
 
 `LARP_MAP_MOUSE=wheel` keeps mouse capture on the map and uses wheel notches for trigger-based zoom. Keyboard navigation and the normal pad button mappings remain available; direct mouse pan/click gestures are disabled in this mode. Focus loss, F10 and active-controller transitions still use the local input router and release rules. USB/Bluetooth and real game map behavior require runtime acceptance.
 
 ## zlarp live DualSense settings (0d5e92c compatibility)
 
-F10 → Controls adds adaptive-trigger intensity (Strong/Medium/Weak/Off), lightbar (Dynamic/Off/Blue/Red/Amber/Magenta/White), USB haptics and gain. All labels and descriptions are translated into the ten supported UI languages. These use the local settings save/import transaction and respect environment locks. Haptics changes require restart if the native audio hook is unavailable; USB actuator audio does not work over Bluetooth. Existing controller/keyboard routing and focus ownership remain in place.
+F10 → Controls adds adaptive-trigger intensity (Strong/Medium/Weak/Off), lightbar (Dynamic/Off/Blue/Red/Amber/Magenta/White), USB haptics and gain. All labels and descriptions are translated into the eleven supported UI languages. These use the local settings save/import transaction and respect environment locks. Haptics changes require restart if the native audio hook is unavailable; USB actuator audio does not work over Bluetooth. Existing controller/keyboard routing and focus ownership remain in place.
 
 F10 closing now waits for held menu inputs to be released and ignores neutral-stick drift before handing control back. Mouse capture is restored only after observing an open→closed menu transition, with focus/map/suspension checks. Real controller and game verification remains required.
 

@@ -2013,8 +2013,10 @@ impl Shadow {
     /// where its host copies share memory (`crate::poolheap`): its bytes
     /// are then another resource's outside its own passes, as on the
     /// console, and it is not zeroed.
+    /// Other small copies use fresh zeroed ranges in a shared heap
+    /// (`crate::ownedslab`); refused placements fall back to committed buffers.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
-        let size = len.next_multiple_of(1 << 16);
+        let size = len.checked_next_multiple_of(1 << 16)?;
         let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
             let buffer = host()?.owned_title_buffer(size, Some((&heap, offset))).filter(|buffer| crate::poolheap::hold(buffer, &heap));
             if buffer.is_none() {
@@ -2022,7 +2024,13 @@ impl Shadow {
             }
             buffer
         });
-        let buffer = match pooled {
+        let placed = pooled.or_else(|| {
+            let (heap, offset, placed) = crate::ownedslab::place(size)?;
+            let buffer = host()?.owned_title_buffer(size, Some((&heap, offset)))?;
+            if !crate::ownedslab::hold(&buffer, &heap, placed) { return None; }
+            Some(buffer)
+        });
+        let buffer = match placed {
             Some(buffer) => buffer,
             None => host()?.owned_title_buffer(size, None)?,
         };

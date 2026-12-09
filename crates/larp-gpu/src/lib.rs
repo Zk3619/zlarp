@@ -31,8 +31,10 @@ mod made;
 mod heaps;
 mod sparse;
 pub mod cardmem;
+mod memwatch;
 mod hostmem;
 mod poolheap;
+mod ownedslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -77,6 +79,9 @@ mod constcheck;
 pub mod passrec;
 #[cfg(feature = "diagnostics")]
 mod copystat;
+/// Wrap the executable's allocator with diagnostics counters.
+#[cfg(feature = "diagnostics")]
+pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod draw;
@@ -93,6 +98,9 @@ mod halves;
 pub mod hdr;
 pub(crate) mod hudless;
 mod host;
+/// Swap-chain present queue for non-Streamline FG pacing (larpcity #1232).
+mod present_queue;
+mod agent_dbg;
 pub mod nvapi;
 mod indirect;
 pub mod list;
@@ -147,7 +155,7 @@ pub mod wcdemand;
 #[cfg(feature = "diagnostics")]
 mod writers;
 
-pub use host::{alt_enter, on_every_report, on_failure, on_frame_thread, on_report, prepare_window_size, set_borderless, set_display_mode, set_window_topmost, set_sync_interval};
+pub use host::{WindowMessageHandler, dispatch_presenter_message, on_presenter_message, alt_enter, on_every_report, on_failure, on_frame_thread, on_report, prepare_window_size, set_borderless, set_display_mode, set_window_topmost, set_sync_interval};
 pub use output_mode::{set_default_present_cap, set_present_size};
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

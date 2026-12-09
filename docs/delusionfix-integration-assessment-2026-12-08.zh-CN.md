@@ -70,7 +70,7 @@ Git 能证实的范围更窄：唯一 remote 是 DelusionFix 自己；69 个提�
 
 **光追 BLAS 前的边界检查（默认关）。** `rt.rs` 第 3803 行起：`LARP_RT_SANITIZE=1`。提交 `eca7e04`，注释指向 larpcity/larp #2004。
 
-**实例贴图查找在缺键时返回（默认关）。** `apps/larp/src/tintfix.rs` 第 1 行与第 79–100 行：`LARP_TINT_FIX=1` 才安装。提交 `e4a2aef`。环境变量表把它和已有的 `LARP_VIEW_FINISH_GUARD` 说成可以同时开（`larp-src/docs/environment-variables.md` 约第 172 行）。本轮没有在 zlarp 里搜到 `LARP_VIEW_FINISH_GUARD`。
+**实例贴图查找在缺键时返回（默认关）。** `apps/larp/src/tintfix.rs` 第 1 行与第 79–100 行：`LARP_TINT_FIX=1` 才安装。提交 `e4a2aef`。zlarp 没有同名 `LARP_VIEW_FINISH_GUARD` 开关，但 `heap_events::without_unheld` 已默认过滤缺失映射的对象；上游说明这类过滤与底层 lookup 兜底可以并存。
 
 **陈旧缓冲槽释放（默认关）。** `descriptor/keptsweep.rs` 第 1–31 行：`LARP_KEPT_SWEEP=1`。提交 `7a6a4b4`。环境变量表写明在一块 RX 6650 XT 上大约掉 3.5 fps，所以默认关。
 
@@ -112,7 +112,7 @@ Git 能证实的范围更窄：唯一 remote 是 DelusionFix 自己；69 个提�
 | DLSS 输入裁掉网格填充行 | `LARP_DLSS_CROP_PADDING`，默认关（`dlss.rs` 312–324 行） | `dlss.rs` 无 crop / padding 匹配 | DelusionFix 独有 |
 | 着色器 `LARP_W32_DST_READS` / `LARP_ISA_EXACT` | 默认关（`lower.rs` 1026、1038 行） | `lower.rs` 无这两个变量 | DelusionFix 独有 |
 | `LARP_RT_SANITIZE` | 默认关（`rt.rs` 3803 行） | `*.rs` 无该变量 | DelusionFix 独有 |
-| `LARP_TINT_FIX` | 默认关的标题挂钩（`tintfix.rs` 1、79 行） | `*.rs` 无 `tintfix` / `LARP_TINT_FIX` | DelusionFix 独有 |
+| `LARP_TINT_FIX` | 默认关的标题挂钩（`tintfix.rs` 1、79 行） | 本轮接入 `apps/larp/src/tintfix.rs`，限定已知 hash，逐字节校验 code cave 与入口补丁 | 已兼容整合 |
 | `LARP_KEPT_SWEEP` | 默认关（`keptsweep.rs` 1–31 行） | `*.rs` 无 `keptsweep` | DelusionFix 独有 |
 | 别名池共享阈值 | `SHARE_UNDER = 12 GiB`（`cardmem.rs` 352 行）；`LARP_ALIAS_SHARE` 仍可强制 | `SHARE_UNDER = 10 GiB`（`cardmem.rs` 278–282 行）；`LARP_ALIAS_SHARE` 同样可强制。性能文档把 ≥10 GiB 写成每资源一份宿主副本 | 冲突。阈值政策不同 |
 | 低显存放置上限 | `< 10 GiB` 或 `LARP_LOW_VRAM=1` 时 `may_place` 为预算 50%（`cardmem.rs` 302–320 行） | `may_place` 固定为预算 80%（`cardmem.rs` 242–254 行），无 `LARP_LOW_VRAM` | DelusionFix 独有；会改同一函数的预算政策 |
@@ -157,7 +157,7 @@ Git 能证实的范围更窄：唯一 remote 是 DelusionFix 自己；69 个提�
 - **显存监视 v1.7.2。** 独有。它通过 `cardmem::press` 改预算，会碰到本地 `may_place`、别名池和纹理堆。v1.7.2 把修剪点放到 100%，就是因为 90% 在 8 GB 上误伤。若接入，沿用“超过预算才修剪”的规则，不把对方的 50% `may_place` 一起带上。验收缺口：没有 8 GB 与 16 GB 的占用曲线。
 - **`LARP_W32_DST_READS` 与 `LARP_ISA_EXACT`。** 保持默认关。会改变着色器翻译并触发缓存重建，和本地 shader replace、管线 blob 键相邻。验收缺口：没有“开/关”的画面差分。
 - **`LARP_RT_SANITIZE`。** 保持默认关，只碰 `rt.rs` 的 BLAS 构建。与本地光线追踪和未接线的 RR 相邻，但本身是构建前丢弃非法顶点，不创建 RR 特征。验收缺口：没有崩溃复现。
-- **`LARP_TINT_FIX`。** 保持默认关。对方文档说本地若已有 `LARP_VIEW_FINISH_GUARD` 可以并存；zlarp 源码里没有这个名字，所以不存在“两边守卫叠加”的现成事实。验收缺口：房屋维修挂起是否仍在本地构建上出现，没有日志。
+- **`LARP_TINT_FIX`。** 本轮已按默认关闭接入，仅对已知 build 生效。zlarp 已有默认开启的 `heap_events::without_unheld` 过滤；此补丁进一步在标题 lookup 内检测真正空槽，并将 `0xFE` 删除标记视为继续探测。验收缺口：尚未在游戏中复现房屋维修挂起或验证实机字节写入。
 - **`LARP_KEPT_SWEEP`。** 保持默认关。对方自己的环境变量表写了约 3.5 fps 的代价。落点是描述符槽，和本地描述符回收相邻。验收缺口：没有长会话显存曲线。
 - **`LARP_STREAM_AUTO` / `LARP_TEX_BLOCK_MB` / `LARP_ALIAS_RESIDENCY`。** 三个开关默认关，可以单看。它们改串流预算、纹理堆大小和别名堆驻留，与本地 DirectStorage、`cardmem` 和驻留优先级重叠。不要连同 `SHARE_UNDER = 12 GiB` 或 50% `may_place` 一起搬。验收缺口：没有预算数字对照。
 - **顶层 `WM_CLOSE`。** 本地已处理 `SC_CLOSE` 并在 `end()` 里停震动。缺的是另一程序发来的顶层 `WM_CLOSE`。只扩展窗口过程的关闭条件，不替换 `gameinput`。验收缺口：没有 `taskkill` 试验。
@@ -210,3 +210,30 @@ Git 能证实的范围更窄：唯一 remote 是 DelusionFix 自己；69 个提�
 - zlarp HEAD：`11fdd8e2fcd8696d672ecc5ae86667055d5df85c`
 - zlarp 关键路径：`README.md`，`Cargo.toml`，`docs/zlarp-integration.md`，`crates/larp-gpu/src/cardmem.rs`，`residency.rs`，`dlss.rs`，`dlssrr.rs`，`dlssfg.rs`，`slfg.rs`，`list.rs`，`memory.rs`，`copyback/readbacks.rs`，`crates/larp-shader/src/emit/lower.rs`，`crates/larp-game/src/settings.rs`，`crates/larp-hle/src/modules/lifecycle.rs`，`crates/larp-hle/src/modules/dstorage.rs`，`crates/larp-gpu/src/shader_replace.rs`
 - 文档中的上游名字（本轮没有克隆这些仓库）：https://github.com/Marvisak/VIctory ，https://github.com/gamingwithhomie/larp ，https://github.com/larpcity/larp ，https://github.com/sov87/larp-weather-fix
+
+## 8. 后续兼容移植记录（2026-12-08）
+
+本节记录评估完成后的实现进展；上文第 5、6 节保留当时的取舍和基线，不代表这些代码仍未修改。
+
+- **已移植并验证：** 16 位 wave 求和的 active-lane 处理、DLSS 裁剪填充（默认关闭）、命令列表自拷贝/空 DSV 清除/resolve 范围守卫，以及窗口过程对直接 `WM_CLOSE` 的兼容。关闭消息继续走 zlarp 原有标题关闭和退出清理流程。
+- **本轮新增：** `LARP_W32_DST_READS=1` 选择更精确的 wave32 lowering，并纳入 shader 翻译缓存键；默认保持原 lowering。`LARP_RT_SANITIZE=1` 在 host RT decode 中保护越界 meshlet block/vertex 索引及异常量化坐标；默认关闭，未接入 RR 特征。
+- **验证：** `cargo test -p larp-shader --lib` 曾通过（64 passed、5 ignored）；本轮 `cargo test -p larp-gpu --lib` 通过（582 passed、40 ignored），新增 `rt::sanitize_tests::decode_and_positions_guards_compile` 单测通过。该测试通过 `D3DCompile` 检查两个内置 shader 的语法；没有 GPU/游戏实机验证。
+- **格式检查限制：** 全工作区 `cargo fmt --check` 会报告大量现存的格式差异，包含本任务之外的文件；没有对整个工作区执行格式化。新增代码已按局部 rustfmt 建议整理。
+- **待审差异仍按第 5.2 节处理：** 天气、显存监视、色调修复、kept sweep、streaming/alias 预算和 staged-memory 回退尚未移植；需要进一步按本地挂钩、设置持久化和内存/描述符协议核对后再逐项落地。明确冲突项仍按第 5.3 节排除。
+
+## 9. tint lookup 兼容兜底（2026-12-08）
+
+- **移植：** 加入 `LARP_TINT_FIX` 默认关闭的 build 专属补丁。仅匹配 `b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93`；先校验并写入 34 字节 `int3` code cave，再校验并替换探测入口的 7 字节指令。非目标 build 或任一旧字节不匹配时拒绝跳转补丁。
+- **兼容：** 保留 `vpabsb` 的语义，仅 `0x80` 被判为空；`0xFE` 删除标记继续探测，避免漏掉后续有效键。与 zlarp 现有 view-finish 缺键对象过滤并存，作为 lookup 层的额外兜底。
+- **验证范围：** 新增 toggle、空槽标记、删除标记探测与分支目标单测。未做游戏实机复现或 GPU 验证；默认关闭。
+- **本轮边界：** 按用户要求，本轮完成该项后暂停继续移植；第 5.2 节其他候选保留待后续处理。
+
+## 10. 默认不改画面与预算的后续移植（2026-12-09）
+
+对照本地 `E:\Sources\gta6\larp\DelusionFix`。默认路径保持 zlarp 现有放置上限（预算的 80%）、别名池共享线（10 GiB）和纹理堆大小（64 MB）。下列开关未设置时，着色器翻译、描述符写入和别名堆优先级与移植前相同。
+
+- **已接入，默认关闭：** `LARP_ISA_EXACT=1`（`v_mov_b32` / `v_cndmask_b32` 的符号位与 `v_cvt_rpi_i32_f32` 的精确舍入，并写入着色器缓存键）。`LARP_TEX_BLOCK_MB` 只接受 8–256 的显式堆大小，不随低显存自动改成 32 MB。`LARP_ALIAS_RESIDENCY=high` 只提高别名池堆的驻留优先级。`LARP_KEPT_SWEEP=1` 才分配清扫用的种类表，并只把常量/缓冲槽写成同类型空描述符；关闭时制作路径只多一次空切片查找。
+- **显存监视：** 默认开启，独立线程每分钟看一次。修剪点沿用 v1.7.2 的 100%（`LARP_MEM_TRIM_PCT`），只用 `cardmem::press` 在超过预算时把层内预算压到当前占用，不改 `may_place`。`LARP_MEM_WATCH=0` 关闭。低内存提示只撤掉自己的顶栏面板。
+- **天气：** 已知构建 `b99f876b…` 默认安装 sov87 的动态天气挂钩；每个入口先校验字节，不匹配则跳过该处。`LARP_WEATHER_FIX=0` 整表关闭。不改输入和设置事务。
+- **串流预算：** 小于 10 GiB 的卡仍自动按显存三分之一降低（这是 zlarp 已有行为，不是 DelusionFix 那个默认关闭的 `LARP_STREAM_AUTO`）。仅当该三分之一低于 1536 MB 且进程预算装得下时，抬到 1536 MB，避免共享显卡时串流饿死。8 GB 卡在满预算下的三分之一仍高于该地板，数字不变。
+- **仍不接入：** Skodar、F10 光线重建、`SHARE_UNDER` 12 GiB、低显存 50% `may_place`、`codegen-units = 1`、第二套回读序号锁、staged 地址目录，以及会写 HKCU 的 `LarpGpuFixer`。zlarp 已按高性能适配器枚举设备，并自带 `nv-profile`。

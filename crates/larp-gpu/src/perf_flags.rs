@@ -1,6 +1,6 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
-//! Every optimization defaults to ON; set `<FLAG>=0` or `<FLAG>=off` to
-//! disable it for A/B testing without rebuilding.
+//! Established optimizations default to ON; set `<FLAG>=0` or `<FLAG>=off`
+//! to disable them. Skipping untouched lists requires an explicit opt-in.
 
 use std::sync::OnceLock;
 
@@ -57,9 +57,26 @@ pub(crate) fn opt_release_held() -> bool {
     )
 }
 
+#[inline]
+pub(crate) fn opt_skip_untouched_lists() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = skip_untouched_in(std::env::var_os("LARP_OPT_SKIP_UNTOUCHED_LISTS").as_deref());
+        tracing::info!(on, "perf: skip submitting untouched title command lists (LARP_OPT_SKIP_UNTOUCHED_LISTS)");
+        on
+    })
+}
+
+fn skip_untouched_in(value: Option<&std::ffi::OsStr>) -> bool {
+    matches!(larp_core::switch::word_in(
+        "LARP_OPT_SKIP_UNTOUCHED_LISTS", value,
+        &["0", "off", "false", "no", "1", "on", "true", "yes"],
+    ), Some("1" | "on" | "true" | "yes"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::flag_on;
+    use super::{flag_on, skip_untouched_in};
     use std::ffi::OsStr;
 
     #[test]
@@ -77,6 +94,17 @@ mod tests {
                 !flag_on(Some(OsStr::new(v))),
                 "{v:?} should turn the flag off"
             );
+        }
+    }
+
+    #[test]
+    fn skipping_lists_requires_explicit_opt_in() {
+        assert!(!skip_untouched_in(None));
+        for value in ["", "0", "off", "false", "no", "unknown", "  OFF\r\n"] {
+            assert!(!skip_untouched_in(Some(OsStr::new(value))), "{value:?}");
+        }
+        for value in ["1", "on", "true", "yes", "  TRUE\r\n"] {
+            assert!(skip_untouched_in(Some(OsStr::new(value))), "{value:?}");
         }
     }
 }

@@ -1,0 +1,22 @@
+larp-perf-probe stacks tag=ordinary pid=11188 process=larp
+note=selected active threads; hit counts are not CPU%; exclude from FPS comparisons
+rounds=2 top=3 settle_ms=50 max_frames=16
+
+# round 1 utc=2026-12-07T00:08:00.000Z
+  thread 101 "gfx-0" tid=101 delta_ms=12.000 priority=8 rip=larp.exe+0x1000
+    #0  larp.exe+0x1000
+    #1  larp.exe+0x2000
+    #2  larp.exe+0xheapfeed::written
+  thread 102 tid=102 delta_ms=9.000 priority=8 rip=larp.exe+0x3000
+    #0  larp.exe+0x3000
+    #1  larp.exe+0xglobal_table_bound_gfx
+
+# round 2 utc=2026-12-07T00:08:01.000Z
+  thread 101 "gfx-0" tid=101 delta_ms=11.000 priority=8 rip=larp.exe+0x1000
+    #0  larp.exe+0x1000
+    #1  larp.exe+0xheapfeed::written
+  thread 103 tid=103 delta_ms=8.000 priority=8 rip=ntdll.dll+0x111
+    #0  ntdll.dll+0x111
+    #1  ntdll.dll+RtlWaitOnAddress
+
+summary ok=4 fail=0 contexts=4 suspend_ms_total=12.5 elapsed_s=1.2

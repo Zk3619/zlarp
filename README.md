@@ -6,7 +6,7 @@ English · [简体中文](README.zh.md)
 
 This repository supplies the compatibility layer, replacement shaders and the Windows base package's runtime DLLs with a source hash manifest. It includes no proprietary game code or game assets. You need your own game files. This project is not affiliated with or endorsed by the game's developer or publisher.
 
-Community performance changes through `6ef5191` have been adapted with local memory, scheduling and settings safeguards. See the [December 7 integration report](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-6ef5191-2026-12-07.md).
+Community changes through the fixed snapshot `06c7b85` have been reviewed and adapted with local memory, input, scheduling and settings safeguards. The [December 8 integration report](docs/community-main-06c7b85-2026-12-08.md) records adopted changes, existing coverage and explicit local policy differences. Source adaptation and passing tests do not establish game performance or hardware acceptance.
 
 ## Integration status
 
@@ -15,7 +15,7 @@ The integration started from these two supplied local snapshots:
 - **CNF-Larp:** `345fcde44a671b57ef3ff3a296e7d5cc6acb6d90`, version `v2026.12.05.11.18 UTC`.
 - **Community Larp:** `459db1396fe1703265add4bccf81753bbd016c0c`, the code and Git history base for zlarp.
 
-Community changes through `1cb294f` have since been adapted, preserving zlarp's existing changes. See the [2026-12-06 community sync](docs/community-main-1cb294f-2026-12-06.md).
+The latest assessed community snapshot is `06c7b85` (2026-12-08). Earlier work is recorded in the [historical integration notes](docs/zlarp-integration.md). The current report covers that update interval; its separate historical full-difference inventory does not imply that every older difference has been ported.
 
 The source histories are available locally as `official/main` and `community/main`. See the [integration notes](docs/zlarp-integration.md) (Chinese) for the imported fixes and decisions where the implementations overlap.
 
@@ -32,7 +32,7 @@ Build zlarp from this checkout. Downloads published by either upstream are their
 - **Other community enhancements:** AMD shader fixes, a built-in DLL/ASI mod loader, a startup hardware/driver advisor, DirectStorage/preload tuning, and an opt-in pipeline wait budget through `LARP_PIPELINE_WAIT_MS`.
 - **Driving stutter fixes:** bounded DirectStorage backfilling and concurrent positional archive reads, plus automatic history of up to 4,096 requested graphics pipelines for native PSO preloading and retention at the next startup. This requires a learning run and restart; new pipelines can still wait on first use. See the [driving stutter guide](docs/performance-and-stutter.md).
 - **Explicit add-on ownership:** `LARP_OWNED` accepts a comma-separated list of Store IDs for durable content you own. An empty or unset list does not grant add-on licenses.
-- **Nine UI languages:** translated catalogs cover the controls page and labels/descriptions for 24 binding actions. Catalog keys and placeholders are checked at build time; CJK text uses UTF-8-safe wrapping and truncation.
+- **Eleven UI languages:** translated catalogs cover the controls catalogue and settings labels/descriptions, including NR and save/conflict messages. Catalog keys and placeholders are checked at build time; CJK text uses UTF-8-safe wrapping and truncation.
 
 ## Requirements
 
@@ -59,6 +59,8 @@ The executable is `target\release\larp.exe`. The build also compiles replacement
 $env:DXC = 'C:\Tools\DXC\bin\x64\dxc.exe'
 cargo build --release -p larp
 ```
+
+You can also run `target\release\larp.exe` in place from this checkout after configuring runtime libraries and effective data/cache paths. Generated replacements are discovered in `target\shader-replace\`; a source build does not install optional DLSS/FSR or the D3D12 runtime folders. For custom output layouts use the compiled DXIL directory, not HLSL sources. See [source builds and direct launch](docs/setup-and-quickstart.md#source-builds-and-direct-launch).
 
 To update an **existing complete runtime folder**, back up its executable and replacement shaders, then copy both outputs. Adjust `D:\Larp` to your runtime location:
 
@@ -123,7 +125,7 @@ For manual configuration with [NVIDIA Profile Inspector](https://github.com/Orbm
 
 ## Languages and controls
 
-Available languages: English (`en`), German (`de`), French (`fr`), Spanish (`es`), Polish (`pl`), Brazilian Portuguese (`pt-BR`), Turkish (`tr`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`).
+Available languages: English (`en`), German (`de`), French (`fr`), Spanish (`es`), Polish (`pl`), Brazilian Portuguese (`pt-BR`), Turkish (`tr`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Russian (`ru`), and Italian (`it`).
 
 By default, the UI follows the OS language and falls back to English. Switch live in F10, pass `--lang <code>`, or set the environment variable before calling your launcher:
 
@@ -139,7 +141,7 @@ For input presets, use `LARP_CONTROLS=auto|mnk|pad` and `LARP_PROMPTS=auto|keys|
 ## Settings, saves, and optional features
 
 - Use F10 for settings and `controls.ini` for bindings. Some settings apply immediately; startup-only settings apply on the next launch. `options.ini` belongs to the runtime launcher package.
-- Keep both `saves` and `storage` when migrating saves. The runtime's title data is under `Larp\data\7952987A\`; back up the existing data and avoid accidentally nesting one `7952987A` directory inside another. See [save migration](docs/setup-and-quickstart.md).
+- Keep both `saves` and `storage` when migrating saves. Bundled launchers use `Larp\data\7952987A\`; custom/direct launches use the effective `data_dir` shown by `larp.exe config` in the same environment; back up the existing data and avoid accidentally nesting one `7952987A` directory inside another. See [save migration](docs/setup-and-quickstart.md).
 - Preserve the cache between normal launches. If troubleshooting identifies stale or corrupt translation/pipeline cache, back up or rename the relevant cache before rebuilding it. Save data and cache are separate.
 - Streamline can be selected through `LARP_FG_BACKEND=streamline` or the F10 menu, or automatically after MFG Unlocker loads successfully with its required plugins; other backends and DLL paths are described in the [environment-variable reference](docs/environment-variables.md).
 - Configure `LARP_OWNED` only with the durable Store IDs you own. It does not download or provide content.
@@ -178,7 +180,7 @@ A real game launch and driving frame times have not been verified. Long audio se
 ## Sources, credits, and license
 
 - [CNF-Larp](https://git.gtahub.st/recklessfish/CNF-Larp): official fixes adapted into this integration.
-- [Community Larp](https://github.com/gamingwithhomie/larp): integration base, enhanced features, runtime documentation, and launcher templates. Its [Codeberg mirror](https://codeberg.org/gamingwithhomie/larp) is an upstream resource.
+- [Community Larp](https://github.com/larpcity/larp): integration base, enhanced features, runtime documentation, and launcher templates. Its [Codeberg mirror](https://codeberg.org/gamingwithhomie/larp) is an upstream resource.
 - [VIctory — Marvisak](https://github.com/Marvisak/VIctory): original compatibility-layer foundation, GPL-3.0-or-later.
 - [Darner — tyr0nsur](https://github.com/tyr0nsur/Darner): credited by the community fork for DualSense HID, button prompts, NVIDIA profile management, HDR10, exposure, AMD fixes, and controller hold support; GPL-3.0-or-later.
 - [XCL — ivall](https://github.com/ivall/xcl): behavioral reference, GPL-2.0-only; the upstream credits describe referenced fixes as written anew.

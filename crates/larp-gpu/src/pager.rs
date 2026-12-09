@@ -165,26 +165,40 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
     ASKED.store(budget.unwrap_or(0), Relaxed);
 }
 
+/// Below this, a card shared with other programs starves the title's
+/// streaming (larpcity/larp #2136). Applied only when the card can hold it
+/// and the third would otherwise sit under it. A large card, an asked
+/// budget, and a process budget under this floor keep the previous answer.
+const AUTO_LEAST: u64 = 1536 << 20;
+
 /// The pool budget to lower the title's to: the launch's own where it asked
 /// for one, else — on a card whose dedicated memory is under 10 GiB — a
 /// third of the smaller of that and the process's current card budget,
-/// else none (the title's stands). The classification is by the adapter's
-/// physical memory, not the process budget (which moves with other
-/// processes and `--card-budget`): a large card under pressure is not a
-/// small card. The title's budgets are sized for a console's memory and
-/// it asks the system nothing, so on an 8 GB card the unasked-for budget
-/// streams past what the card can hold beside the title's other memory
-/// and the layer's own heaps; a third leaves that memory its room while
-/// staying near the 2500 MB the setup guide recommends there.
-/// [`lower_budget`] still only ever lowers.
+/// else none (the title's stands). When that third is under [`AUTO_LEAST`]
+/// and the card can hold the floor, the floor is used instead. The
+/// classification is by the adapter's physical memory, not the process
+/// budget (which moves with other processes and `--card-budget`): a large
+/// card under pressure is not a small card. The title's budgets are sized
+/// for a console's memory and it asks the system nothing, so on an 8 GB
+/// card the unasked-for budget streams past what the card can hold beside
+/// the title's other memory and the layer's own heaps; a third leaves that
+/// memory its room while staying near the 2500 MB the setup guide
+/// recommends there. [`lower_budget`] still only ever lowers.
+
 fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
         return asked;
     }
-    if physical == 0 || physical >= (10 << 30) {
+    if physical == 0 || physical >= (10 << 30) || process_budget == 0 {
         return 0;
     }
-    (process_budget.min(physical) / 3) & !0xFFFF
+    let room = process_budget.min(physical);
+    let third = (room / 3) & !0xFFFF;
+    if third == 0 || third >= AUTO_LEAST || room < AUTO_LEAST {
+        third
+    } else {
+        AUTO_LEAST
+    }
 }
 
 /// Where the title's pool budget came from: [`BUDGET_TITLES`] until
@@ -1273,6 +1287,10 @@ mod tests {
         // physical memory, gated on the physical size being under 10 GiB.
         assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
         assert_eq!(auto_stream_budget(0, 6 << 30, 8 << 30), 2 << 30);
+        // A squeezed process budget whose third is under 1536 MB is lifted
+        // to that floor when the card can hold it, and left alone when it cannot.
+        assert_eq!(auto_stream_budget(0, 3 << 30, 8 << 30), 1536 << 20);
+        assert_eq!(auto_stream_budget(0, 1 << 30, 8 << 30), ((1 << 30) / 3) & !0xFFFF);
         // A larger adapter whose process budget currently sits below the
         // gate (pressure, or a low --card-budget) is not a small card.
         assert_eq!(auto_stream_budget(0, 8 << 30, 16 << 30), 0);

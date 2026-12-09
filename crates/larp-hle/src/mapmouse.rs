@@ -130,8 +130,17 @@ fn map_mouse(value: Option<&str>) -> MapMouse {
 
 static MODE: LazyLock<MapMouse> =
     LazyLock::new(|| map_mouse(std::env::var("LARP_MAP_MOUSE").ok().as_deref()));
+/// Whether mouse cursor/clicks/drag/wheel drive the world map.
 static ON: LazyLock<bool> =
     LazyLock::new(|| crate::modules::gameinput::mouse::mnk_enabled() && *MODE != MapMouse::Off);
+/// Whether the `MapInputHandler` / `MapCam` hooks should be installed (mouse
+/// on map, or PlayStation capacitive touchpad map pan/pinch-zoom).
+static HOOKS_ON: LazyLock<bool> = LazyLock::new(|| {
+    *MODE != MapMouse::Off
+        && (*ON || crate::modules::gameinput::playstation_touchpad_map_enabled())
+});
+/// Virtual pixel scale used only when `RAYCAST_OK` is false for touchpad pan fallback.
+const TOUCHPAD_MAP_PX: f32 = 1280.0;
 
 /// Whether the map takes only the wheel (`LARP_MAP_MOUSE=wheel`): the mouse
 /// is not let go when the map opens.
@@ -577,7 +586,7 @@ fn take_map_inputs() -> (Option<DragStep>, i32) {
 /// map's cursor where the mouse is, and apply the drag and the wheel.
 unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     let Some(ret) = MAP_CAM_CALLS.with(|c| c.borrow_mut().pop()) else {
-        std::process::abort();
+        crate::hook_return_lost("the map camera hook (mapmouse)");
     };
     // SAFETY: `after_code`'s return-address slot on the stack.
     unsafe { *slot = ret };
@@ -857,10 +866,64 @@ fn queue_drag(dx: i32, dy: i32, prev_norm: [f32; 2], cur_norm: [f32; 2]) {
     }
 }
 
+fn accumulate_touchpad_drag(slot: &mut Option<DragStep>, dnx: f32, dny: f32) {
+    if !dnx.is_finite() || !dny.is_finite() || (dnx == 0.0 && dny == 0.0) {
+        return;
+    }
+    let dx_px = (dnx * TOUCHPAD_MAP_PX).round() as i32;
+    let dy_px = (dny * TOUCHPAD_MAP_PX).round() as i32;
+    match slot.as_mut() {
+        Some(s) => {
+            s.cur_norm[0] = (s.cur_norm[0] + dnx).clamp(0.05, 0.95);
+            s.cur_norm[1] = (s.cur_norm[1] + dny).clamp(0.15, 0.95);
+            s.dx_px = s.dx_px.saturating_add(dx_px);
+            s.dy_px = s.dy_px.saturating_add(dy_px);
+        }
+        None => {
+            *slot = Some(DragStep {
+                prev_norm: [0.5, 0.5],
+                cur_norm: [(0.5 + dnx).clamp(0.05, 0.95), (0.5 + dny).clamp(0.15, 0.95)],
+                dx_px,
+                dy_px,
+            });
+        }
+    }
+}
+
+/// Queues a PlayStation capacitive touchpad pan delta (in normalized viewport
+/// units) for the active world map camera.
+pub(crate) fn on_touchpad_drag(dnx: f32, dny: f32) {
+    if BASE.load(Ordering::Acquire) == 0 || !is_map_active() {
+        return;
+    }
+    if !dnx.is_finite() || !dny.is_finite() || (dnx == 0.0 && dny == 0.0) {
+        return;
+    }
+    // Keep the centered gamepad reticle active instead of a stale mouse corner.
+    CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+    CURSOR_NX.store(0.5_f32.to_bits(), Ordering::Relaxed);
+    CURSOR_NY.store(0.5_f32.to_bits(), Ordering::Relaxed);
+    accumulate_touchpad_drag(&mut lock(&DRAG_STEP), dnx, dny);
+}
+
+/// Queues a PlayStation capacitive touchpad pinch-zoom delta (in `WM_MOUSEWHEEL`
+/// units, 120 = 1 notch) pivoted around screen center on the active world map.
+pub(crate) fn on_touchpad_zoom(delta: i32) {
+    if BASE.load(Ordering::Acquire) == 0 || delta == 0 || !is_map_active() {
+        return;
+    }
+    CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+    CURSOR_NX.store(0.5_f32.to_bits(), Ordering::Relaxed);
+    CURSOR_NY.store(0.5_f32.to_bits(), Ordering::Relaxed);
+    if ZOOM_OK.load(Ordering::Relaxed) {
+        WHEEL_DELTA.fetch_add(delta, Ordering::Relaxed);
+    }
+}
+
 /// The window's mouse messages (its thread). The title still gets them.
 /// Returns `true` when real mouse activity activated or interacted with the map.
 pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> bool {
-    if BASE.load(Ordering::Relaxed) == 0 {
+    if !*ON || BASE.load(Ordering::Relaxed) == 0 {
         return false;
     }
     let mut ui = lock(&UI);
@@ -1015,7 +1078,7 @@ pub(crate) fn on_focus_lost() {
 /// The map's share of one poll of the pad: the clicks' pulses.
 pub(crate) fn pad() -> MapPad {
     let mut pad = MapPad::default();
-    if BASE.load(Ordering::Relaxed) == 0 {
+    if !*ON || BASE.load(Ordering::Relaxed) == 0 {
         return pad;
     }
     let mut ui = lock(&UI);
@@ -1049,7 +1112,7 @@ pub(crate) fn pad() -> MapPad {
 /// hook's prologue is checked inside the image first, so another build
 /// gets no hook.
 pub unsafe fn install(base: usize) {
-    if !*ON {
+    if !*HOOKS_ON {
         return;
     }
     if !bytes_match(base, MAP_UPDATE_ENTRY, &MAP_UPDATE_PROLOGUE)
@@ -1257,5 +1320,26 @@ mod tests {
         on_pad_activity();
         assert!(!CURSOR_ACTIVE.load(Ordering::Relaxed));
         assert_eq!(WHEEL_DELTA.load(Ordering::Relaxed), 0);
+    }
+    #[test]
+    fn touchpad_drag_accumulates_across_reports_and_clamps_to_safe_viewport() {
+        let mut slot = None;
+        accumulate_touchpad_drag(&mut slot, 0.1, -0.05);
+        accumulate_touchpad_drag(&mut slot, 0.15, -0.05);
+        let step = slot.expect("drag queued");
+        assert_eq!(step.prev_norm, [0.5, 0.5]);
+        assert!((step.cur_norm[0] - 0.75).abs() < 1e-5);
+        assert!((step.cur_norm[1] - 0.40).abs() < 1e-5);
+        assert_eq!(step.dx_px, 320);
+        assert_eq!(step.dy_px, -128);
+
+        // Extreme drags clamp inside clamp_drag_ray_pair's safe viewport bounds.
+        accumulate_touchpad_drag(&mut slot, 5.0, -5.0);
+        let clamped = slot.unwrap();
+        assert_eq!(clamped.cur_norm, [0.95, 0.15]);
+
+        // Non-finite or zero deltas are ignored.
+        accumulate_touchpad_drag(&mut slot, f32::NAN, 0.1);
+        assert_eq!(slot.unwrap().cur_norm, [0.95, 0.15]);
     }
 }

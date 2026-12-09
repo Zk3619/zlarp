@@ -21,7 +21,7 @@ impl Span {
     fn max_ms(&self) -> f64 { self.max_us as f64 / 1000.0 }
 }
 #[derive(Default)]
-struct Totals { queued: u64, skipped: u64, queue: Span, call: Span, reap: Span }
+struct Totals { queued: u64, skipped: u64, blocked: u64, queue: Span, call: Span, reap: Span, block: Span }
 static TOTALS: Mutex<Option<Totals>> = Mutex::new(None);
 
 fn record(f: impl FnOnce(&mut Totals)) {
@@ -30,6 +30,14 @@ fn record(f: impl FnOnce(&mut Totals)) {
 }
 pub(super) fn queued() { if enabled() { record(|t| t.queued += 1); } }
 pub(super) fn skipped() { if enabled() { record(|t| t.skipped += 1); } }
+pub(super) fn blocked(waited: Duration) {
+    if enabled() {
+        record(|t| {
+            t.blocked += 1;
+            t.block.add(waited);
+        });
+    }
+}
 pub(super) fn begin(queued: Instant) -> Option<Instant> {
     enabled().then(|| {
         let start = Instant::now();
@@ -51,10 +59,11 @@ pub(super) fn report() {
     if !enabled() { return; }
     let t = TOTALS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     tracing::info!(
-        queued = t.queued, skipped_pending = t.skipped, completed = t.call.count,
+        queued = t.queued, skipped_pending = t.skipped, blocked_pending = t.blocked, completed = t.call.count,
         queue_ms = t.queue.mean_ms(), queue_max_ms = t.queue.max_ms(),
         call_ms = t.call.mean_ms(), call_max_ms = t.call.max_ms(),
+        block_ms = t.block.mean_ms(), block_max_ms = t.block.max_ms(),
         reap_ms = t.reap.mean_ms(), reap_max_ms = t.reap.max_ms(),
-        "present handoff: CPU wall times; queue / Present call / completion-to-render-poll"
+        "present handoff: CPU wall times; queue / Present call / wait-for-prior / completion-to-render-poll"
     );
 }

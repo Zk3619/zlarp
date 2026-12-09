@@ -8,7 +8,7 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 
 | Exit Code (Decimal) | Hex Code | Meaning | Primary Fix |
 |---|---|---|---|
-| **`-2005270523`** | `0x887A0005` | `DXGI_ERROR_DEVICE_REMOVED` (GPU hung / driver reset) | **NVIDIA:** Run `larp.exe nv-profile --mb 2048` (or `1024`) as Admin.<br>**AMD / Low VRAM:** Use `series-s.cmd`, lower `stream_budget`, delete `Larp\cache`. |
+| **`-2005270523`** | `0x887A0005` | `DXGI_ERROR_DEVICE_REMOVED` (inspect the removal reason) | **NVIDIA:** Run `larp.exe nv-profile --mb 2048` (or `1024`) as Admin.<br>**AMD / Low VRAM:** Inspect DRED, adapter/driver and memory budget; try Series S. Preserve caches unless diagnostics identify a corrupt one. |
 | **`-1073741819`** | `0xC0000005` | Access violation | Check the faulting module first. If it names `amdxc64.dll` during shader compilation, see section 2B; this code alone does not identify an AMD compiler failure. |
 | **`-1073740791`** | `0xC0000409` | Intentional abort (`WaterTarget: no host copy of the texture; stopping`) | **Laptops/Dual-GPU:** Force `Larp\bin\larp.exe` to **High Performance GPU** in Windows Graphics Settings.<br>**8 GB GPUs:** Use `series-s.cmd` and set `stream_budget = 2500` in `options.ini`. |
 | **`-2147483645`** | `0x80000003` | Engine breakpoint / assertion (`int3`) | Check the `+0x...` offset in `Larp\data\7952987A\crashes.log` against **Section 3** below! (Usually missing `ttdb_graphics.ttpf` or custom `resolution` in `settings.ini`). |
@@ -17,22 +17,25 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 
 ## 2. Detailed Fixes for Common Errors
 
-### A. `exit -2005270523` (`0x887A0005` / `0x887A0006` Device Removed)
-- **On NVIDIA GPUs:** Almost always caused by NVIDIA's default **512 MiB shader heap** filling up once ~2,200+ ray-tracing/compute pipelines are loaded right after the loading screen.
+### A. Device removed (`0x887A0005`) versus device hung (`0x887A0006`)
+
+`-2005270523` / `0x887A0005` is `DXGI_ERROR_DEVICE_REMOVED`; `-2005270522` / `0x887A0006` is `DXGI_ERROR_DEVICE_HUNG`. Record the failing call and `GetDeviceRemovedReason` result separately. DRED breadcrumbs/page faults may help narrow invalid GPU work or a reset; missing DRED data is not proof that the layer was uninvolved.
+
+- **On NVIDIA GPUs:** An exhausted default **512 MiB shader heap** is one possible cause. Check the startup heap report; correcting it does not explain every hang or removal.
   - **Fix:** Open **PowerShell as Administrator** and run one command:
     ```powershell
     & "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048
     ```
     *(Use `--mb 1024` on 8 GB cards.)* Verify it applied by running `& "C:\path\to\Larp\bin\larp.exe" nv-profile`.
   - Make sure **Resizable BAR** is enabled in BIOS and Windows **Hardware-Accelerated GPU Scheduling (HAGS)** is on.
-- **NVIDIA, removal minutes into play with the shader heap already set:** the log line `no breadcrumbs (... 0x887A0004)` in older builds is *not* the reason (it only means device-removed data was off); the reason is the `0x887A0005` after it. To find which part of the layer goes with the removal, run one change at a time from a `cmd` window in the `Larp` folder, each until it crashes or clearly outlasts the usual time:
-  1. `set LARP_D3D12_DRED=1` — no change in behaviour; the log then names the command and faulting address. Attach that `play.log` to the issue. If it says no list was in flight and no page fault, the device was removed outside larp's command lists: check the shader heap above first.
+- **NVIDIA, removal minutes into play with the shader heap already set:** the log line `no breadcrumbs (... 0x887A0004)` in older builds is *not* the reason (it only means device-removed data was off); record the failing call and removal reason separately. To narrow the conditions associated with the removal, run one change at a time from a `cmd` window in the `Larp` folder, each until it crashes or clearly outlasts the usual time:
+  1. `set LARP_D3D12_DRED=1` — request diagnostic breadcrumbs and page-fault data for the next run. Availability and timing depend on the runtime/driver. Attach that `play.log` to the issue. No in-flight list or page fault in the captured report does not prove that the layer was uninvolved; inspect the heap report and other evidence too.
   2. `set LARP_BYTE_VIEWS=0` — buffer views by element instead of the 1.620 byte-offset views.
   3. `set LARP_SHADER_REPLACE=0` — no replacement shaders (first start rebuilds the affected pipelines).
-  Then `series-s.cmd`. The first switch that makes the removal go away names the suspect. The log also names Windows' TDR settings (`TdrLevel`, `TdrDelay`, `TdrDdiDelay`), and warns when a GPU hang would freeze the PC or blue-screen it instead of ending the run with a device removal.
+  Then `series-s.cmd`. A switch that changes reproducibility narrows the investigation; repeat the comparison before assigning a cause. The log also names Windows' TDR settings (`TdrLevel`, `TdrDelay`, `TdrDdiDelay`), and warns when a GPU hang would freeze the PC or blue-screen it instead of ending the run with a device removal.
 - **On AMD GPUs (e.g., RX 6700 XT / 6900 XT / 7000 / 9000):**
   - Launch with **`series-s.cmd`** first (Series X mode allocates significantly larger heaps and ray-tracing pools).
-  - Delete `Larp\cache` after updating drivers or `larp.exe`.
+  - Keep caches initially; driver-scoped Windows blobs are separated automatically. Rebuild only the affected cache if evidence points to stale or corrupt data.
   - In `options.ini`, set `stream_budget = 2500` (for 8–12 GB cards) to prevent VRAM eviction hangs during world entry.
 - **Which D3D12 runtime runs:** larp.exe asks Windows for the Agility SDK runtime in `bin\D3D12\` (1.620). If that `D3D12Core.dll` is missing, or is another version, larp uses Windows' own runtime or the file's version, and says so in the log (`D3D12 runtime: asking Windows for SDK version ...`). To bisect a device removal, `set LARP_AGILITY=0` runs on Windows' own D3D12 runtime instead (it also turns byte-offset buffer views off).
 
@@ -59,7 +62,7 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 
 ### D. `Error: no replacement shaders: none of these folders exists`
 - **Cause:** None of the logged shader replacement folders exists. Local source builds also probe the source-tree fallback; packaged builds should keep `shader-replace` beside the executable. With a custom target/runtime layout, set `LARP_SHADER_REPLACE` to the actual generated folder and check the logged search paths.
-- **Fix:** Copy `larp.exe` into your full Larp package's **`Larp\bin\`** folder (right beside `shader-replace\`, `dlss\`, and `fsr\`), and start the game via `series-s.cmd` or `series-x.cmd`.
+- **Fix:** Deploy the executable and generated DXIL from the same build into the complete runtime folder, or use [source-build discovery](setup-and-quickstart.md#source-builds-and-direct-launch) to run in place. The HLSL source folder is not a substitute for generated DXIL. Configure runtime DLL locations separately.
 
 ### E. Command Prompt Opens and Closes Immediately
 - **Cause:** Either `configure.cmd` was never run (`no game-dir.txt`), `game-dir.txt` points to the wrong folder (no `game_scarlett_master.exe`), `options.ini` has an invalid value (`frame_rate` accepts `default`, `unlimited`, or an integer from `0` to `1000`), or you double-clicked `larp.exe` directly.
@@ -125,7 +128,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
   - Known quirk when stretching a `3840x2160` Series X swapchain via `Alt+Enter` on certain `2560x1440` displays (opening the pause menu temporarily restores it).
   - **Workaround:** Play in the normal window (Windows DWM scales it cleanly without white-out), use a third-party borderless window utility (e.g. Borderless Gaming), or run `series-s.cmd`.
 - **Missing Voices / Audio During Phone Calls:**
-  - **Fixed in [`v2026.12.05-enhanced-v5`](https://github.com/gamingwithhomie/larp/releases/latest)+** — ported full `DECODE_CONVERT_OPUS` and `CONVERT_PCM` sample-rate conversion (`xapu.dll`) along with XMA2 overlap-buffer carry/resume (`acphal.dll` / `larp-formats`). Replace `Larp\bin\larp.exe` with the latest release.
+  - zlarp includes `DECODE_CONVERT_OPUS` / `CONVERT_PCM` sample-rate conversion and XMA2 carry/resume handling. This does not establish that every missing-voice case is fixed: record the affected call/scene, audio device and matching build/runtime files.
   - *(Note: if the caller icon or subtitles shimmer/flicker while FSR Frame Generation is enabled, try toggling **Frame Generation: Off** in `F10`.)*
 - **Windows Defender Flagging `larp.exe` / `larp.zip`:**
   - False positive: `larp.exe` is an unsigned Rust compatibility layer that maps and patches an Xbox PE executable in memory, which triggers generic heuristic detections. Full GPL-3.0 source is in this repository if you prefer to audit and run `cargo build --release -p larp` yourself.
@@ -138,7 +141,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **`controls.ini` Seems Ignored / Wrong Keys:**
   - The log (`logs\play.log`) now tells you exactly: search `controls.ini` — either `loaded custom controls.ini path=... entries=N` or `no controls.ini found (default keybinds in use)` listing every path searched. Put `controls.ini` next to `options.ini` (the `Larp\` folder root), or set `LARP_CONTROLS_INI` to its full path. In-game, **F10 → Controls** (v1.1.3+) edits and saves it live.
 - **Pipelines Compile Again on Every Launch (Same Version):**
-  - Check the release's **Shader/pipeline cache** label first (NONE updates never recompile). If it still recompiles: (1) you are launching from a different folder than last time — `cache\` lives in the `Larp\` folder, so don't alternate between two extracts; (2) something deletes `cache\` (antivirus cleanup, extracting updates over the folder with "delete extra files"); (3) you updated across a FULL-cache release. Copy `cache\` + `data\` + `game-dir.txt` when moving folders.
+  - Inspect the effective `cache_dir` and pipeline override using `config` in the launcher environment. Check whether two installs use different paths or a cleanup tool removes blobs. Driver/runtime, translation settings and replacement-shader changes can legitimately invalidate cache identities; a release label is not a guarantee that no new pipeline will compile. Preserve data and copy caches separately when moving an install.
 - **Stuck in First-Person View After an Update:**
   - It's a saved setting, not your save file: press **F7** to toggle it back, or set `first_person = off` in `data\7952987A\settings.ini` (F10 → Picture → *First-person view* also shows its state). An accidental F7 press is the usual cause.
 - **Pixelated / Blocky Shadows (Worse Above 1080p):**
@@ -158,7 +161,7 @@ If your issue isn't solved above, bundle your logs with the following steps. The
    & "C:\path\to\Larp\bin\larp.exe" zip-logs
    ```
 2. Find the generated `larp-logs-<timestamp>.zip` inside **`Larp\logs\`**.
-3. Open a new issue at **[github.com/gamingwithhomie/larp/issues](https://github.com/gamingwithhomie/larp/issues)** and attach:
+3. Open a new issue at **[zlarp issues](https://github.com/Zk3619/zlarp/issues)** and attach:
    - The `larp-logs-*.zip` file
    - Your **GPU model + VRAM**, **driver version**, **CPU**, and **RAM**
    - Whether you launched **`series-s.cmd`** or **`series-x.cmd`**
@@ -168,3 +171,9 @@ A log saying `host GPU has no mesh shaders (or no shader model 6.6)` identifies 
 ## zlarp DXR startup check (0d5e92c compatibility)
 
 A device with no DXR now stops during GPU creation with exit code 78 and `host device: unsupported GPU` in the log. `LARP_ALLOW_NO_RT=1` is an explicit diagnostic bypass, with host ray tracing disabled; 3D gameplay may stall or crash. DXR tier 1.0 starts with a warning and host RT off; tier 1.1 is required for host RT. Under Wine, inspect vkd3d-proton's reported capabilities and any `VKD3D_CONFIG=nodxr` setting. Clearing caches cannot add missing GPU features.
+
+## Warm Manifest and Idle Startup Screen
+
+The warm manifest is an optimization beside the native pipeline blobs (`warm-manifest-v1.bin`), not a save file. On a suspected incorrect warm hit, close the game and compare a launch with `LARP_WARM_MANIFEST=verify`, or `off` to bypass it. Alternatively back up/remove only that manifest after shutdown; retain the blob files and title data. Manifest identity includes build/translation settings, driver/runtime, selected environment inputs, static samplers and the loaded replacement shaders. A legitimate identity change can require warm-up; actual draws still create native PSOs.
+
+A grey/idle title image is not by itself a successful launch. Only after the first compilation reaches 100% and input is released, try the controller's Start/Menu action for the corresponding idle state. If compilation is stalled or the process reports an error, collect logs instead. NVIDIA shadow workarounds and Wine sparse-buffer overrides are targeted experiments, not default fixes for unrelated crashes.

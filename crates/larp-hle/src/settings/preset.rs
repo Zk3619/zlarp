@@ -75,10 +75,10 @@ fn plan(
 }
 
 pub(super) fn set(s: &mut State, enable: bool) {
-    let fresh_text = match std::fs::read_to_string(&s.path) {
+    let fresh_text = match super::read_text_strict(&s.path) {
         Ok(text) => text,
         Err(e) => {
-            s.menu.note = Some(format!("Preset was not saved: {e}"));
+            s.menu.note = Some(larp_core::i18n::format("settings.preset.save_failed", &[&e.to_string()]));
             return;
         }
     };
@@ -88,7 +88,7 @@ pub(super) fn set(s: &mut State, enable: bool) {
     });
     if !changed.is_empty() {
         if let Err(e) = save_checked(&s.path, &next.text(), Some(&fresh_text)) {
-            s.menu.note = Some(format!("Preset was not saved: {e}"));
+            s.menu.note = Some(larp_core::i18n::format("settings.preset.save_failed", &[&e.to_string()]));
             return;
         }
         s.file = next;
@@ -100,16 +100,12 @@ pub(super) fn set(s: &mut State, enable: bool) {
             }
         }
     }
-    s.menu.note = Some(format!(
-        "Preset: {} saved; {} unchanged{}",
-        changed.len(),
-        skipped.len(),
-        if skipped.is_empty() {
-            String::new()
-        } else {
-            format!(" ({}); backups retained", skipped.join(", "))
-        }
-    ));
+    let retained = if skipped.is_empty() { String::new() } else {
+        larp_core::i18n::format("settings.preset.retained", &[&skipped.join(", ")])
+    };
+    s.menu.note = Some(larp_core::i18n::format("settings.preset.result", &[
+        &changed.len().to_string(), &skipped.len().to_string(), &retained,
+    ]));
 }
 
 #[cfg(test)]
@@ -167,7 +163,7 @@ pub(super) mod tests {
                 .all(|o| o.queued.is_none() && o.running == o.wanted)
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-        assert!(state.menu.note.as_deref().unwrap().contains("not saved"));
+        assert!(state.menu.note.as_deref().is_some_and(|note| !note.is_empty()));
         std::fs::remove_dir(&blocked).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&root).unwrap();

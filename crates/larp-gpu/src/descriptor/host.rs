@@ -88,6 +88,10 @@ pub(crate) struct HostHeap {
     /// Per-slot null descriptor kind (protected by the same stripe)
     /// so repeated `By::Write` buffer views skip redundant `null_for` driver calls.
     null_kind: Box<[std::sync::atomic::AtomicU8]>,
+    /// `LARP_KEPT_SWEEP=1`: the null kind of the view each slot pins a
+    /// resource for. Empty unless that switch is on, so the make path's
+    /// lookup is a failed bounds check and the default frame is unchanged.
+    sweep_kind: Box<[std::sync::atomic::AtomicU8]>,
     /// The host resource each slot views, held while the slot does: shaders
     /// index heaps directly, so a slot the title has not rewritten since it
     /// released the resource may still be read, and a freed host resource
@@ -544,6 +548,9 @@ impl HostHeap {
                 .collect(),
             null_kind: (0..count as usize)
                 .map(|_| std::sync::atomic::AtomicU8::new(if sampler { NULL_KIND_OTHER } else { NULL_KIND_DEFAULT_SRV }))
+                .collect(),
+            sweep_kind: (0..if super::keptsweep::on() && !sampler { count as usize } else { 0 })
+                .map(|_| std::sync::atomic::AtomicU8::new(NULL_KIND_OTHER))
                 .collect(),
             kept: (0..slots_end).map(|_| Mutex::new(None)).collect(),
             // (A view heap's first dynamic slot is the heap view's for good:
@@ -1268,6 +1275,48 @@ impl HostHeap {
         self.keep(index, None);
     }
 
+    /// `LARP_KEPT_SWEEP=1` (`super::keptsweep`): title slots made from a
+    /// table entry released since, that still pin a buffer, are made the
+    /// null of their view's kind and let go of it. Constant and buffer
+    /// views only: a texture null in their place removes AMD devices.
+    /// `handle_start` and `step` are the title heap's first handle and its
+    /// stride. The number of slots swept.
+    pub(in crate::descriptor) fn sweep_stale_kept(&self, handle_start: u64, step: u64, generations: &[u32]) -> usize {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut swept = 0;
+        for (index, kind) in self.sweep_kind.iter().enumerate() {
+            if index >= self.made.len() || index >= self.kept.len() {
+                continue;
+            }
+            let made = self.made[index].load(Relaxed);
+            if !sweepable_null_kind(kind.load(Relaxed)) || !super::keptsweep::stale(made, generations) {
+                continue;
+            }
+            let _made_guard = self.made_locks[self.stripes.at(index as u32)]
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let kind = kind.load(Relaxed);
+            let pinned = self.kept[index].lock().unwrap_or_else(|e| e.into_inner()).is_some();
+            if self.made[index].load(Relaxed) != made || !sweepable_null_kind(kind) || !pinned {
+                continue;
+            }
+            let index = index as u32;
+            null_of_kind(kind, self.cpu(index));
+            self.set_shift(index, 0);
+            #[cfg(feature = "diagnostics")]
+            self.set_null_why(index, 0);
+            self.made[index as usize].store(0, Relaxed);
+            self.null_kind[index as usize].store(kind, Relaxed);
+            self.sweep_kind[index as usize].store(NULL_KIND_OTHER, Relaxed);
+            self.keep(index, None);
+            self.note_buffer(index, None);
+            crate::texevents::not_shown(handle_start + u64::from(index) * step);
+            swept += 1;
+        }
+        swept
+    }
+
     /// The title slots that hold buffer views.
     pub(crate) fn buffer_slots(&self) -> Vec<u32> {
         let buffers = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
@@ -1988,6 +2037,16 @@ impl HostHeap {
             // read it later; a texture not copied yet is copied by then.
             #[cfg(feature = "diagnostics")]
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
+            // The sweep's kind: this view's own while it pins a resource (a
+            // slot never inherits the kind of a view written there before).
+            // Absent unless `LARP_KEPT_SWEEP` is on.
+            if let Some(k) = self.sweep_kind.get(index as usize) {
+                let pinned = kept.as_ref().is_some_and(Option::is_some);
+                k.store(
+                    if pinned { null_kind_for(&view) } else { NULL_KIND_OTHER },
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
             if !skip_keep_none {
                 self.keep(index, kept.flatten());
             }
@@ -2176,6 +2235,14 @@ macro_rules! once {
     ($($arg:tt)*) => {{
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| tracing::warn!($($arg)*));
+    }};
+}
+
+/// [`once!`] at debug level: what is expected and harmless.
+macro_rules! once_debug {
+    ($($arg:tt)*) => {{
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::debug!($($arg)*));
     }};
 }
 
@@ -3013,6 +3080,21 @@ fn buffer_srv_on(
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
+    if count == 0 {
+        // The title's view has no elements: it reads zeros and drops writes,
+        // as the host's null view does. Not a refusal (#2297 read the
+        // warning as a cause).
+        left_null(w::NO_ELEMENTS, false, address, len, element, first);
+        null_buffer(w::NO_ELEMENTS);
+        once_debug!(
+            format = desc.Format.0,
+            first,
+            raw,
+            width,
+            "buffer view: the title's view has no elements, left null"
+        );
+        return None;
+    }
     if !buffer_view_ok(desc.Format, first, count, stride, raw, width) {
         REFUSED_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let why = refusal(desc.Format, first, count, raw, unit, width);
@@ -3129,6 +3211,21 @@ fn buffer_uav(
         // (Left out at first: every structured unordered access view was then
         // refused by `buffer_view_ok` and left null.)
         desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    }
+    if count == 0 {
+        // The title's view has no elements: it reads zeros and drops writes,
+        // as the host's null view does. Not a refusal (#2297 read the
+        // warning as a cause).
+        left_null(w::NO_ELEMENTS, true, address, len, element, first);
+        null_buffer(w::NO_ELEMENTS);
+        once_debug!(
+            format = desc.Format.0,
+            first,
+            raw,
+            width,
+            "unordered buffer view: the title's view has no elements, left null"
+        );
+        return None;
     }
     if !buffer_view_ok(desc.Format, first, count, stride, raw, width) {
         REFUSED_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3885,6 +3982,71 @@ pub(crate) mod texture_check {
     }
 }
 
+/// Whether `LARP_KEPT_SWEEP` may null a slot of kind `kind`: constant and
+/// buffer views only, whose nulls are exactly their own type.
+fn sweepable_null_kind(kind: u8) -> bool {
+    matches!(
+        kind,
+        NULL_KIND_CBV | NULL_KIND_BUF_SRV | NULL_KIND_BUF_UAV | NULL_KIND_BUF_UAV_RAW | NULL_KIND_BUF_UAV_FLOAT
+    )
+}
+
+/// Writes at `at` the null [`null_for`] writes for a buffer or constant
+/// view of null kind `kind`. Other kinds are left alone.
+fn null_of_kind(kind: u8, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    let Some(host) = host() else { return };
+    match kind {
+        NULL_KIND_CBV => {
+            let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC::default();
+            // SAFETY: a slot of our heap; a zero location makes a null view.
+            unsafe { host.device.CreateConstantBufferView(Some(&desc), at) };
+            crate::shows::wrote(at, None, "null");
+        }
+        NULL_KIND_BUF_SRV => null_buffer_view(at),
+        NULL_KIND_BUF_UAV_RAW => {
+            let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_TYPELESS,
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Buffer: D3D12_BUFFER_UAV {
+                        NumElements: 1,
+                        Flags: D3D12_BUFFER_UAV_FLAG_RAW,
+                        ..Default::default()
+                    },
+                },
+            };
+            // SAFETY: a slot of our heap; a null resource is allowed with a desc.
+            unsafe {
+                host.device.CreateUnorderedAccessView(
+                    None::<&ID3D12Resource>,
+                    None::<&ID3D12Resource>,
+                    Some(&desc),
+                    at,
+                )
+            };
+            crate::shows::wrote(at, None, "null");
+        }
+        NULL_KIND_BUF_UAV | NULL_KIND_BUF_UAV_FLOAT => {
+            let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: if kind == NULL_KIND_BUF_UAV_FLOAT { DXGI_FORMAT_R32_FLOAT } else { DXGI_FORMAT_R32_UINT },
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                ..Default::default()
+            };
+            // SAFETY: a slot of our heap; a null resource is allowed with a desc.
+            unsafe {
+                host.device.CreateUnorderedAccessView(
+                    None::<&ID3D12Resource>,
+                    None::<&ID3D12Resource>,
+                    Some(&desc),
+                    at,
+                )
+            };
+            crate::shows::wrote(at, None, "null");
+        }
+        _ => {}
+    }
+}
+
 /// A null view of the kind `view` is, for a slot whose view the host
 /// cannot make: unordered access (to a buffer or a 2D texture) or a shader
 /// view. Writes to it are dropped, reads give zeros.
@@ -4217,6 +4379,20 @@ fn give_back<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_view_the_title_made_empty_has_no_elements_on_the_host() {
+        let (first, count) = (10891968, 0);
+        assert_eq!(raw_window(0, first, count, 4), Some((first, 0, 0)));
+        assert_eq!(elements_inside(first, count, 4, 182452224), 0);
+        assert_eq!(
+            refusal(DXGI_FORMAT_R32_TYPELESS, first, count, true, 4, 182452224),
+            buffer_null::NO_ELEMENTS
+        );
+        // Clipping never turns a nonempty out-of-bounds view into a null one.
+        assert_eq!(elements_inside(182452224 / 4, 16, 4, 182452224), 16);
+        assert_eq!(elements_inside(182452224 / 4 - 1, 16, 4, 182452224), 1);
+    }
+
     use super::*;
 
     #[test]
@@ -4630,6 +4806,32 @@ mod tests {
     fn the_host_takes_every_null_view_description() {
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
         use windows::core::Interface;
+        // Turning the debug layer on removes every device the process has
+        // made already, the host's that the other hardware tests share among
+        // them, and every later one then fails to make a device (0x887A0007).
+        // So this runs in a process of its own.
+        const CHILD: &str = "LARP_TEST_DEBUG_LAYER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                    .args([
+                        "--exact",
+                        "descriptor::host::tests::the_host_takes_every_null_view_description",
+                        "--ignored",
+                        "--test-threads=1",
+                    ])
+                    .env(CHILD, "1")
+                    .output()
+                    .expect("the test binary started again");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            // One test run: a name that matches none passes with 0.
+            assert!(out.status.success() && said.contains("1 passed;"), "{said}");
+            return;
+        }
         // SAFETY: plain D3D12 calls on objects made here; slot 0 of the heap.
         unsafe {
             let mut debug: Option<ID3D12Debug> = None;
@@ -5141,5 +5343,53 @@ mod tests {
         assert_eq!((count, old), (1, vec![5]));
         let old = give_back(&next, &kept, 2, 4, 9, 1, |_| panic!("nothing to give back"));
         assert!(old.is_empty());
+    }
+
+    /// Only a sampler's records are taken for one in a heap of views.
+    #[test]
+    fn only_sampler_records_are_samplers_in_a_heap_of_views() {
+        assert!(sampler_in_views(&View::Sampler([0; 13]), "test"));
+        assert!(sampler_in_views(&View::ConsoleSampler([0; 27]), "test"));
+        assert!(!sampler_in_views(&View::Constant(0, 256), "test"));
+        assert!(!sampler_in_views(&View::Shader(0, None), "test"));
+        assert!(!sampler_in_views(&View::Unordered(0, 0, None), "test"));
+    }
+
+    /// A sampler's record at a slot of a heap of views, through both ways a
+    /// slot is made (`make_held`, a list's single slot; `make_from`, a title
+    /// slot mirrored, by each of its callers): no sampler is made there and
+    /// the slot gets a null view, which the debug layer says nothing of.
+    /// (A `CreateSampler` at a view slot ends this process on an RX 9070 XT,
+    /// debug layer on: the fault this guards against.) Run alone: the host is
+    /// made with the debug layer on.
+    #[test]
+    #[ignore = "requires D3D12 with the debug layer (Graphics Tools); run alone"]
+    fn a_sampler_record_in_a_heap_of_views_makes_no_sampler() {
+        // SAFETY: set before the host is made, on the one test thread that uses it.
+        unsafe { std::env::set_var("LARP_D3D12_DEBUG", "1") };
+        let host = host().expect("a D3D12 host");
+        let heap = HostHeap::new(false, 64).expect("a host view heap");
+        let _ = host.log_messages();
+        for (index, view) in [(1, View::Sampler([0; 13])), (2, View::ConsoleSampler([0; 27]))] {
+            assert!(heap.make_held(index, &view).is_none());
+            assert_eq!(host.log_messages(), None, "make_held of {view:?}");
+            let mut record = [0u32; 8];
+            let handle = record.as_mut_ptr() as u64;
+            assert!(super::super::write_record(handle, view.clone()));
+            for by in [By::Write, By::Draw, By::Drain] {
+                // (It gives the record's view, whatever the slot got.)
+                let read = heap.make_from(index + 8, handle, by, false);
+                assert!(matches!(read, Some(View::Sampler(_) | View::ConsoleSampler(_))), "{read:?}");
+                assert_eq!(host.log_messages(), None, "make_from by {by:?} of {view:?}");
+            }
+        }
+        // SAFETY: the device made above.
+        assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
+        // The control, last (the layer then removes the device): the layer
+        // was on and reports a shader view of neither a resource nor a
+        // description.
+        // SAFETY: a valid slot of a live heap.
+        unsafe { host.device.CreateShaderResourceView(None::<&ID3D12Resource>, None, heap.cpu(0)) };
+        assert!(host.log_messages().is_some(), "the debug layer is not on: the test told nothing");
     }
 }

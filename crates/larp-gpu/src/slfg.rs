@@ -15,7 +15,7 @@
 //!   the frames itself at each of our presents. Every present is tagged with
 //!   the copies of the frame's depth and motion vectors that
 //!   [`crate::dlssfg`] takes at the title's upscaler dispatch, and with
-//!   constants made from the same camera. Reflex's sleep and PCL markers
+//!   constants made from the dispatch projection and motion vectors. Reflex's sleep and PCL markers
 //!   ([`crate::reflex`]) go through Streamline (DLSS-G needs them).
 //! - `ngx` (the default, on Windows and under Wine alike): larp's own path, NGX's frame generation
 //!   evaluated by the layer and paced by its own thread ([`crate::dlssfg`]).
@@ -24,8 +24,8 @@
 //! `<exe>\streamline` and `<exe>\dlss` that
 //! holds `sl.interposer.dll`. `LARP_STREAMLINE_VERIFY=0` skips the
 //! signature check of the interposer. `LARP_STREAMLINE_LOG=<folder>`:
-//! Streamline's own verbose log there. `LARP_SL_BUFFERS` (2..8, default 4):
-//! back buffers of the swap chain while Streamline owns it.
+//! Streamline's own verbose log there. `LARP_SL_BUFFERS` (2..8, default 4,
+//! or 3 when `LARP_REFLEX_SLEEP=0`): back buffers while Streamline owns it.
 //!
 //! How many frames are generated follows the layer's frame generation
 //! setting (its menu: 2x to 6x), within what DLSS-G says this card gives.
@@ -156,6 +156,7 @@ pub(crate) struct Sl {
     _library: Library,
     init: abi::SlInit,
     is_feature_supported: abi::SlIsFeatureSupported,
+    set_feature_loaded: abi::SlSetFeatureLoaded,
     pub(crate) set_tag_for_frame: abi::SlSetTagForFrame,
     get_feature_requirements: abi::SlGetFeatureRequirements,
     get_feature_version: abi::SlGetFeatureVersion,
@@ -170,7 +171,7 @@ pub(crate) struct Sl {
 
 static SL: OnceLock<Sl> = OnceLock::new();
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Functions {
     dlssg_set_options: Option<abi::SlDlssgSetOptions>,
     dlssg_get_state: Option<abi::SlDlssgGetState>,
@@ -180,16 +181,22 @@ struct Functions {
     dlss_set_options: Option<abi::SlDlssSetOptions>,
 }
 
-static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
+static FUNCTIONS: Mutex<Option<Functions>> = Mutex::new(None);
 /// slInit said DLSS-G and Reflex are supported on this adapter.
 static SUPPORTED: AtomicBool = AtomicBool::new(false);
+/// `slSetFeatureLoaded(DLSS_G)` — plugin loaded even while mode is Off.
+static DLSSG_PLUGIN_LOADED: AtomicBool = AtomicBool::new(false);
 /// The device was handed over and the functions found.
 static FG_READY: AtomicBool = AtomicBool::new(false);
 static REFLEX_READY: AtomicBool = AtomicBool::new(false);
 /// Our swap chain is Streamline's proxy.
 static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
+/// A swap chain (proxy or native) has been created at least once this run.
+static SWAP_CHAIN_EVER: AtomicBool = AtomicBool::new(false);
 /// Why Streamline is not in, for the menu's status.
 static WHY_NOT: OnceLock<String> = OnceLock::new();
+/// Adapter used for the pre-device feature checks.
+static CHECKED_ON: OnceLock<windows::Win32::Foundation::LUID> = OnceLock::new();
 
 struct Proxies {
     _device: ID3D12Device,
@@ -209,6 +216,12 @@ pub(crate) fn live() -> bool {
     FG_READY.load(Acquire) && SWAP_CHAIN_PROXIED.load(Acquire)
 }
 
+/// Whether any Streamline-aware swap chain has been made (for skipping a
+/// startup Off→On rebuild before the first presenter exists).
+pub(crate) fn swap_chain_was_made() -> bool {
+    SWAP_CHAIN_EVER.load(Acquire)
+}
+
 /// The device was handed to Streamline for frame generation (its swap chain
 /// is made through it when the presenter is made).
 pub(crate) fn ready() -> bool {
@@ -222,9 +235,10 @@ pub(crate) fn reflex_ready() -> bool {
 
 /// The back buffers of a swap chain Streamline owns.
 ///
-/// Default **4** with Reflex sleep on; **3** when `LARP_REFLEX_SLEEP=0` and
-/// `LARP_SL_BUFFERS` is unset (community #3201: one fewer buffer when the
-/// pre-tick sleep is not holding the CPU).
+/// Default **4**, or **3** when `LARP_REFLEX_SLEEP=0` (community #3201: a
+/// shallower flip queue only when the CPU is allowed to run ahead of Reflex
+/// sleep). Always forcing 3 while also skipping sleep starved MFG pacing.
+/// Takes effect when the swap chain is made (restart).
 pub(crate) fn buffers() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
     *N.get_or_init(|| {
@@ -235,11 +249,7 @@ pub(crate) fn buffers() -> u32 {
         {
             return n;
         }
-        if !crate::reflex::sleep_is_enabled() {
-            3
-        } else {
-            4
-        }
+        if crate::reflex::sleep_is_enabled() { 4 } else { 3 }
     })
 }
 
@@ -462,6 +472,7 @@ fn load_and_init() -> Result<(), String> {
     }
     let adapter = default_adapter();
     let luid = adapter.as_ref().map(|a| a.1);
+    if let Some(luid) = luid { let _ = CHECKED_ON.set(luid); }
     let supported = |feature: u32, name: &str| -> bool {
         let Some(luid) = luid else { return false };
         let info = abi::AdapterInfo {
@@ -529,12 +540,38 @@ fn requirements(sl: &Sl, feature: u32) -> String {
 fn default_adapter() -> Option<(String, windows::Win32::Foundation::LUID)> {
     // SAFETY: plain factory and adapter queries.
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter = factory.EnumAdapters1(0).ok()?;
-        let desc = adapter.GetDesc1().ok()?;
+        let mut listed = Vec::new();
+        if let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) {
+            // As in create_host_device: the order ends at the first error.
+            while let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                listed.len() as u32,
+                DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            ) {
+                listed.push(adapter.GetDesc1().ok());
+            }
+        }
+        let desc = match first_tried(&listed) {
+            // A card without a description is tried there too; it has no
+            // LUID to check here.
+            Some(at) => listed[at]?,
+            None => CreateDXGIFactory1::<IDXGIFactory1>()
+                .ok()?
+                .EnumAdapters1(0)
+                .ok()?
+                .GetDesc1()
+                .ok()?,
+        };
         let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
         Some((String::from_utf16_lossy(&desc.Description[..len]), desc.AdapterLuid))
     }
+}
+
+/// The place of the first card of `listed` that `create_host_device` tries:
+/// not a software adapter (a card without a description is tried too).
+fn first_tried(listed: &[Option<DXGI_ADAPTER_DESC1>]) -> Option<usize> {
+    listed.iter().position(|desc| {
+        desc.is_none_or(|desc| desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) == 0)
+    })
 }
 
 unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
@@ -668,6 +705,7 @@ fn load(path: &Path) -> Result<Sl, String> {
     Ok(Sl {
         init: get!(c"slInit", abi::SlInit),
         is_feature_supported: get!(c"slIsFeatureSupported", abi::SlIsFeatureSupported),
+        set_feature_loaded: get!(c"slSetFeatureLoaded", abi::SlSetFeatureLoaded),
         set_tag_for_frame: get!(c"slSetTagForFrame", abi::SlSetTagForFrame),
         get_feature_requirements: get!(c"slGetFeatureRequirements", abi::SlGetFeatureRequirements),
         get_feature_version: get!(c"slGetFeatureVersion", abi::SlGetFeatureVersion),
@@ -702,6 +740,14 @@ fn log_version(sl: &Sl, feature: u32, name: &str) {
 /// queue as before.
 pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     if !SUPPORTED.load(Acquire) {
+        return None;
+    }
+    // SAFETY: the native device is live for this call.
+    if let Some(why) = another_card(CHECKED_ON.get().copied(), unsafe { device.GetAdapterLuid() }) {
+        SUPPORTED.store(false, Release);
+        crate::slsr::set_unavailable(why.clone());
+        tracing::warn!("Streamline: {why}; the native presentation path stays active");
+        let _ = WHY_NOT.set(why);
         return None;
     }
     let sl = SL.get()?;
@@ -748,7 +794,8 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
         && functions.dlssg_set_options.is_some()
         && functions.dlssg_get_state.is_some();
     let have_sr = crate::slsr::backend_streamline() && functions.dlss_set_options.is_some();
-    let _ = FUNCTIONS.set(functions);
+    *FUNCTIONS.lock().unwrap_or_else(|e| e.into_inner()) = Some(functions);
+    DLSSG_PLUGIN_LOADED.store(have_fg, Release);
     REFLEX_READY.store(reflex && backend_streamline(), Release);
     crate::slsr::set_ready(have_sr);
     if crate::slsr::backend_streamline() && !have_sr {
@@ -762,10 +809,61 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     queue
 }
 
+fn functions() -> std::sync::MutexGuard<'static, Option<Functions>> {
+    FUNCTIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// ProgrammingGuideDLSS_G §18: unload the DLSS-G *plugin* while Off so the
+/// swap chain is truly native (no off-screen copy + queue sync). Mode Off alone
+/// is not enough — the plugin must be unloaded via `slSetFeatureLoaded`.
+pub(crate) fn set_dlssg_plugin_loaded(loaded: bool) {
+    let Some(sl) = SL.get() else { return };
+    if !FG_READY.load(Acquire) && loaded {
+        // Device hand-over never completed; nothing to reload.
+        return;
+    }
+    if DLSSG_PLUGIN_LOADED.load(Acquire) == loaded {
+        return;
+    }
+    // SAFETY: interposer export; feature id from the Streamline headers.
+    let code = unsafe { (sl.set_feature_loaded)(abi::FEATURE_DLSS_G, loaded) };
+    tracing::info!(
+        loaded,
+        code,
+        result = abi::result_name(code),
+        "Streamline: slSetFeatureLoaded(DLSS_G) for swap-chain rebuild (§18)"
+    );
+    if code != abi::RESULT_OK {
+        return;
+    }
+    DLSSG_PLUGIN_LOADED.store(loaded, Release);
+    let mut slot = functions();
+    let Some(fns) = slot.as_mut() else { return };
+    if loaded {
+        let resolve = |name: &CStr| -> Option<*mut c_void> {
+            let mut f = std::ptr::null_mut();
+            // SAFETY: NUL-terminated name and out pointer.
+            let code = unsafe { (sl.get_feature_function)(abi::FEATURE_DLSS_G, name.as_ptr(), &mut f) };
+            if code != 0 || f.is_null() { None } else { Some(f) }
+        };
+        // SAFETY: header signatures for the reloaded plugin exports.
+        fns.dlssg_set_options = resolve(c"slDLSSGSetOptions")
+            .map(|f| unsafe { std::mem::transmute::<*mut c_void, abi::SlDlssgSetOptions>(f) });
+        fns.dlssg_get_state = resolve(c"slDLSSGGetState")
+            .map(|f| unsafe { std::mem::transmute::<*mut c_void, abi::SlDlssgGetState>(f) });
+        if fns.dlssg_set_options.is_none() || fns.dlssg_get_state.is_none() {
+            tracing::warn!("Streamline: DLSS-G plugin reloaded but SetOptions/GetState missing");
+        }
+    } else {
+        fns.dlssg_set_options = None;
+        fns.dlssg_get_state = None;
+    }
+}
+
 /// Hooks used by [`crate::slsr`] after a successful device hand-over.
 pub(crate) fn sr_hooks() -> Option<(&'static Sl, abi::SlDlssSetOptions, abi::SlEvaluateFeature)> {
     let sl = SL.get()?;
-    let set = FUNCTIONS.get()?.dlss_set_options?;
+    let set = functions().as_ref()?.dlss_set_options?;
     Some((sl, set, sl.evaluate_feature))
 }
 
@@ -773,6 +871,66 @@ pub(crate) fn sr_hooks() -> Option<(&'static Sl, abi::SlDlssSetOptions, abi::SlE
 pub(crate) fn sr_frame_token(frame: u32) -> Option<*mut abi::FrameToken> {
     frame_token(SL.get()?, frame)
 }
+
+fn another_card(
+    checked: Option<windows::Win32::Foundation::LUID>,
+    made: windows::Win32::Foundation::LUID,
+) -> Option<String> {
+    let checked = checked?;
+    (checked != made)
+        .then(|| "the device was made on a different card from the one checked".to_owned())
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::{another_card, first_tried};
+    use windows::Win32::Foundation::LUID;
+    use windows::Win32::Graphics::Dxgi::{DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE};
+
+    fn luid(low: u32) -> LUID {
+        LUID {
+            LowPart: low,
+            HighPart: 0,
+        }
+    }
+
+    fn card(low: u32, software: bool) -> DXGI_ADAPTER_DESC1 {
+        DXGI_ADAPTER_DESC1 {
+            AdapterLuid: luid(low),
+            Flags: if software {
+                DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32
+            } else {
+                0
+            },
+            ..Default::default()
+        }
+    }
+
+    /// #617: checked on the integrated GPU, device made on the dedicated one.
+    #[test]
+    fn streamline_stays_out_when_the_device_is_on_another_card() {
+        assert_eq!(another_card(Some(luid(1)), luid(1)), None);
+        assert_eq!(another_card(None, luid(1)), None);
+        assert!(
+            another_card(Some(luid(2)), luid(1)).is_some_and(|why| why.contains("different card"))
+        );
+    }
+
+    #[test]
+    fn the_first_hardware_card_of_the_order_is_checked() {
+        let order = [
+            Some(card(9, true)),
+            Some(card(1, false)),
+            Some(card(2, false)),
+        ];
+        assert_eq!(first_tried(&order), Some(1));
+        // A card without a description is tried, as create_host_device does.
+        assert_eq!(first_tried(&[Some(card(9, true)), None]), Some(1));
+        assert_eq!(first_tried(&[Some(card(9, true))]), None);
+        assert_eq!(first_tried(&[]), None);
+    }
+}
+
 
 fn proxied_queue(sl: &Sl, device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     let mut raw = device.as_raw();
@@ -809,9 +967,17 @@ fn proxied_queue(sl: &Sl, device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
 }
 
 /// Streamline's proxy of `factory` and its proxy of the direct queue, for
-/// the swap chain; `None` where frame generation through it is not ready.
+/// the swap chain; `None` where frame generation through it is not ready
+/// **or FG is currently off**.
+///
+/// NVIDIA ProgrammingGuideDLSS_G §18: keeping the proxy while DLSS-G is Off
+/// forces an off-screen copy + queue sync on every Present (native stuck near
+/// half rate until sleep/pacer slowly recovers). Only upgrade when FG is asked.
 pub(crate) fn swap_chain_factory(factory: &IDXGIFactory2) -> Option<(IDXGIFactory2, ID3D12CommandQueue)> {
     if !FG_READY.load(Acquire) {
+        return None;
+    }
+    if crate::dlssfg::streamline_requested_count() == 0 && !crate::dlssfg::asked_dynamic() {
         return None;
     }
     let sl = SL.get()?;
@@ -828,16 +994,27 @@ pub(crate) fn swap_chain_factory(factory: &IDXGIFactory2) -> Option<(IDXGIFactor
     Some((unsafe { IDXGIFactory2::from_raw(raw) }, queue))
 }
 
+/// Proxy / native swap chain COM released (FG rebuild). Clears [`live`] so
+/// Present tagging stops before [`set_dlssg_plugin_loaded`] runs.
+pub(crate) fn swap_chain_dropped() {
+    SWAP_CHAIN_PROXIED.store(false, Release);
+}
+
 pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error>) {
     SWAP_CHAIN_PROXIED.store(proxied, Release);
+    SWAP_CHAIN_EVER.store(true, Release);
     if proxied {
         tracing::info!(buffers = buffers(), "Streamline: our swap chain is Streamline's proxy; DLSS Frame Generation runs on its presents");
-    } else {
-        FG_READY.store(false, Release);
+    } else if let Some(error) = error {
+        // Failed upgrade — keep FG_READY so a later FG On can retry the proxy.
         tracing::warn!(
-            error = error.map(|e| e.to_string()).unwrap_or_default(),
-            "Streamline: the swap chain could not be made through the proxy; made as before, frame generation off"
+            error = %error,
+            "Streamline: the swap chain could not be made through the proxy; using a native chain"
         );
+    } else {
+        // Intentional native chain while FG is Off (§18). Do not clear FG_READY:
+        // the device proxy stays; only the swap chain leaves proxy mode.
+        tracing::info!("Streamline: swap chain is native while frame generation is off");
     }
 }
 
@@ -858,11 +1035,13 @@ fn index(frame: u64) -> u32 {
 
 /// `slReflexSetOptions`: 0 off, 1 low latency, 2 with boost. The SL result.
 pub(crate) fn reflex_set(mode: u32) -> i32 {
-    let Some(set) = FUNCTIONS.get().and_then(|f| f.reflex_set_options) else { return -1 };
+    let Some(set) = functions().as_ref().and_then(|f| f.reflex_set_options) else { return -1 };
     let options = abi::ReflexOptions {
         base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
         mode,
         frame_limit_us: 0,
+        // Keep false unless the title itself emits a full marker timeline;
+        // OptiScaler/NVIDIA samples only set true when game markers are real.
         use_markers_to_optimize: false,
         virtual_key: 0,
         id_thread: 0,
@@ -873,7 +1052,7 @@ pub(crate) fn reflex_set(mode: u32) -> i32 {
 
 /// `slReflexSleep` for frame `frame`.
 pub(crate) fn reflex_sleep(frame: u64) -> i32 {
-    let (Some(sl), Some(sleep)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.reflex_sleep)) else { return -1 };
+    let (Some(sl), Some(sleep)) = (SL.get(), functions().as_ref().and_then(|f| f.reflex_sleep)) else { return -1 };
     let Some(token) = frame_token(sl, index(frame)) else { return -1 };
     // SAFETY: a live frame token.
     unsafe { sleep(token) }
@@ -881,7 +1060,7 @@ pub(crate) fn reflex_sleep(frame: u64) -> i32 {
 
 /// `slPCLSetMarker` of `kind` (NVAPI's numbering) for frame `frame`.
 pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
-    let (Some(sl), Some(marker)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.pcl_set_marker)) else { return -1 };
+    let (Some(sl), Some(marker)) = (SL.get(), functions().as_ref().and_then(|f| f.pcl_set_marker)) else { return -1 };
     let Some(token) = frame_token(sl, index(frame)) else { return -1 };
     // SAFETY: a live frame token.
     unsafe { marker(kind, token) }
@@ -891,6 +1070,10 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
 
 #[derive(Default)]
 struct State {
+    /// Sizes of the last successfully tagged and enabled frame.
+    previous_sizes: Option<[[u32; 2]; 3]>,
+    /// Next tagged present must Reset once (after menu / FG was turned off).
+    force_reset: bool,
     /// Frame generation on, and the frames generated to each it was asked.
     on: bool,
     generated: u32,
@@ -910,9 +1093,28 @@ struct State {
     stepped_down: bool,
     /// Next `switch` must re-issue `slDLSSGSetOptions` (stuck FG / present error).
     needs_rearm: bool,
+    /// Consecutive untagged presents while FG is still wanted. Brief gaps
+    /// (turns / load) must not Off↔On thrash SetOptions; long gaps (menus)
+    /// still switch Off after [`UNTAGGED_OFF_AFTER`].
+    untagged_streak: u32,
+    /// Last tagged camera pose — hard shot cuts Reset once (cinematic
+    /// multi-cam). Smooth looks do not.
+    last_pose: Option<crate::dlssfg::StreamlinePose>,
+    /// Presents left to keep FG Off (with retain) after a shot cut so no
+    /// interpolated frames bridge two unrelated cameras (black-bar ghosts).
+    cut_skip: u32,
     /// The input copies tagged last: kept until a later present.
     kept: Vec<Box<dyn std::any::Any + Send>>,
 }
+
+/// Keep DLSS-G armed through this many untagged presents before Off.
+/// One–two misses are common when depth/MV lag a hard look; flipping Off
+/// each time hitching the turn and costing native FPS on the next On.
+const UNTAGGED_OFF_AFTER: u32 = 4;
+
+/// After a hard camera cut, keep FG Off this many presents (resources
+/// retained) so no generated frames bridge the two shots.
+const CUT_SKIP_PRESENTS: u32 = 2;
 
 /// Why a frame was not tagged / switched for Streamline FG (#3318-style counters).
 static WHY_NO_INPUTS: AtomicU64 = AtomicU64::new(0);
@@ -950,37 +1152,64 @@ pub(crate) fn resource_from_texture(texture: &ID3D12Resource, state: u32) -> abi
 ///
 /// `hudless` is the colour without the title's interface ([`crate::hudless`]),
 /// when captured; tagged as `BUFFER_HUDLESS_COLOR` so DLSS-G excludes UI.
-pub(crate) fn before_present(frame: u64, size: [u32; 2], hudless: Option<ID3D12Resource>) {
+/// Hold the `Arc` (not a bare COM clone): the HUDLess pool frees a slot when
+/// `Arc::strong_count == 1`, so dropping the Arc at Present let the next copy
+/// overwrite a texture Streamline was still reading — FG then locked onto a
+/// smeared colour while the real back buffer looked fine.
+pub(crate) fn before_present(frame: u64, size: [u32; 2], hudless: Option<std::sync::Arc<ID3D12Resource>>) {
     if !live() {
         return;
     }
-    let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else { return };
+    let Some(sl) = SL.get() else { return };
+    let Some(functions) = functions().as_ref().copied() else { return };
     PRESENTS.fetch_add(1, Relaxed);
     let (anr, wanted) = crate::dlssfg::streamline_request();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = state.get_or_insert_with(State::default);
-    if anr {
-        crate::dlssfg::discard_streamline_inputs();
-    }
+    // Always consume this present's input, including off / ANR / missing Reflex.
+    let inputs = crate::dlssfg::for_streamline(wanted != 0 && frame != 0 && !anr);
+    let previous_sizes = state.previous_sizes.take();
     if frame == 0 || anr {
         // Reflex is not active: no frame number, no markers, no generation.
         if wanted != 0 {
             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
         }
-        switch(functions, state, false, wanted, size);
+        switch(&functions, state, false, wanted, size);
         return;
     }
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
-        switch(functions, state, false, wanted, size);
+        switch(&functions, state, false, wanted, size);
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-    let inputs = if wanted != 0 { crate::dlssfg::for_streamline() } else { None };
-    let mut hudless_res = hudless.as_ref().map(|t| resource_from_texture(t, INPUT_STATE));
+    let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
+    // Drop HUDLess when it does not match the back buffer — a mismatched
+    // tag shimmers scene lighting under 3x FG on mid-tier cards.
+    let hudless = hudless.filter(|t| {
+        // SAFETY: live capture texture.
+        let d = unsafe { t.GetDesc() };
+        d.Width == u64::from(size[0]) && d.Height == size[1]
+    });
+    let mut hudless_res = hudless.as_ref().map(|t| resource_from_texture(t.as_ref(), INPUT_STATE));
     let tagged = match &inputs {
         Some(f) => {
-            let constants = f.constants();
+            // Resolution / menu gap, plus discontinuous camera shot cuts
+            // (built-in cinematic multi-cam). Reset alone still let FG paint
+            // black-bar ghosts between the two real frames; a short retained
+            // Off skip drops those interpolated frames. Smooth pans stay under
+            // the thresholds so ordinary look does not thrash SetOptions.
+            let cut = shot_cut(state.last_pose, f.pose);
+            if cut {
+                state.cut_skip = CUT_SKIP_PRESENTS;
+                state.force_reset = true;
+                once!(
+                    info,
+                    "Streamline: camera shot cut — FG skip + history Reset (cinematic multi-cam; black-bar ghosts)"
+                );
+            }
+            let reset = state.force_reset || sizes_jumped(previous_sizes, sizes) || cut;
+            let constants = f.constants(reset);
             let mut depth = resource_from_texture(&f.depth, INPUT_STATE);
             let mut vectors = resource_from_texture(&f.vectors, INPUT_STATE);
             let mut tags = vec![
@@ -1008,7 +1237,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], hudless: Option<ID3D12R
                     motion_vectors = ?f.vectors_size,
                     back_buffer = ?size,
                     hudless = hudless.is_some(),
-                    camera = f.camera,
                     near = constants.camera_near,
                     far = constants.camera_far,
                     fov = constants.camera_fov,
@@ -1022,17 +1250,16 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], hudless: Option<ID3D12R
         }
         None => {
             WHY_NO_INPUTS.fetch_add(1, Relaxed);
-            if state.on {
-                // No upscaling this frame (a menu, a load): what was tagged
-                // may no longer hold what it did.
-                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
-                    .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-                // SAFETY: null tags.
-                unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-            }
             false
         }
     };
+    if !tagged && state.on {
+        // Missing inputs or a failed constants/tag call must not reuse old tags.
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
+            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+        // SAFETY: null tags invalidate the corresponding resources for this frame.
+        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+    }
     if tagged {
         TAGGED.fetch_add(1, Relaxed);
     } else {
@@ -1041,16 +1268,163 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], hudless: Option<ID3D12R
             WHY_TAG_FAIL.fetch_add(1, Relaxed);
         }
     }
+    let pose = inputs.as_ref().and_then(|f| f.pose);
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if let Some(hud) = hudless {
+            // Keep the Arc so the HUDLess pool does not reuse this slot.
             state.kept.push(Box::new(hud));
         }
-        if state.kept.len() > 6 {
+        // depth/MV keep + optional HUDLess Arc per tagged present.
+        while state.kept.len() > 8 {
             state.kept.remove(0);
         }
     }
-    switch(functions, state, tagged, wanted, size);
+    // Menus / long gaps: Off after a short streak. Turns: brief misses keep
+    // FG armed. Shot cuts: a retained Off for [`CUT_SKIP_PRESENTS`] presents.
+    let enable = if wanted == 0 {
+        state.untagged_streak = 0;
+        state.cut_skip = 0;
+        false
+    } else if state.cut_skip > 0 {
+        state.cut_skip -= 1;
+        state.untagged_streak = 0;
+        false
+    } else if tagged {
+        state.untagged_streak = 0;
+        true
+    } else {
+        state.untagged_streak = state.untagged_streak.saturating_add(1);
+        state.on && state.untagged_streak < UNTAGGED_OFF_AFTER
+    };
+    let was_on = state.on;
+    switch(&functions, state, enable, wanted, size);
+    if was_on && !state.on {
+        state.force_reset = true;
+    }
+    // Always advance pose on a tagged present (including cut-skip Off frames)
+    // so the next shot is compared to this camera, not the pre-cut one.
+    if tagged {
+        if let Some(p) = pose {
+            state.last_pose = Some(p);
+        }
+    }
+    if tagged && state.on {
+        state.force_reset = false;
+        state.previous_sizes = sizes;
+    } else if !enable {
+        state.previous_sizes = if wanted != 0 { previous_sizes } else { None };
+        if wanted == 0 {
+            state.last_pose = None;
+        }
+    } else {
+        state.previous_sizes = previous_sizes;
+    }
+}
+
+/// True when render / MV / back-buffer extents jumped enough to need a
+/// history Reset. Ignores ±8 px DRS chatter that otherwise resets every
+/// frame and flickers shadows on mid-tier 3x FG. Wider (±16) left mid-range
+/// history stale and looked soft/blurry.
+fn sizes_jumped(previous: Option<[[u32; 2]; 3]>, now: Option<[[u32; 2]; 3]>) -> bool {
+    let (Some(prev), Some(cur)) = (previous, now) else {
+        return previous != now;
+    };
+    prev.iter().zip(cur).any(|(a, b)| {
+        a[0].abs_diff(b[0]) > 8 || a[1].abs_diff(b[1]) > 8
+    })
+}
+
+/// Discontinuous camera change between two tagged presents: cinematic
+/// multi-cam / hard cut. Thresholds are per native frame — smooth orbits
+/// stay far below; fixed-shot switches jump look, position, and/or FOV.
+fn shot_cut(
+    previous: Option<crate::dlssfg::StreamlinePose>,
+    now: Option<crate::dlssfg::StreamlinePose>,
+) -> bool {
+    match (previous, now) {
+        // Camera hook dropped mid-cinematic (common when the director swaps
+        // viewports): treat as a cut so we still skip FG for a beat.
+        (Some(_), None) => true,
+        (Some(prev), Some(cur)) => {
+            let dot = (prev.look[0] * cur.look[0]
+                + prev.look[1] * cur.look[1]
+                + prev.look[2] * cur.look[2])
+                .clamp(-1.0, 1.0);
+            // ~35° in one title frame — matches NGX cut floor; smooth pans are
+            // a few degrees. Cinematic fixed-cam switches are far larger.
+            let look_cut = dot < 35.0_f32.to_radians().cos();
+            let dx = prev.pos[0] - cur.pos[0];
+            let dy = prev.pos[1] - cur.pos[1];
+            let dz = prev.pos[2] - cur.pos[2];
+            let pos_delta = (dx * dx + dy * dy + dz * dz).sqrt();
+            // ~3 m teleport between presents (staged multi-cam, not follow-cam).
+            let pos_cut = pos_delta > 3.0;
+            let fov_cut = (prev.fov_degrees - cur.fov_degrees).abs() > 5.0;
+            let staged = dot < 20.0_f32.to_radians().cos() && pos_delta > 1.0;
+            look_cut || pos_cut || fov_cut || staged
+        }
+        _ => false,
+    }
+}
+
+/// Menu / settings turned FG off: drop DLSS-G immediately without retaining
+/// resources, clear kept inputs, and bounce Reflex sleep so native FPS is
+/// not stuck on FG-trained intervals for seconds.
+pub(crate) fn disable_now() {
+    if !live() {
+        return;
+    }
+    let Some(set_options) = functions().as_ref().and_then(|f| f.dlssg_set_options) else {
+        crate::reflex::reset_pacing_after_fg();
+        return;
+    };
+    let mut slot = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(state) = slot.as_mut() else {
+        drop(slot);
+        crate::reflex::reset_pacing_after_fg();
+        return;
+    };
+    if state.on || state.generated != 0 || !state.kept.is_empty() {
+        let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
+        let mut options = abi::DlssgOptions::new(abi::DLSSG_OFF);
+        // No RETAIN: free FG resources so Off recovers promptly.
+        options.flags = 0;
+        options.num_frames_to_generate = 1;
+        options.num_back_buffers = buffers();
+        // SAFETY: Off options; may run from the settings thread.
+        let code = unsafe { set_options(&viewport, &options) };
+        tracing::info!(
+            code,
+            result = abi::result_name(code),
+            "Streamline: DLSS Frame Generation disabled now (resources released)"
+        );
+        state.on = false;
+        state.generated = 0;
+        state.dynamic = false;
+        state.dynamic_fps_bits = 0;
+        state.force_reset = true;
+        state.needs_rearm = false;
+        state.untagged_streak = 0;
+        state.cut_skip = 0;
+        state.previous_sizes = None;
+        state.last_pose = None;
+        state.kept.clear();
+    }
+    FG_PER.store(1, Relaxed);
+    drop(slot);
+    crate::dlssfg::discard_streamline_inputs();
+    // Bounce Reflex Off→current so sleep is not stuck on FG GPU times.
+    crate::reflex::reset_pacing_after_fg();
+}
+
+/// Menu turned FG on: ensure Reflex Low Latency is applied before the next
+/// Present tags DLSS-G (avoids "Reflex not seen" → deep queue after Off→On).
+pub(crate) fn arm_reflex_for_fg() {
+    if !live() || !reflex_ready() {
+        return;
+    }
+    crate::reflex::reassert();
 }
 
 fn tag_frame(set_constants: impl FnOnce() -> i32, set_tags: impl FnOnce() -> i32) -> bool {
@@ -1121,7 +1495,10 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
     if on {
         crate::mfg::try_unlock_loaded_providers();
     }
-    let try_set = |enable: bool, gen_count: u32, dynamic: bool| -> i32 {
+    // Retain only while FG may come back soon (still wanted, or turning On).
+    // User Off (wanted == 0) must release or pacing / smear linger for seconds.
+    let retain = on || wanted != 0;
+    let try_set = |enable: bool, gen_count: u32, dynamic: bool, retain: bool| -> i32 {
         let mode = if !enable {
             abi::DLSSG_OFF
         } else if dynamic {
@@ -1132,7 +1509,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         let mut options = abi::DlssgOptions::new(mode);
         // Ceiling for dynamic mode; fixed count otherwise. Avoid thrashing rebuilds.
         options.num_frames_to_generate = gen_count.max(1);
-        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+        options.flags = if retain { abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF } else { 0 };
         options.num_back_buffers = buffers();
         options.color_width = size[0];
         options.color_height = size[1];
@@ -1142,7 +1519,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         unsafe { set_options(&viewport, &options) }
     };
     let was_on = state.on;
-    let code = try_set(on, generated, use_dynamic);
+    let code = try_set(on, generated, use_dynamic, retain);
     tracing::info!(
         on,
         dynamic = use_dynamic,
@@ -1152,9 +1529,30 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         result = abi::result_name(code),
         "Streamline: DLSS Frame Generation switched"
     );
+    if on && !was_on && code == abi::RESULT_OK {
+        // play.log: FG at full output size with upscaler off → Present ~50ms
+        // (eBlockPresentingClientQueue) and native ~half. DLSS/FSR lowers the
+        // colour/depth/MV footprint FG runs on.
+        if size[0] * size[1] >= 2560 * 1440 && crate::dlss::upscaler() == crate::dlss::OWN {
+            once!(
+                warn,
+                width = size[0],
+                height = size[1],
+                "Streamline: frame generation at full output size without an upscaler — DXGI Present blocks on FG GPU work (~half native FPS). Enable DLSS/FSR (Quality) so FG runs on the lower internal resolution"
+            );
+        }
+    }
     if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
         if on && !was_on {
             crate::mfg::try_unlock_loaded_providers();
+            // `force_reset` already set when we turned Off; arm Reflex from ask().
+            state.untagged_streak = 0;
+        }
+        if !on && was_on {
+            state.untagged_streak = 0;
+            if !retain {
+                state.kept.clear();
+            }
         }
         state.on = on;
         state.generated = generated;
@@ -1182,7 +1580,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         // Runtime rejected eDynamic: remember and fall through to fixed mode once.
         state.dynamic_supported = Some(false);
         tracing::warn!(code, result = abi::result_name(code), "Streamline: dynamic MFG refused; falling back to fixed multiplier");
-        let code = try_set(true, generated, false);
+        let code = try_set(true, generated, false, true);
         if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
             state.on = true;
             state.generated = generated;
@@ -1202,7 +1600,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
             fallbacks.push(1);
         }
         for fallback in fallbacks {
-            let code = try_set(true, fallback, false);
+            let code = try_set(true, fallback, false, true);
             tracing::warn!(
                 requested_times = generated + 1,
                 fallback_times = fallback + 1,
@@ -1237,14 +1635,45 @@ unsafe extern "C" fn present_error(error: *const i32) {
     }
 }
 
-/// After the present: what DLSS-G says it showed.
-pub(crate) fn after_present() {
+/// After DXGI Present: schedule `slDLSSGGetState` on a helper thread.
+///
+/// Must not run on the present worker. `Host::present` drops the whole native
+/// frame while `window_call` is still pending; tying GetState to that worker
+/// stretched the skip window and crushed ~30 native presents toward ~20.
+pub(crate) fn after_present_async() {
     if !live() {
         return;
     }
-    let Some(get_state) = FUNCTIONS.get().and_then(|f| f.dlssg_get_state) else { return };
+    static TX: OnceLock<std::sync::mpsc::Sender<()>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let _ = std::thread::Builder::new()
+            .name("larp-slfg-state".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    // Coalesce bursts so a slow GetState cannot queue forever.
+                    while rx.try_recv().is_ok() {}
+                    after_present_now();
+                }
+            });
+        tx
+    });
+    let _ = tx.send(());
+}
+
+/// What DLSS-G says it showed (telemetry / rearm). Prefer [`after_present_async`].
+fn after_present_now() {
+    if !live() {
+        return;
+    }
+    let Some(get_state) = functions().as_ref().and_then(|f| f.dlssg_get_state) else { return };
     let on = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.on);
     if !on {
+        return;
+    }
+    // Status / overlay FPS do not need every native present; FG_PER sticks.
+    static TICK: AtomicU32 = AtomicU32::new(0);
+    if TICK.fetch_add(1, Relaxed) % 8 != 0 {
         return;
     }
     let mut state = abi::DlssgState::default();
@@ -1254,7 +1683,12 @@ pub(crate) fn after_present() {
     if code != 0 {
         return;
     }
-    FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
+    let presented = state.num_frames_actually_presented.max(1);
+    // Menu / untagged presents often report 1x while FG stays armed; keep the
+    // last generated count so the overlay does not blank FG FPS mid-pause.
+    if presented > 1 {
+        FG_PER.store(presented, Relaxed);
+    }
     SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
     if state.num_frames_actually_presented > 1 {
         crate::host::frames_generated();
@@ -1272,10 +1706,15 @@ pub(crate) fn after_present() {
         if s.dynamic_supported.is_none() {
             s.dynamic_supported = Some(state.is_dynamic_mfg_supported != 0);
         }
-        // Non-zero status while still "on": force SetOptions on the next present (#2014).
-        // Dynamic mode must not thrash SetOptions on every present for rate alone.
-        if state.status != 0 && s.on {
+        // Rearm only when status *becomes* bad (#2014). Sticky non-zero status
+        // used to SetOptions every present, toggled FG, and flickered (also
+        // costs native FPS). Edge-triggered keeps one retry without thrash.
+        if state.status != 0 && s.on && before == 0 {
             s.needs_rearm = true;
+            // Bit 2 = Reflex not seen: only refresh if LL actually dropped.
+            if state.status & 2 != 0 && !crate::reflex::low_latency_active() {
+                crate::reflex::reassert();
+            }
         }
     }
 }
@@ -1286,13 +1725,14 @@ pub(crate) fn resizing() {
     if !live() {
         return;
     }
-    let Some(set_options) = FUNCTIONS.get().and_then(|f| f.dlssg_set_options) else { return };
+    let Some(set_options) = functions().as_ref().and_then(|f| f.dlssg_set_options) else { return };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = state.as_mut().filter(|s| s.on) {
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
         // SAFETY: filled options.
         unsafe { set_options(&viewport, &options) };
+        s.previous_sizes = None;
         s.on = false;
         s.generated = 0;
         FG_PER.store(1, Relaxed);
@@ -1327,6 +1767,7 @@ pub(crate) fn status() -> Option<String> {
         return Some(said);
     }
     let want_dynamic = crate::dlssfg::asked_dynamic();
+    let asked = crate::dlssfg::asked_count();
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut said = match state.as_ref() {
         Some(s) if s.on && s.dynamic => {
@@ -1339,14 +1780,22 @@ pub(crate) fn status() -> Option<String> {
             larp_core::i18n::format("status.streamline_dynamic", &[&target_text, &FG_PER.load(Relaxed)])
         }
         Some(s) if s.on => {
+            // Show the menu's asked multiplier immediately; `s.generated` lags
+            // until the next present applies SetOptions (looked like "previous x").
+            let ceiling = s.most.max(1);
+            let configured = if asked == 0 { s.generated + 1 } else { asked.min(ceiling) + 1 };
             let mut line =
-                larp_core::i18n::format("status.streamline_active", &[&(s.generated + 1), &FG_PER.load(Relaxed)]);
+                larp_core::i18n::format("status.streamline_active", &[&configured, &FG_PER.load(Relaxed)]);
+            if asked != 0 && asked != s.generated {
+                line.push(' ');
+                line.push_str(&larp_core::i18n::format("status.fg_next_present", &[&"DLSS-G"]));
+            }
             if want_dynamic {
                 line.push(' ');
                 match s.dynamic_supported {
                     Some(false) => line.push_str(&larp_core::i18n::format(
                         "status.streamline_dynamic_unsupported",
-                        &[&(s.generated + 1)],
+                        &[&configured],
                     )),
                     None => line.push_str(larp_core::i18n::text("status.streamline_dynamic_checking")),
                     Some(true) => {}
@@ -1406,6 +1855,49 @@ mod tests {
         assert!(!tag_frame(|| -1, || panic!("must not submit tags if constants were refused")));
         assert!(!tag_frame(|| abi::RESULT_OK, || -1));
         assert!(tag_frame(|| abi::RESULT_OK, || abi::RESULT_OK));
+    }
+
+    #[test]
+    fn size_jumps_ignore_small_drs_chatter() {
+        let a = [[1920, 1080], [1920, 1080], [2560, 1440]];
+        let b = [[1920, 1080], [1920, 1080], [2560, 1440]];
+        let c = [[1928, 1080], [1920, 1080], [2560, 1440]];
+        let d = [[1900, 1080], [1920, 1080], [2560, 1440]];
+        assert!(!sizes_jumped(Some(a), Some(b)));
+        assert!(!sizes_jumped(Some(a), Some(c)));
+        assert!(sizes_jumped(Some(a), Some(d)));
+        assert!(sizes_jumped(None, Some(a)));
+    }
+
+    #[test]
+    fn untagged_off_waits_out_brief_gaps() {
+        assert!(UNTAGGED_OFF_AFTER > 1);
+        assert!(UNTAGGED_OFF_AFTER <= 8);
+    }
+
+    fn pose(look_z: f32, look_x: f32, pos: [f32; 3], fov: f32) -> crate::dlssfg::StreamlinePose {
+        let len = (look_z * look_z + look_x * look_x).sqrt();
+        crate::dlssfg::StreamlinePose {
+            look: [look_x / len, 0.0, look_z / len],
+            pos,
+            fov_degrees: fov,
+        }
+    }
+
+    #[test]
+    fn shot_cut_ignores_smooth_look_keeps_hard_and_teleport() {
+        let a = pose(1.0, 0.0, [0.0, 0.0, 0.0], 70.0);
+        let glance = pose(1.0, 0.2, [0.3, 0.0, 0.0], 70.0); // ~11°, small move
+        let hard = pose(1.0, 0.84, [0.0, 0.0, 0.0], 70.0); // ~40°
+        let teleport = pose(1.0, 0.0, [5.0, 0.0, 0.0], 70.0);
+        let fov = pose(1.0, 0.0, [0.0, 0.0, 0.0], 80.0);
+        assert!(!shot_cut(Some(a), Some(glance)));
+        assert!(shot_cut(Some(a), Some(hard)));
+        assert!(shot_cut(Some(a), Some(teleport)));
+        assert!(shot_cut(Some(a), Some(fov)));
+        assert!(shot_cut(Some(a), None));
+        assert!(!shot_cut(None, Some(a)));
+        assert_eq!(CUT_SKIP_PRESENTS, 2);
     }
 }
 

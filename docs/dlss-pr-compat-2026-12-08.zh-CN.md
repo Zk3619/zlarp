@@ -24,7 +24,7 @@
 | **#1371** | Streamline FG 已选中时软化 Ampere MFG／DLSS 警告 | 同上：`choice.streamline` 时降为 `info` |
 | **#3140** | `sl::Resource` 填充 D3D12 2D 元数据（宽高／格式／mip／array） | [`slfg::resource_from_texture`](../crates/larp-gpu/src/slfg.rs)；SR／FG 标签路径共用 |
 | **#3369／#1971（部分）** | Streamline FG tag HUD-less；`hudless::wanted` 按 `asked_count` 门控 | [`hudless.rs`](../crates/larp-gpu/src/hudless.rs)、[`slfg::before_present`](../crates/larp-gpu/src/slfg.rs)、[`host` present](../crates/larp-gpu/src/host.rs) |
-| **#2650** | NGX DLSS-G `MvecScale` 按向量 extent 归一化到屏幕空间（与 Streamline 一致） | [`dlssfg::normalized_motion_scale`](../crates/larp-gpu/src/dlssfg.rs)／`evaluate`／`ForStreamline::constants` |
+| **#2650** | Streamline FG `mvecScale` 按向量 extent 归一化到屏幕空间；**勿**套到 NGX（会把转视角 MV 缩没） | [`dlssfg::normalized_motion_scale`](../crates/larp-gpu/src/dlssfg.rs)／`ForStreamline::constants`；NGX／ANR 用 [`pixel_motion_scale`](../crates/larp-gpu/src/dlssfg.rs) |
 | **#3362** | 去掉标题快速转视角的相机夹角限制，避免 MV 过短导致 FG／超分重影 | [`hooks::turn_limit`](../apps/larp/src/hooks.rs)、[`larp_game::hooks::turn_limit`](../crates/larp-game/src/hooks.rs)；`LARP_TURN_LIMIT=1` 逃生 |
 | **#3157** | 内置 DLSS 5 Neural Rendering（opt-in，默认关） | [`dlssnr`](../crates/larp-gpu/src/dlssnr.rs)、F10「DLSS 5」、`LARP_DLSS_NR`／`LARP_DLSS_NR_PATH`、`dlss5.ini`、F11；见 [docs/dlss5.md](dlss5.md) |
 | **#3479** | 显式 `LARP_MFG_UNLOCKER=0`/`false`/`off` 压过 `LARP_MFG_UNLOCKER_DLL` | [`mods::mfg_asked_by`](../apps/larp/src/mods.rs)；env／quickstart 已注明 |
@@ -39,7 +39,7 @@
 
 | PR | 本地证据 |
 |----|----------|
-| **#3366** NGX DLSS-G jitter 用 render pixels | `dlssfg::evaluate`／`ForStreamline::constants` |
+| **#3366** NGX DLSS-G jitter／`MvecScale` 用 render pixels；`CameraMotionIncluded` 时 clip-to-clip 用单位阵（与 Streamline 同） | [`dlssfg::write_eval_to_map`](../crates/larp-gpu/src/dlssfg.rs)；Streamline jitter 仍为像素、`mvecScale` 仍归一化 |
 | **#1446** F9 报 Streamline 呈现 FPS | `overlay/perf::generation` |
 | **#2243** 未命名 FG 时 DLSS 不能则 FSR | `dlssfg::chosen` |
 | **#2340** DittoSR FG | `Generator::Ditto` |

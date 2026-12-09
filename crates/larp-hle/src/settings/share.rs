@@ -192,8 +192,8 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(e) => Err(e.to_string()),
     }
 }
-fn text(bytes: &Option<Vec<u8>>) -> Result<&str, String> {
-    std::str::from_utf8(bytes.as_deref().unwrap_or_default())
+fn text(bytes: &Option<Vec<u8>>) -> Result<String, String> {
+    super::decode_text_strict(bytes.as_deref().unwrap_or_default())
         .map_err(|_| larp_core::i18n::text("settings.share.destination_encoding").into())
 }
 fn flat(text: &str) -> Values {
@@ -211,15 +211,15 @@ pub(super) fn import(s: &mut State, path: &Path) -> Result<String, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     let incoming = parse(
-        std::str::from_utf8(&bytes)
+        &super::decode_text_strict(&bytes)
             .map_err(|_| larp_core::i18n::text("settings.share.import_encoding"))?,
     )?;
     let before = read(&s.path)?;
-    let mut next = file::File::parse(text(&before)?);
+    let mut next = file::File::parse(&text(&before)?);
     let mp = super::menu_path(&s.path);
     let mb = read(&mp)?;
-    let mut mf = file::File::parse(text(&mb)?);
-    let mv = flat(text(&mb)?);
+    let mut mf = file::File::parse(&text(&mb)?);
+    let mv = flat(&text(&mb)?);
     let baseline = menu::values(s);
     let mut skipped = incoming.skipped;
     for (k, v) in incoming.settings {
@@ -692,4 +692,20 @@ fn pick_file(owner: isize, start: Option<&Path>) -> Result<Option<PathBuf>, Stri
 #[cfg(not(windows))]
 fn pick_file(_owner: isize, _start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     Err(larp_core::i18n::text("settings.share.unavailable").to_owned())
+}
+
+#[cfg(test)]
+mod encoding_regressions {
+    use super::*;
+    #[test]
+    fn imports_decode_utf16_before_semantic_mapping() {
+        let source = "[larp-settings]\nformat=larp-settings\nversion=1\nlayout=zlarp-semantic-v1\n[settings]\ntexture_detail=default\n";
+        for little in [false, true] {
+            let bytes = super::super::encoding_regressions::utf16(source, little);
+            let decoded = text(&Some(bytes)).unwrap();
+            let imported = parse(&decoded).unwrap();
+            assert_eq!(imported.settings["texture_detail"], "default");
+        }
+        assert!(text(&Some(vec![0xff, 0xfe, 0])).is_err());
+    }
 }

@@ -220,8 +220,11 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 /// The tags in `range` of `bytes`, up to and including the first end tag.
-/// `None` when a tag runs past the range.
+/// `None` when the range is out of bounds or a tag runs past it.
 fn tags(bytes: &[u8], range: Range<usize>) -> Option<Vec<Tag>> {
+    if range.start > range.end || range.end > bytes.len() {
+        return None;
+    }
     let mut found = Vec::new();
     let mut at = range.start;
     while at < range.end {
@@ -1045,6 +1048,16 @@ pub fn shape(id: u16, rgba: [u8; 4], contours: &[Contour]) -> Option<ShapeBody> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn truncated_movie_and_sprite_headers_are_refused() {
+        let truncated_movie = b"GFX\x0b\x09\x00\x00\x00\x00";
+        assert!(Movie::parse(truncated_movie).is_none());
+        let truncated_sprite = movie(&[tag(DEFINE_SPRITE, &[1, 0]), tag(END, &[])]);
+        assert!(Movie::parse(&truncated_sprite).unwrap().sprites().is_none());
+        assert!(super::tags(&[0, 0], 3..2).is_none());
+        assert!(super::tags(&[0, 0], 0..3).is_none());
+    }
+
     use std::collections::HashMap;
 
     use super::{

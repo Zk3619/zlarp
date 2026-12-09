@@ -21,8 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
-    ID3D12Resource,
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_STATE_COPY_DEST, ID3D12Resource,
 };
 use windows::core::Interface;
 
@@ -61,6 +61,7 @@ pub(crate) fn wanted() -> bool {
     !OFF.load(Ordering::Relaxed)
         && (crate::dlssfg::asked_count() != 0
             || crate::dlssfg::generated_each() != 0
+            || (crate::slfg::live() && crate::dlssfg::streamline_requested_count() != 0)
             || crate::xefg::hudless_wanted()
             || crate::dlssnr::active())
 }
@@ -84,12 +85,20 @@ static HUD_PENDING: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
 static HUD_SUBMITTED: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
 static HUD_NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+/// Slots kept live while Streamline (or XeFG) still tags a prior present's
+/// HUDLess. Four was too few once readers hold the `Arc` past Present —
+/// overwriting a still-tagged slot left FG sampling a stale / smeared colour
+/// under small scene motion (blur that would not clear until a hard look).
+const HUDLESS_SLOTS: usize = 12;
+
 /// The textures the copies go to in turn (a present reads one while later
 /// lists may already be recorded), with their size and format.
 struct HudlessTextures {
     size: [u32; 2],
     format: i32,
-    textures: [Arc<ID3D12Resource>; 4],
+    /// Descriptor used to grow slots lazily (see [`reserve_texture`]).
+    template: D3D12_RESOURCE_DESC,
+    textures: [Option<Arc<ID3D12Resource>>; HUDLESS_SLOTS],
 }
 
 static HUD_TEXTURES: Mutex<Option<HudlessTextures>> = Mutex::new(None);
@@ -245,29 +254,40 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<Arc<ID3D12Resourc
         ours.Format = format;
         ours.Flags = D3D12_RESOURCE_FLAG_NONE;
         ours.Alignment = 0;
-        let textures = (0..4)
-            .map(|_| crate::dlssfg::texture(&ours, D3D12_RESOURCE_STATE_COPY_DEST).map(Arc::new))
-            .collect::<Option<Vec<_>>>()?;
-        let textures = textures.try_into().ok()?;
-        *slot = Some(HudlessTextures { size, format: format.0, textures });
+        // Grow on demand up to HUDLESS_SLOTS — allocating all twelve full-res
+        // copies up front burned hundreds of MiB and contended the heap.
+        *slot = Some(HudlessTextures {
+            size,
+            format: format.0,
+            template: ours,
+            textures: std::array::from_fn(|_| None),
+        });
     }
-    let textures = &slot.as_ref()?.textures;
+    let pool = slot.as_mut()?;
     // The reservation stays live while a copy is pending or submitted, and
-    // through the XeFG command list that reads it.
-    if let Some(texture) = reserve_texture(textures, id) {
+    // while Streamline / XeFG still hold the `Arc` after Present.
+    if let Some(texture) = reserve_texture(pool, id) {
         return Some(texture);
     }
     HUD_COUNTS[HUD_BUSY].fetch_add(1, Ordering::Relaxed);
     None
 }
 
-fn reserve_texture<T>(textures: &[Arc<T>; 4], id: u64) -> Option<Arc<T>> {
-    let start = id as usize % textures.len();
-    textures[start..]
-        .iter()
-        .chain(&textures[..start])
-        .find(|texture| Arc::strong_count(texture) == 1)
-        .cloned()
+fn reserve_texture(pool: &mut HudlessTextures, id: u64) -> Option<Arc<ID3D12Resource>> {
+    let start = id as usize % HUDLESS_SLOTS;
+    for i in 0..HUDLESS_SLOTS {
+        let idx = (start + i) % HUDLESS_SLOTS;
+        match &pool.textures[idx] {
+            Some(texture) if Arc::strong_count(texture) == 1 => return Some(texture.clone()),
+            Some(_) => {}
+            None => {
+                let made = crate::dlssfg::texture(&pool.template, D3D12_RESOURCE_STATE_COPY_DEST).map(Arc::new)?;
+                pool.textures[idx] = Some(made.clone());
+                return Some(made);
+            }
+        }
+    }
+    None
 }
 
 /// A host list that recorded copy `id` of the colour without the interface
@@ -297,6 +317,42 @@ pub(crate) fn submitted(id: u64) {
 /// frame's present to take.
 pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
     presented_for_xefg(shown).map(|texture| texture.as_ref().clone())
+}
+
+/// Copy the swap-chain back buffer as it stands (scene only) into a HUDLess
+/// slot for Streamline. Used when the title's pre-UI capture is missing, or
+/// when UI planes / the F9 overlay will be drawn onto `back` before Present:
+/// without a HUDLess tag, DLSS-G warps that UI and leaves a dark streak where
+/// the performance panel sits (upper left).
+///
+/// `back` must currently be in `back_state`; it is returned to that state.
+pub(crate) fn snapshot_back(
+    list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    back_state: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
+) -> Option<Arc<ID3D12Resource>> {
+    let id = HUD_NEXT_ID.fetch_add(1, Ordering::Relaxed) + 1;
+    let dest = hudless_texture(back, id)?;
+    let to_src = crate::host::transition(back, back_state, windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_SOURCE);
+    let from_src = crate::host::transition(
+        back,
+        windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_SOURCE,
+        back_state,
+    );
+    // SAFETY: open list; `back` bridged to COPY_SOURCE; `dest` stays COPY_DEST.
+    unsafe {
+        list.ResourceBarrier(&[to_src]);
+        list.CopyResource(dest.as_ref(), back);
+        list.ResourceBarrier(&[from_src]);
+    }
+    HUD_COUNTS[HUD_COPIES].fetch_add(1, Ordering::Relaxed);
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if !ONCE.swap(true, Ordering::Relaxed) {
+        tracing::info!(
+            "frame generation: Streamline HUDLess taken from the back buffer before UI / overlay (title capture was missing or UI planes are separate)"
+        );
+    }
+    Some(dest)
 }
 
 pub(crate) fn presented_for_xefg(shown: &ID3D12Resource) -> Option<Arc<ID3D12Resource>> {
@@ -338,20 +394,32 @@ pub(crate) fn presented_for_xefg(shown: &ID3D12Resource) -> Option<Arc<ID3D12Res
 mod tests {
     use super::*;
 
+    fn reserve_slot(textures: &mut [Option<Arc<usize>>; HUDLESS_SLOTS], id: u64) -> Option<Arc<usize>> {
+        let start = id as usize % HUDLESS_SLOTS;
+        for i in 0..HUDLESS_SLOTS {
+            let idx = (start + i) % HUDLESS_SLOTS;
+            if let Some(texture) = &textures[idx]
+                && Arc::strong_count(texture) == 1
+            {
+                return Some(texture.clone());
+            }
+        }
+        None
+    }
+
     #[test]
     fn a_reserved_hudless_texture_stays_unavailable_until_the_reader_releases_it() {
-        let textures = std::array::from_fn(|slot| Arc::new(slot));
-        let pending = reserve_texture(&textures, 0).unwrap();
-        let held = reserve_texture(&textures, 1).unwrap();
-        let reserved = [
-            reserve_texture(&textures, 2).unwrap(),
-            reserve_texture(&textures, 3).unwrap(),
-        ];
-        assert!(reserve_texture(&textures, 0).is_none());
+        let mut textures = std::array::from_fn(|slot| Some(Arc::new(slot)));
+        let pending = reserve_slot(&mut textures, 0).unwrap();
+        let held = reserve_slot(&mut textures, 1).unwrap();
+        let reserved: Vec<_> = (2..HUDLESS_SLOTS)
+            .map(|id| reserve_slot(&mut textures, id as u64).unwrap())
+            .collect();
+        assert!(reserve_slot(&mut textures, 0).is_none());
         drop(pending);
-        assert_eq!(*reserve_texture(&textures, 1).unwrap(), 0);
+        assert_eq!(*reserve_slot(&mut textures, 1).unwrap(), 0);
         drop(held);
-        assert_eq!(*reserve_texture(&textures, 1).unwrap(), 1);
+        assert_eq!(*reserve_slot(&mut textures, 1).unwrap(), 1);
         drop(reserved);
     }
 }

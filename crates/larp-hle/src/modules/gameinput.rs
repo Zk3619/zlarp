@@ -36,6 +36,8 @@ mod ps5_trigger;
 mod script;
 mod sdl;
 mod stats;
+#[cfg(any(windows, test))]
+mod touchpad;
 mod key_edges;
 
 static KEY_EDGES: key_edges::KeyEdges = key_edges::KeyEdges::new();
@@ -43,6 +45,11 @@ static KEY_EDGES: key_edges::KeyEdges = key_edges::KeyEdges::new();
 /// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
 pub fn playstation_pad_present() -> bool {
     playstation::present()
+}
+
+/// Keep checked map camera hooks available for capacitive touchpad navigation.
+pub(crate) fn playstation_touchpad_map_enabled() -> bool {
+    playstation::touchpad_map_enabled()
 }
 
 /// Before the process ends: stops the motors of native PlayStation pads,

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "larp-perf-attribution@1",
+  "title": "larp performance probe attribution",
+  "description": "Subdivided frame/CPU/GPU/stack attribution written by tools/perf-probe/analyze.py.",
+  "type": "object",
+  "required": [
+    "schema",
+    "tag",
+    "utc",
+    "source",
+    "frames",
+    "cpu",
+    "gpu",
+    "stacks",
+    "checklist",
+    "limits"
+  ],
+  "properties": {
+    "schema": { "const": "larp-perf-attribution@1" },
+    "tag": { "type": "string", "minLength": 1 },
+    "utc": { "type": "string" },
+    "source": { "type": "object" },
+    "frames": { "type": "object" },
+    "cpu": { "type": "object" },
+    "gpu": { "type": "object" },
+    "pipelines": { "type": "object" },
+    "heap_views": { "type": "object" },
+    "card_place": { "type": "object" },
+    "dstorage": { "type": "object" },
+    "stalls": { "type": "object" },
+    "stacks": { "type": "object" },
+    "checklist": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "question", "status", "evidence", "reading"],
+        "properties": {
+          "id": { "type": "string" },
+          "question": { "type": "string" },
+          "status": {
+            "enum": ["observed", "missing", "absent_or_debug_only", "external"]
+          },
+          "evidence": { "type": "object" },
+          "reading": { "type": "string" }
+        }
+      }
+    },
+    "limits": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

@@ -15,6 +15,7 @@ mod canonical;
 mod ownerless;
 mod retained;
 pub(crate) mod stage;
+pub(crate) mod keptsweep;
 #[cfg(test)]
 mod read_tests;
 

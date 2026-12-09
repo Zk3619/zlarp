@@ -1680,7 +1680,8 @@ impl Store {
     /// textures' heaps have the free space the card's budget asks for
     /// (module comment, "The limit"; the bytes dropped whose textures may
     /// not have gone yet count as free). With no budget reported, nothing
-    /// is kept. The card is queried once a frame. The ceiling is enforced
+    /// is kept unless LARP_KEPT_MIPS_MB explicitly sets a ceiling.
+    /// The card is queried once a frame. The ceiling is enforced
     /// at every keep because a frame can release tens of textures.
     fn trim(&mut self) {
         if self.kept.is_empty() {
@@ -1695,12 +1696,15 @@ impl Store {
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let Some(f) = crate::cardmem::figures() else {
-            premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
-            self.limit = 0;
+            premise(KEPT_NO_BUDGET, || {
+                "the system reports no budget for the card's memory: nothing is kept, or up to LARP_KEPT_MIPS_MB if set"
+                    .into()
+            });
+            self.limit = kept_limit(None, kept_cap());
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(f.target(), kept_cap());
+        self.limit = kept_limit(Some(f.target()), kept_cap());
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -1736,11 +1740,30 @@ impl Store {
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         Some(s.bytes)
     }
+
+    /// Drops every unused kept mip texture. Used at the title's frame reset
+    /// so a live upscaler-mode / render-scale change can allocate its larger
+    /// targets without stacking a full mip cache on top of the old and new
+    /// resource sets (card memory overshoot → multi-second GPU stalls).
+    fn empty_kept(&mut self) -> u64 {
+        let frame = crate::frame::current();
+        let mut freed = 0u64;
+        while let Some(bytes) = self.drop_oldest(frame) {
+            freed += bytes;
+        }
+        freed
+    }
 }
 
-/// An explicit launch limit takes precedence over the target-based ceiling.
-fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
-    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+/// An explicit launch limit takes precedence over the target-based ceiling,
+/// with a budget for the card's memory (`target`) or without one (then
+/// nothing is kept unless the limit asks for it).
+fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
+    match (cap, target) {
+        (Some(cap), _) => cap,
+        (None, Some(target)) => (target / 24).clamp(128 << 20, 512 << 20),
+        (None, None) => 0,
+    }
 }
 
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
@@ -1766,11 +1789,19 @@ mod kept_cap_tests {
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(0, None), 128 << 20);
-        assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
-        assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
-        assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
-        assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+        assert_eq!(kept_limit(Some(0), None), 128 << 20);
+        assert_eq!(kept_limit(Some(7680 << 20), None), 320 << 20);
+        assert_eq!(kept_limit(Some(u64::MAX), None), 512 << 20);
+        assert_eq!(kept_limit(Some(7680 << 20), Some(0)), 0);
+        assert_eq!(kept_limit(Some(7680 << 20), Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn with_no_card_budget_only_an_explicit_limit_keeps_anything() {
+        assert_eq!(kept_limit(None, None), 0);
+        // LARP_KEPT_MIPS_MB still takes precedence (#2470 item 7).
+        assert_eq!(kept_limit(None, Some(256 << 20)), 256 << 20);
+        assert_eq!(kept_limit(None, Some(0)), 0);
     }
 
     #[test]
@@ -1784,6 +1815,14 @@ mod kept_cap_tests {
         // Never overflows.
         assert_eq!(parse_kept_cap(Some("18446744073709551615")), Some(1 << 40));
     }
+
+    #[test]
+    fn empty_kept_on_an_empty_store_frees_nothing() {
+        let mut store = super::Store::default();
+        assert_eq!(store.empty_kept(), 0);
+        assert_eq!(store.kept_bytes, 0);
+        assert!(store.kept.is_empty());
+    }
 }
 /// The bytes of the kept textures (`crate::hostmem`'s line), under the
 /// handles' lock.
@@ -1791,10 +1830,26 @@ pub(crate) fn kept_bytes() -> u64 {
     with_mips(|m| m.store.kept_bytes)
 }
 
+/// The kept textures' bytes without waiting on the handles' lock. `None`
+/// when that lock is held, so a background look keeps its last figure.
+pub(crate) fn kept_bytes_now() -> Option<u64> {
+    match MIPS.try_lock() {
+        Ok(g) => g.as_ref().map(|m| m.store.kept_bytes),
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().as_ref().map(|m| m.store.kept_bytes),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// The store's look at the card's memory once a submission
 /// (`Host::mips_send`).
 pub(crate) fn submission() {
     with_mips(|m| m.store.trim());
+}
+
+/// Empties the unused kept-mip cache at the title's frame reset
+/// ([`crate::dlss::resetting`]). Returns how many bytes left the kept side.
+pub(crate) fn empty_kept_for_frame_reset() -> u64 {
+    with_mips(|m| m.store.empty_kept())
 }
 
 /// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
@@ -2599,7 +2654,7 @@ const PREMISE_NAMES: [&str; PREMISES] = [
     "a name found in the store with another description than the change's (the name does not name one texture)",
     "a read made for a change answered from the store",
     "a piece of a found texture detiled again differs from what filled it (LARP_KEPT_CHECK; expected 0)",
-    "no budget reported for the card's memory (nothing is kept)",
+    "no budget reported for the card's memory (only an explicit limit keeps textures)",
 ];
 /// Since the start, in every build.
 static WRONG: [AtomicU64; PREMISES] = [const { AtomicU64::new(0) }; PREMISES];

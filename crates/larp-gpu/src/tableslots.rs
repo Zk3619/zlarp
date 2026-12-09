@@ -82,13 +82,13 @@ fn texture_format_word(handle: u64) -> Option<u32> {
     match crate::descriptor::named(handle) {
         Named::View(View::Shader(resource, desc)) if resource != 0 => desc
             .map(|d| crate::resource::pc_format(d[0]))
-            .or_else(|| crate::resource::view_format(resource)),
+            .or_else(|| crate::resource::view_format(resource as crate::object::This)),
         Named::View(View::Placed(unordered, resource, _)) if !unordered && resource[0] != 1 => {
             Some(crate::resource::pc_format(resource[0]))
         }
         Named::View(View::Unordered(resource, _, desc)) if resource != 0 => desc
             .map(|d| crate::resource::pc_format(d[0]))
-            .or_else(|| crate::resource::view_format(resource)),
+            .or_else(|| crate::resource::view_format(resource as crate::object::This)),
         _ => None,
     }
 }

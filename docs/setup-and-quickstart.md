@@ -12,9 +12,8 @@ To run the game, you need **two things**:
 
 > [!WARNING]
 > **Download a `...-FULL.zip` release package (not "Source code (zip)")!**
-> Running `larp.exe` outside a `Larp\bin\` folder without `shader-replace\` will fail immediately with:
-> `Error: no replacement shaders: none of these folders exists: ...\shader-replace`
-> Download the **`...-FULL.zip`** for your channel from [**Releases**](https://github.com/gamingwithhomie/larp/releases/latest) for a first install, or extract **`...-UPDATE.zip`** over an existing `Larp\` folder to update without losing saves or caches.
+> Keep generated `shader-replace\` and runtime libraries available. Source builds can run in place using the discovery paths described below; an arbitrary copied executable without those files can fail with `Error: no replacement shaders`.
+> Download the **`...-FULL.zip`** for your channel from [**Releases**](https://github.com/Zk3619/zlarp/releases) for a first install, or extract **`...-UPDATE.zip`** over an existing `Larp\` folder to update without losing saves or caches.
 
 Expected `Larp\` folder layout:
 ```text
@@ -50,7 +49,7 @@ Larp\
 Double-click **`configure.cmd`** inside your `Larp\` folder and select your unpacked game directory (the folder containing `game_scarlett_master.exe`). This writes `game-dir.txt`. The packaged launcher reads this file; do not add `game_dir` or the game path to `options.ini`. When invoking `larp.exe` directly, use the game executable argument or `LARP_GAME_DIR` as appropriate.
 
 ### Step 2 — Apply the NVIDIA Shader Heap Fix (NVIDIA GPUs only)
-By default, NVIDIA's D3D12 driver limits the shader heap to **512 MiB**, which causes **`exit -2005270523` (`0x887A0005` Device Removed)** right after the loading screen.
+An unset NVIDIA shader-heap profile normally uses **512 MiB**. Exhausting it can cause **`exit -2005270523` (`0x887A0005` Device Removed)**, but removal has other causes too. Inspect the startup heap report before changing the driver profile; see the crash guide for DRED and device-hung diagnosis.
 
 With the Enhanced `larp.exe`, you **do not** need NVIDIA Profile Inspector. Open **Windows PowerShell as Administrator** and run **one** line (replace the path with your actual `Larp\bin\larp.exe` path):
 
@@ -82,7 +81,7 @@ Since **v1.1.8 (#852)**, `larp.exe` automatically prefers high-performance hardw
 
 > [!NOTE]
 > **Do I always launch via `series-s.cmd` or `series-x.cmd`?**
-> Yes! Do **not** double-click `larp.exe` directly — `series-s.cmd` and `series-x.cmd` set `LARP_CACHE_DIR`, `LARP_DATA_DIR`, `LARP_DLSS_PATH`, and `LARP_FSR_PATH`. You can right-click `series-s.cmd` or `series-x.cmd` and click **Send to > Desktop (create shortcut)** for one-click launching.
+> Use a configured launcher for normal packaged operation. Direct command-line execution is also supported (see below); double-clicking `larp.exe` does not supply the game argument — `series-s.cmd` and `series-x.cmd` set `LARP_CACHE_DIR`, `LARP_DATA_DIR`, `LARP_DLSS_PATH`, and `LARP_FSR_PATH`. You can right-click `series-s.cmd` or `series-x.cmd` and click **Send to > Desktop (create shortcut)** for one-click launching.
 >
 > **Prefer separate one-click launchers for KB+M, Xbox, and PlayStation gamepads?** See [scripts/launchers/README.md](../scripts/launchers/README.md) for pure-ASCII `.bat` templates with matching on-screen prompts (`keys` / `xbox` / `playstation` + DualSense adaptive triggers).
 
@@ -100,13 +99,13 @@ your controller, keyboard, and mouse will immediately work!
 - **Driver updates (v1.1.7+):** Native Windows pipeline caches are automatically scoped by adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`, PR #376), so driver updates safely create a fresh folder without colliding with old blobs. You can delete older driver folders (or the legacy `cache\pipelines\blobs\` folder) to reclaim ~6 GB of disk space.
 - **Move pipeline cache to another drive (#512):** Set `LARP_PIPELINE_CACHE_DIR=D:\larp-pipelines` or add `pipeline_cache_dir = D:\larp-pipelines` in `data\7952987A\settings.ini`.
 - **Faster first compilation on Windows:** Optionally run `scripts/maintenance/2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (included in Windows zips) to exclude `cache\pipelines` from real-time antivirus scans.
-- **Deleting `Larp\cache` never touches your saves** — saves always live in `Larp\data\`.
+- **Cache and saves are separate:** bundled launchers use `Larp\data\`; custom/direct launches use the effective `data_dir`. Inspect `larp.exe config` before moving or removing anything. For a warm-manifest problem, diagnose only that manifest first; do not delete all caches.
 
 ---
 
 ## 4. Migrating Game Saves (Darner / VIctory / FoxHound ↔ Larp)
 
-Saves are **100% compatible** across Darner, VIctory, FoxHound, and Larp because they all use the same Xbox save container format — **as long as you copy BOTH `saves` and `storage` into the exact folder level**:
+These ports use the Xbox save container layout. For migration, keep a backup and copy **both `saves` and `storage` into the exact folder level**; a common layout is not a guarantee for every game build or damaged save:
 
 1. **Close the game completely.**
 2. Open your source save directory:
@@ -134,8 +133,8 @@ Larp does not require an external launcher, but if you want to build and launch 
    ```json
    {
      "id": "larp",
-     "name": "Larp (Enhanced)",
-     "gitUrl": "https://github.com/gamingwithhomie/larp.git",
+     "name": "zlarp",
+     "gitUrl": "https://github.com/Zk3619/zlarp.git",
      "dependencies": [
        { "name": "Git", "wingetId": "Git.Git", "check": "command:git" },
        { "name": "Visual Studio Build Tools (C++)", "wingetId": "Microsoft.VisualStudio.2022.BuildTools", "check": "vsbuildtools" },
@@ -146,11 +145,11 @@ Larp does not require an external launcher, but if you want to build and launch 
      ],
      "exe": "target\\release\\larp.exe",
      "launchArgs": "run \"{gameExe}\" --execute",
-     "notes": "Community Enhanced Larp fork.",
+     "notes": "zlarp; runtime libraries and generated replacement shaders required.",
      "recommended": {}
    }
    ```
-4. Note that when launching outside `Larp\bin\`, you must also point `LARP_SHADER_REPLACE`, `LARP_DLSS_PATH`, and `LARP_FSR_PATH` to the folders from the Larp runtime package.
+4. Configure runtime libraries, data/cache paths and the console profile in the runner environment. See direct launch below. Building this source does not automatically fetch the private runtime submodule or vendor DLLs; package access and setup are separate.
 
 When no stream budget is explicitly configured, cards below 10 GiB dedicated VRAM automatically use one third of the smaller physical VRAM/process budget, aligned to 64 KiB. An 8 GiB card with sufficient process budget therefore gets about 2731 MiB; a configured 2500 MiB remains an explicit choice.
 
@@ -176,3 +175,18 @@ The built-in unlocker retains zlarp's actual adapter/LUID, Ada/Blackwell, model/
 4. **Choose ANR.** In F10 → **Frame generator**, select **ANR**, or set `LARP_FRAME_GENERATOR=anr` or `5`. A missing `anr_fg.dll` is reported in status; ANR is never silently replaced by DLSS or FSR when explicitly named.
 
 LARP clamps the effective multiplier to the cap the provider reports at first present.
+
+## Source Builds and Direct Launch
+
+From a configured Visual Studio C++ shell in the checkout:
+
+```powershell
+cargo build --release -p larp
+.\target\release\larp.exe run 'D:\Game\game_scarlett_master.exe' --console series-s --execute
+```
+
+The build compiles replacements into `target\shader-replace\`. Discovery checks `shader-replace` beside the executable and one/two parent levels, plus the checkout fallback. Source builds can therefore run in place. For a custom target or runtime layout, set `LARP_SHADER_REPLACE` to the **generated DXIL directory**, not `shaders/replace` HLSL sources. Check the searched paths in startup logs.
+
+Provide the runtime's `dlss`, `fsr` and `D3D12` folders as required by the chosen backends, and configure `LARP_DLSS_PATH` / `LARP_FSR_PATH` when they are outside discovery locations. Optional providers require their own complete DLL sets. Use explicit `LARP_CACHE_DIR` / `LARP_DATA_DIR` if reusing an existing install; run `config` in that environment to verify effective paths before migrating saves. See [runtime packaging](../scripts/README.md) for the private `packaging/` submodule and provenance.
+
+In PowerShell, commands beside the current directory need a relative or full executable path: `.\larp.exe nv-profile`, not `larp.exe nv-profile`. Query without elevation; explicit profile writes require an Administrator shell.

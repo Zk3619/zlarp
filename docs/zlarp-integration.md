@@ -1,6 +1,20 @@
 # zlarp 整合说明
 
-## 最新同步：社区 0d5e92c（2026-12-07）
+## DelusionFix 兼容整合（2026-12-08）
+
+对照本地 DelusionFix `v1.7.2` 源码及 [整合评估](delusionfix-integration-assessment-2026-12-08.zh-CN.md) 后，已接入评估 §5.1 的其余低风险项目：AMD wave64 条件分支 16-bit wave sum、默认关闭的 DLSS 网格填充裁剪，以及命令列表的自拷贝跳过、无有效标志时的 DSV 清除跳过和查询输出 checked 范围。wave64 求和依据活动 lane ballot 选择伙伴块内的活动值，缺席块以 `+0` 参与六步半精度加法树；wave32 双半波仍要求完整到达。裁剪只收窄 NGX 收到的 render subrect，`LARP_DLSS_CROP_PADDING=1|on|true` 才开启，不改变标题纹理分配和默认行为。相关实现位于 `crates/larp-shader/src/emit/lower.rs`、`crates/larp-gpu/src/dlss.rs` 与 `crates/larp-gpu/src/list.rs`。
+
+DelusionFix v1.7.2 的 8 GB 显存看护阈值修正未移植：zlarp 当前没有 `memwatch` 模块或对应的显存保留/提示策略，不能只搬阈值而不引入其整套后台采样与预算持有逻辑。DelusionFix README 所列的旧低显存、帧生成、设置和启动修复已在 zlarp 中有自身实现或不同策略，不重复覆盖。
+
+验证：`cargo test -p larp-shader --lib`（63 通过、5 忽略、0 失败）；`cargo test -p larp-gpu --lib`（581 通过、40 忽略、0 失败）。本次未执行真实游戏或 AMD 硬件验证。
+
+## 最新同步：社区 06c7b85（2026-12-08）
+
+已在本地主库拉取社区 main `0d5e92c..06c7b85`，建立 195 条非 merge 提交、162 个变化路径的完整目录。同日继续适配上一轮残留功能组，沿用该快照，本次未再次 fetch。原 29 个部分适配路径已逐项复核：25 个适配、3 个已有覆盖、1 个明确排除 LOD 永久后台轮询策略。另处理 11 个依赖路径后，整体为已适配 111、部分适配 1、已有覆盖 15、保留本地策略 19、待适配 16，不能据此声称全部社区功能已经接入。
+
+除此前 PSO、共享堆、spatial/XMA、LOD/range 和设置编码适配外，本次接入 Streamline 投影/输入/历史及适配器匹配、与本地 extracted queue 相容的 stamped-prefix/提交快路、DRED/能力/多队列排序和 presenter 桥、应用级 MiMalloc/实际分配器诊断、触摸板及稳定输入别名、串行 Raw Input retarget，并修正七种语言的 FG 状态英文副本。保留本地设置事务、集中输入、补帧和 Condvar；备用移动键、flight-claimed、controls 其余布局、GNU ABI 和部分维护内容仍开放。完整工作区测试 1,358 通过、0 失败、63 忽略，diagnostics GPU 测试 589 通过、0 失败、40 忽略，全目标 diagnostics 检查通过；11 个语言目录均为 884 键。范围、取舍和实机验证边界见 [本轮报告](community-main-06c7b85-2026-12-08.md) 与 [逐路径及逐提交目录](community-main-06c7b85-decisions.json)。本轮无 Git 提交或推送；保留并行 DelusionFix 及启动/打包工作。
+
+## 此前同步：社区 0d5e92c（2026-12-07）
 
 已从社区 main 拉取 `eb85fe3..0d5e92c`，按本地 zlarp 模型适配 43 个提交、92 个变更路径。新增内存/复制/翻译优化、Fence 与任务退出修复、实时 DualSense 设置和十语言文案。详情、逐提交取舍、历史差异清单与测试边界见 [本轮报告](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0d5e92c-2026-12-07.md) 和 [逐路径处置](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0d5e92c-decisions.json)。这不表示所有历史 PR 分支或实机性能已经验收。
 
@@ -73,3 +87,10 @@ cargo test --workspace --lib --bins
 ## 继续同步上游
 
 后续更新应先记录两个本地仓库的新提交，再分别比较来源引用与新快照。优先按功能审查输入、补帧和分辨率代码，这些部分有不同的状态模型和互斥钩子，不宜直接覆盖。完成适配后执行上面的检查和测试。
+
+
+## 2026-12-08：06c7b85 剩余 17 路径续整合
+
+在本地主库继续处理原 16 个待适配路径和 1 个输入部分适配路径：16 个完成兼容适配，`settings/file.rs` 确认已有覆盖。固定区间全部 162 路径现为 127 个适配、16 个已有覆盖、19 个明确本地策略排除，待适配/部分适配路径均为 0。保留本地输入布局、稳定键与事务、前台窗口和集中光标模型；GNU ABI 源码/检查脚本已接入，GNU 工具链检查及实机验收未完成。历史 342 路径目录不代表全部历史差异已整合。
+
+本次工作区测试 1,368 通过、0 失败、63 忽略，HLE 378 通过，PR 分组 18 项通过，diagnostics 全目标检查通过；当前树含保留的并行工作，不将测试数量增量全部归于本轮。未 fetch、提交或推送。详情及验证边界见 [整合记录](community-main-06c7b85-2026-12-08.md) 和 [逐路径清单](community-main-06c7b85-decisions.json)。

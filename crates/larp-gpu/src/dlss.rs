@@ -192,6 +192,79 @@ pub fn ask_scale(scale: f64) {
     ASKED_SCALE.store((scale as f32).to_bits(), Relaxed);
 }
 
+/// While Streamline FG ran we temporarily replaced OWN with DLSS Quality so
+/// FG tags a lower render/depth/MV footprint (debug-962435: OWN@4K Present
+/// ~46ms / ~20 native; Off Present ~22ms / ~35 native).
+static FG_OWN_PROMOTED: AtomicBool = AtomicBool::new(false);
+static FG_OWN_SAVED_UPSCALER: AtomicU32 = AtomicU32::new(OWN);
+static FG_OWN_SAVED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
+
+fn fg_own_promote_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    // Opt-in only: auto DLSS while FG is on changes the picture without a
+    // menu change. Set LARP_FG_OWN_DLSS=1 to trade OWN sharpness for lower
+    // Streamline Present tax at 4K (OWN@4K Present ~46ms vs ~22ms Off).
+    *ON.get_or_init(|| {
+        std::env::var("LARP_FG_OWN_DLSS")
+            .map(|v| matches!(v.trim(), "1" | "true" | "on" | "yes"))
+            .unwrap_or(false)
+    })
+}
+
+/// Opt-in (`LARP_FG_OWN_DLSS=1`): Streamline FG on + title OWN → DLSS Quality
+/// until FG turns off, so FG tags a lower render/depth/MV footprint.
+pub(crate) fn promote_for_streamline_fg() {
+    if !fg_own_promote_enabled() || !ready(DLSS) {
+        return;
+    }
+    if upscaler() != OWN {
+        return;
+    }
+    if FG_OWN_PROMOTED.swap(true, Relaxed) {
+        return;
+    }
+    FG_OWN_SAVED_UPSCALER.store(ASKED_UPSCALER.load(Relaxed), Relaxed);
+    FG_OWN_SAVED_SCALE.store(ASKED_SCALE.load(Relaxed), Relaxed);
+    ASKED_UPSCALER.store(DLSS, Relaxed);
+    // Menu "quality" ≈ 0.667 of output; FG then runs on ~1440p colour at 4K.
+    ASKED_SCALE.store((0.667_f32).to_bits(), Relaxed);
+    request_frame_reset();
+    tracing::info!(
+        "upscaler: LARP_FG_OWN_DLSS=1 — temporarily using DLSS Quality while Streamline FG is on"
+    );
+    // #region agent log
+    crate::agent_dbg::log(
+        "A,D",
+        "dlss.rs:promote_for_streamline_fg",
+        "OWN promoted to DLSS Quality for FG",
+        "{\"from\":\"OWN\",\"to\":\"DLSS\",\"scale\":0.667}",
+    );
+    // #endregion
+}
+
+/// Restores the upscaler ask saved by [`promote_for_streamline_fg`].
+pub(crate) fn restore_after_streamline_fg() {
+    if !FG_OWN_PROMOTED.swap(false, Relaxed) {
+        return;
+    }
+    ASKED_UPSCALER.store(FG_OWN_SAVED_UPSCALER.load(Relaxed), Relaxed);
+    ASKED_SCALE.store(FG_OWN_SAVED_SCALE.load(Relaxed), Relaxed);
+    request_frame_reset();
+    tracing::info!("upscaler: Streamline FG off — restored previous upscaler ask");
+    // #region agent log
+    crate::agent_dbg::log(
+        "A,D",
+        "dlss.rs:restore_after_streamline_fg",
+        "restored upscaler after FG Off",
+        &format!(
+            "{{\"upscaler\":{},\"scale_bits\":{}}}",
+            FG_OWN_SAVED_UPSCALER.load(Relaxed),
+            FG_OWN_SAVED_SCALE.load(Relaxed)
+        ),
+    );
+    // #endregion
+}
+
 /// The title's frame reset is hooked ([`resetting`] is called from it) and
 /// its request is the byte at `request`.
 pub fn reset_hooked(request: usize) {
@@ -351,16 +424,99 @@ pub(crate) fn on() -> bool {
 
 /// The title's frame reset is about to set its output and render size, the
 /// first thing it makes again: what is asked is taken from here on.
+///
+/// Before the title remakes render targets / upscaler contexts, free the
+/// unused kept-mip cache and (unless `LARP_RESET_SETTLE=0`) drain in-flight
+/// GPU work. Mid-session switches to a larger scale — especially DLSS
+/// `native` at 4K — otherwise keep the old and new resource sets resident
+/// together, push card use over the DXGI budget, and collapse to a few FPS
+/// until restart.
 pub fn resetting() {
     crate::slotfree::frame_reset();
+    let before_mb = card_used_mb();
+    let freed_mips = crate::mips::empty_kept_for_frame_reset();
+    let settle_ms = reset_settle_ms();
+    crate::shadow::let_go_idle();
+    let after_mb = card_used_mb();
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
+    let scale = f32::from_bits(asked as u32);
     if was != asked {
         tracing::info!(
             upscaler = name(upscaler_of(asked)),
-            scale = f32::from_bits(asked as u32),
+            scale,
+            before_mb,
+            after_mb,
+            freed_mips_mb = freed_mips >> 20,
+            settle_ms,
             "upscaler: the settings' choice taken at the title's frame reset"
         );
+        if scale >= 0.98 {
+            tracing::info!(
+                scale,
+                "upscaler: native / DLAA keeps full output resolution; at 4K this needs much more card \
+                 memory than Performance/Quality — if FPS collapses, restart after the change or pick a \
+                 lower upscaler mode"
+            );
+        }
+    } else if freed_mips != 0 || settle_ms > 0.0 {
+        tracing::info!(
+            before_mb,
+            after_mb,
+            freed_mips_mb = freed_mips >> 20,
+            settle_ms,
+            "upscaler: frame reset prepared card memory before rebuild"
+        );
+    }
+}
+
+fn card_used_mb() -> u64 {
+    crate::cardmem::figures().map_or(0, |f| f.used >> 20)
+}
+
+/// Drain late-submitted GPU work before the title's reset allocates again.
+/// On by default; `LARP_RESET_SETTLE=0` / `off` / `false` / `no` skips it.
+fn reset_settle_ms() -> f64 {
+    if !reset_settle_enabled() {
+        return 0.0;
+    }
+    let started = std::time::Instant::now();
+    crate::host::settle_for_suspend();
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+fn reset_settle_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_reset_settle(std::env::var("LARP_RESET_SETTLE").ok().as_deref()))
+}
+
+fn parse_reset_settle(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        None | Some("") => true,
+        Some(v) if matches!(v, "0" | "off" | "false" | "no") => false,
+        Some(v) if matches!(v, "1" | "on" | "true" | "yes") => true,
+        Some(v) => {
+            tracing::warn!(value = v, "LARP_RESET_SETTLE: unknown value; leaving settle on");
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod reset_settle_tests {
+    use super::parse_reset_settle;
+
+    #[test]
+    fn reset_settle_defaults_on_and_honours_off_spellings() {
+        assert!(parse_reset_settle(None));
+        assert!(parse_reset_settle(Some("")));
+        assert!(parse_reset_settle(Some("1")));
+        assert!(parse_reset_settle(Some("on")));
+        assert!(!parse_reset_settle(Some("0")));
+        assert!(!parse_reset_settle(Some("off")));
+        assert!(!parse_reset_settle(Some("false")));
+        assert!(!parse_reset_settle(Some("no")));
+        assert!(parse_reset_settle(Some("maybe")));
     }
 }
 
@@ -430,6 +586,41 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
         lines.min(output / GRID).max(1) * GRID
     };
     (side(width), side(height))
+}
+
+/// Whether NGX should receive the drawn part of the grid-sized render target,
+/// excluding up to one grid row/column of aspect-ratio padding. Disabled by
+/// default because titles and driver paths may rely on the full allocation.
+fn crop_padding() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_DLSS_CROP_PADDING")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+    })
+}
+
+/// Remove grid rounding that extends the render size past the output aspect.
+/// Only crop a whole-pixel size within one grid step of the allocation.
+fn crop_grid_padding(render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
+    let [rw, rh] = render.map(u64::from);
+    let [ow, oh] = output.map(u64::from);
+    if rw == 0 || rh == 0 || ow == 0 || oh == 0 {
+        return render;
+    }
+    let padding = |side: u64, exact: u64, of: u64| {
+        let fits = exact.is_multiple_of(of)
+            && exact / of > 0
+            && side > exact / of
+            && side - exact / of <= GRID as u64;
+        fits.then(|| (exact / of) as u32)
+    };
+    if let Some(height) = padding(rh, rw * oh, ow) {
+        return [render[0], height];
+    }
+    if let Some(width) = padding(rw, rh * ow, oh) {
+        return [width, render[1]];
+    }
+    render
 }
 
 /// Output snapped to [`GRID`] without downscaling — used for OWN+FG passthrough.
@@ -1051,27 +1242,40 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
 /// `auto`), else M.
 fn preset() -> u32 {
     match std::env::var("LARP_DLSS_PRESET") {
-        Ok(v) => parse_preset_value(&v),
+        Ok(v) => parse_preset(&v).unwrap_or_else(|value| {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    "LARP_DLSS_PRESET=\"{value}\" is not A to O, 0 to 15, default or auto: preset M is asked"
+                );
+            });
+            PRESET_M
+        }),
         Err(_) => PRESET_M,
     }
 }
 
-/// Parses a `LARP_DLSS_PRESET` value (letter A–O, decimal, `default`, or
+/// Parses a `LARP_DLSS_PRESET` value (letter A–O, 0–15, `default`, or
 /// `auto`). Unknown → M. `auto` stays as [`PRESET_AUTO`] so [`preset_for`]
 /// can follow the quality mode (#3452).
 pub(crate) fn parse_preset_value(v: &str) -> u32 {
+    parse_preset(v).unwrap_or(PRESET_M)
+}
+
+fn parse_preset(v: &str) -> Result<u32, &str> {
     let v = v.trim();
     if v.is_empty() {
-        return PRESET_M;
+        return Ok(PRESET_M);
     }
     match v.to_ascii_lowercase().as_str() {
-        "auto" => PRESET_AUTO,
-        "default" => 0,
+        "auto" => Ok(PRESET_AUTO),
+        "default" => Ok(0),
         _ => match v.parse::<u32>() {
-            Ok(n) => n,
+            Ok(n @ 0..=15) => Ok(n),
+            Ok(_) => Err(v),
             Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                _ => PRESET_M,
+                [c @ b'A'..=b'O'] => Ok(u32::from(c - b'A') + 1),
+                _ => Err(v),
             },
         },
     }
@@ -1992,6 +2196,25 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         FAILED.fetch_add(1, Relaxed);
         return FFX_ERROR;
     };
+    // This changes only the NGX render subrect. It stays off by default so
+    // the title's full grid-sized render allocation remains the default.
+    let title_render = render;
+    let render = if crop_padding() {
+        crop_grid_padding(render, upscale)
+    } else {
+        render
+    };
+    if render != title_render {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                title = format_args!("{}x{}", title_render[0], title_render[1]),
+                render = format_args!("{}x{}", render[0], render[1]),
+                output = format_args!("{}x{}", upscale[0], upscale[1]),
+                "DLSS: cropping grid padding past the output aspect (said once)"
+            );
+        }
+    }
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
     let mut code = FFX_ERROR;
     let mut ran = false;
@@ -2249,7 +2472,7 @@ fn dispatch_passthrough(
 
 #[cfg(test)]
 mod tests {
-    use super::{GRID, History, full_grid_size, parse_negate_jitter};
+    use super::{GRID, History, crop_grid_padding, full_grid_size, parse_negate_jitter};
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
@@ -2264,6 +2487,20 @@ mod tests {
     }
 
     #[test]
+    fn crop_padding_only_removes_grid_rounding_beyond_output_aspect() {
+        assert_eq!(crop_grid_padding([1920, 1088], [3840, 2160]), [1920, 1080]);
+        assert_eq!(crop_grid_padding([1536, 656], [2560, 1080]), [1536, 648]);
+        assert_eq!(crop_grid_padding([1936, 1080], [3840, 2160]), [1920, 1080]);
+        assert_eq!(crop_grid_padding([1920, 1080], [3840, 2160]), [1920, 1080]);
+        assert_eq!(crop_grid_padding([1712, 960], [2560, 1440]), [1712, 960]);
+        assert_eq!(crop_grid_padding([1000, 576], [2560, 1440]), [1000, 576]);
+        assert_eq!(crop_grid_padding([1920, 1200], [3840, 2160]), [1920, 1200]);
+        assert_eq!(crop_grid_padding([1920, 1072], [3840, 2160]), [1920, 1072]);
+        assert_eq!(crop_grid_padding([0, 1088], [3840, 2160]), [0, 1088]);
+        assert_eq!(crop_grid_padding([1920, 1088], [0, 0]), [1920, 1088]);
+    }
+
+    #[test]
     fn parse_preset_accepts_letters_and_numbers() {
         use super::{PRESET_M, parse_preset_value};
         assert_eq!(parse_preset_value("M"), 13);
@@ -2274,6 +2511,14 @@ mod tests {
         assert_eq!(parse_preset_value(""), PRESET_M);
         assert_eq!(parse_preset_value("auto"), 255);
         assert_eq!(parse_preset_value(" DEFAULT "), 0);
+        assert_eq!(parse_preset_value("0"), 0);
+        // Numeric 255 is not an NGX preset; only the explicit local `auto`
+        // keyword denotes the internal quality-mode sentinel.
+        for invalid in ["16", "99", "255", "4294967295", "-1", "1.5", "KL"] {
+            assert_eq!(parse_preset_value(invalid), PRESET_M, "{invalid}");
+            assert_eq!(super::parse_preset(invalid), Err(invalid));
+        }
+        assert_eq!(super::parse_preset(" z "), Err("z"));
     }
 
     #[test]

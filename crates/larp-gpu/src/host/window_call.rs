@@ -31,6 +31,12 @@ impl<T> Pending<T> {
             Err(error) => Err(error),
         }
     }
+
+    /// Block until the worker finishes. Used instead of dropping a native
+    /// Present when the previous DXGI Present (Streamline FG) overruns a frame.
+    pub(super) fn wait(self) -> Result<T, mpsc::RecvError> {
+        self.result.recv()
+    }
 }
 impl<T> Drop for Pending<T> {
     fn drop(&mut self) {

@@ -328,6 +328,8 @@ pub const SETTINGS: &[Setting] = &[
             c("zh-TW", 6.0),
             c("es", 7.0),
             c("pt-BR", 8.0),
+            c("ru", 9.0),
+            c("it", 10.0),
         ],
         when: When::Now,
         env: Some("LARP_LANGUAGE"),
@@ -402,7 +404,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (anti-aliasing alone), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
+        about: "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (DLAA / anti-aliasing alone — full output resolution, heavy at 4K), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels. Prefer changing this before play; a live jump to native at 4K can briefly overshoot card memory.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),

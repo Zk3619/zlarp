@@ -1,0 +1,4237 @@
+{
+  "date": "2026-12-08",
+  "authoritative_repository": "E:\\Sources\\gta6\\larp\\zlarp",
+  "local_base": "24c709adbbb9394de1c9be84123a222f646e1fe1",
+  "previous_community_base": "0d5e92c06a7fc1be570585f40814d51d4bb549f2",
+  "community_tip": "06c7b8573e2062678a3f8ee3e463ee9abffc2d48",
+  "source_url": "https://github.com/larpcity/larp.git",
+  "non_merge_commits": 195,
+  "coverage": "All 162 interval paths have explicit source dispositions: 127 adapted, 16 already-covered, 19 local-policy exclusions; 0 pending/partial source paths. This does not claim complete historical 342-path integration, community behavior equivalence for exclusions, GNU compilation or runtime/performance acceptance.",
+  "counts": {
+    "local-policy": 19,
+    "adapted": 127,
+    "already-covered": 16,
+    "pending": 0,
+    "partial": 0
+  },
+  "paths": [
+    {
+      "path": ".github/CODEOWNERS",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/config.yml",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": ".github/PULL_REQUEST_TEMPLATE.md",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": ".github/tests/pr-guardrails-cache.test.cjs",
+      "three_way_result": "new",
+      "disposition": "local-policy",
+      "reason": "保留 zlarp CI/仓库权限与治理策略；不整体移植社区 issue/PR 自动化。"
+    },
+    {
+      "path": ".github/workflows/anti-malware-comments.yml",
+      "three_way_result": "new",
+      "disposition": "local-policy",
+      "reason": "保留 zlarp CI/仓库权限与治理策略；不整体移植社区 issue/PR 自动化。"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "three_way_result": "conflict",
+      "disposition": "local-policy",
+      "reason": "保留 zlarp CI/仓库权限与治理策略；不整体移植社区 issue/PR 自动化。"
+    },
+    {
+      "path": ".github/workflows/issue-triage.yml",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": ".github/workflows/pr-group-related.yml",
+      "three_way_result": "new",
+      "disposition": "local-policy",
+      "reason": "保留 zlarp CI/仓库权限与治理策略；不整体移植社区 issue/PR 自动化。"
+    },
+    {
+      "path": ".github/workflows/pr-guardrails.yml",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": ".github/workflows/radicle-mirror.yml",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "AGENTS.md",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "Cargo.lock",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "锁定 MiMalloc 及依赖，应用级分配器与 diagnostics 配置完成验证。"
+    },
+    {
+      "path": "Cargo.toml",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "增加 mimalloc 0.1.52 workspace 依赖，关闭默认 features。"
+    },
+    {
+      "path": "README.md",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "按本地品牌和实际功能适配十一语言、源码启动、配置路径与固定快照整合范围；历史验证日期保留，不把社区发布说明作为本地实测承诺。"
+    },
+    {
+      "path": "apps/larp/Cargo.toml",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "应用依赖 mimalloc；diagnostics 转发 GPU 统计配置，唯一全局分配器在应用入口。"
+    },
+    {
+      "path": "apps/larp/build.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "apps/larp/build_support/shader_sources.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "apps/larp/src/advisor.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "NVIDIA heap 结果由启动入口查询一次并传入；保留本地多语言提示和 SMBIOS u32 溢出保护。"
+    },
+    {
+      "path": "apps/larp/src/agility.rs",
+      "three_way_result": "identical",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "apps/larp/src/copyback.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "复制失败 abort 前写入本地 crash 日志，保留现有 tracing/错误路径。"
+    },
+    {
+      "path": "apps/larp/src/hooks.rs",
+      "three_way_result": "conflict",
+      "disposition": "local-policy",
+      "reason": "range/spatial 安装与 LOD 规格已接入；LOD 保留 object_detail_distance 实时回调，明确排除社区 hook 失败时永久每 500ms 写入的游离后台线程，未声明具备该回退行为。"
+    },
+    {
+      "path": "apps/larp/src/host_name.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "捕获真实可执行文件名后再建立兼容别名；保留本地别名恢复和 loader lock。"
+    },
+    {
+      "path": "apps/larp/src/main.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "接入应用唯一全局 MiMalloc，diagnostics 通过 Counting 包装实际分配器；补齐游戏路径文件/目录诊断及回归，保留本地品牌与入口检查。"
+    },
+    {
+      "path": "apps/larp/src/mods.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间 ViceHook 同目录 ASI 加载/去重/失败回退已覆盖并有回归；保留本地 MFG、sm86、winmm 行为。"
+    },
+    {
+      "path": "apps/larp/src/nvprofile.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "缓存实际可执行文件 basename，查询/CLI 使用同一身份；保留本地错误翻译与参数校验。"
+    },
+    {
+      "path": "apps/larp/src/run.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "区间 Arc 映像、共享 heap、watchdog 生命周期、loader RAII、spatial/range 安装已适配；LOD 永久轮询排除项单独记于 hooks.rs。"
+    },
+    {
+      "path": "apps/larp/src/translate.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "apps/larp/src/ziplogs.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "接入 ZIP32 长度/偏移/目录/条目数校验、create_new 防覆盖与竞争重试、实际 USERPROFILE 完整路径脱敏；保留 play.err、UTF-16、同名日志及本地多语言提示。"
+    },
+    {
+      "path": "apps/larp/tests/shader_sources.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-core/src/config.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-core/src/i18n.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-core/src/policy.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-formats/src/gfx.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "接入 movie/sprite 截断 tag 与非法起止范围防护及回归；volume depth-slice 检查位于 texture.rs。"
+    },
+    {
+      "path": "crates/larp-formats/src/texture.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-formats/src/xma.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-formats/tests/detile_bench.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-game/src/hooks.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "CapacityRange、LOD、spatial 的结构、常量和字段按本地 hook 校验与安装适配；保留本地地址/构建保护。"
+    },
+    {
+      "path": "crates/larp-game/src/settings.rs",
+      "three_way_result": "conflict",
+      "disposition": "already-covered",
+      "reason": "逐 hunk 复核，区间末态变化已被本地覆盖，三方预览无新增变化；不能把其他文件的 controls 路径差异算成本路径未完成。"
+    },
+    {
+      "path": "crates/larp-gpu/d3d12ma/shim.cpp",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "allocation_info helper 适配 MSVC 聚合返回与 Windows GNU DirectX-Headers 显式返回缓冲 ABI，两处生产调用共用；MSVC 工作区验证通过，GNU 工具链实编译仍待执行。"
+    },
+    {
+      "path": "crates/larp-gpu/src/allocators.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：诊断改为统计实际跳过的 untouched 列表，保留本地 allocator 容量及回收模型。"
+    },
+    {
+      "path": "crates/larp-gpu/src/barriers.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/bufobj.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/bvh.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/capture.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "接入 packed 16-bit BGR 输出、行 pitch/不透明 alpha 回归，并在 probe 复制前校验格式/2D/sample1/最小尺寸。"
+    },
+    {
+      "path": "crates/larp-gpu/src/cardzones.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：空列表跳过时清理 GPU timestamp zones；有 query/open query/barrier/deferred work/named对象或PIX的列表不省略。"
+    },
+    {
+      "path": "crates/larp-gpu/src/copyback.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/copyback/buffers.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/copyback/readbacks.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/copyback/readbacks/tests.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/copystat.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "Counting 泛型包装实际分配器；realloc 在调用前移除旧大块记录、失败恢复，覆盖地址复用与失败回归。"
+    },
+    {
+      "path": "crates/larp-gpu/src/descriptor/host.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "零元素 SRV/UAV 保持空视图并仅 debug 一次，不增加错误计数；sampler 类型防护本地已覆盖，保留 canonical key/generation/retained；接入相关回归和隔离进程 GPU 测试。"
+    },
+    {
+      "path": "crates/larp-gpu/src/dlss.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间预设能力探测、数字预设回退 M 及回归已接入；保留本地 auto=255/default=0 和 NR 设置。"
+    },
+    {
+      "path": "crates/larp-gpu/src/dlssfg.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "适配有限/无限 LH 投影与逆矩阵、输入/MV/抖动/尺寸有效性、消费提交输入及历史重置；保留本地归一化运动矢量、NR/ANR/MFG/XeFG 分支。"
+    },
+    {
+      "path": "crates/larp-gpu/src/draw.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/fence.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/frame.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：next_tick 在同一次时钟锁内返回 interval，等待诊断使用同一快照，消除二次锁和不一致读取。"
+    },
+    {
+      "path": "crates/larp-gpu/src/host.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "接入 presenter 消息桥、必要 barycentric/mesh/SM6.6 能力门槛、适配器路径回退、DRED 48 位符号扩展、tile unmap 多队列排序；execute_own/present 快路与清扫已结合本地 fence/Touch/在途持有模型适配。"
+    },
+    {
+      "path": "crates/larp-gpu/src/lib.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "适配 registering/stamped prefix、pre-STARTED 与 idle 门槛、可重入 guard、连续完成及 unwind 清理；保留 extracted Queue.take_ready 与异步 reaper，诊断 Counting 导出并移除库内全局分配器。"
+    },
+    {
+      "path": "crates/larp-gpu/src/list.rs",
+      "three_way_result": "clean",
+      "disposition": "already-covered",
+      "reason": "逐 hunk 复核，当前区间列表变化已覆盖，三方预览无新增变化；完整提交协议在 lib.rs/host.rs 单独适配，不据该跨文件问题保留本路径 partial。"
+    },
+    {
+      "path": "crates/larp-gpu/src/mips.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "无显存预算时显式 LARP_KEPT_MIPS_MB 仍生效；同时无预算/显式上限时禁用保留缓存，保留本地退休模型。"
+    },
+    {
+      "path": "crates/larp-gpu/src/ownedslab.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "续整合：≤1 MiB 小缓冲使用16 MiB零化共享堆，64 KiB对齐、范围不复用、kept/live增长受限；alias pool优先、失败回退 committed。记账和heap引用通过资源私有COM lease随实际资源释放，保留本地退休模型；含长期 churn、失败和COM持有回归。"
+    },
+    {
+      "path": "crates/larp-gpu/src/perf_flags.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：LARP_OPT_SKIP_UNTOUCHED_LISTS 明确 opt-in，默认关闭；空值/关闭词/未知词均不启用，保留其他既有性能开关默认值。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "续整合：接入 warm manifest（构建/翻译/驱动/运行库/环境/静态 sampler/实际加载的替换着色器共同定身份）、磁盘 blob 存在校验、verify/off 模式；实际绘制仍创建 PSO，动态 sampler 不持久化。保留本地有界常驻与配置。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/blobs.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：接入无持久目录时的有界 RAM blob 留存（默认1024 MiB，0关闭）、磁盘条目查询、队列峰值与回归，保留 adapter/driver/PIX 分区及拒绝重试。硬件测试仍按要求忽略。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/blobs/hardware_test.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：接入无持久目录时的有界 RAM blob 留存（默认1024 MiB，0关闭）、磁盘条目查询、队列峰值与回归，保留 adapter/driver/PIX 分区及拒绝重试。硬件测试仍按要求忽略。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/blobs/tests.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "续整合：接入无持久目录时的有界 RAM blob 留存（默认1024 MiB，0关闭）、磁盘条目查询、队列峰值与回归，保留 adapter/driver/PIX 分区及拒绝重试。硬件测试仍按要求忽略。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/created.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "续整合：seeded catalog 共用一次读取并借用 root/shader 字节，首次追加前校验磁盘指纹以发现外部编辑；保留本地4096项 draw history、恢复/重试与换行保护。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/created/retry_tests.rs",
+      "three_way_result": "clean",
+      "disposition": "already-covered",
+      "reason": "续整合复核：本地已有同名的 quad 跨重启追加、半行失败重试、新建/空文件三项等价回归，避免再次追加重复测试；本轮未修改此测试文件。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/host.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：每个宿主设备缓存根签名/Device2，借用着色器描述，并接入 host state 身份；保留本地 input offset 饱和算术与跨 slot 检查。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/host/tests.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：每个宿主设备缓存根签名/Device2，借用着色器描述，并接入 host state 身份；保留本地 input offset 饱和算术与跨 slot 检查。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/make.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "续整合：warm_or_make 失败可重试，绘制不会被 warm skip；maker 线程编号/CAS 清除、持锁 boost、防优先级反转和 worker HANDLE RAII；保留本地 Condvar、BUSY、burst 退场、RAM/commit 限制与 Wine 栈，不直接采用社区线程数量策略。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/manifest.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "续整合：接入 warm manifest（构建/翻译/驱动/运行库/环境/静态 sampler/实际加载的替换着色器共同定身份）、磁盘 blob 存在校验、verify/off 模式；实际绘制仍创建 PSO，动态 sampler 不持久化。保留本地有界常驻与配置。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pipeline/samplers.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "续整合：记录 sampler 运行时分配身份，只有稳定、已 primed 的布局进入 warm manifest；回退/动态布局不持久化。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pix.rs",
+      "three_way_result": "upstream-deleted",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pix/events.rs",
+      "three_way_result": "identical",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pix/format.rs",
+      "three_way_result": "identical",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pix/mod.rs",
+      "three_way_result": "identical",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-gpu/src/pix/wire.rs",
+      "three_way_result": "identical",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-gpu/src/query.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：空列表跳过时清理 GPU timestamp zones；有 query/open query/barrier/deferred work/named对象或PIX的列表不省略。"
+    },
+    {
+      "path": "crates/larp-gpu/src/queue.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/resource.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/rt.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-gpu/src/shader_replace.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "续整合：保留离线检查不创建 D3D12；替换目录及已加载字节/接口/binding/heap/wide/od 参与 manifest 身份，防止加载后文件变化使预热误命中，补充身份回归。"
+    },
+    {
+      "path": "crates/larp-gpu/src/shadow.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "续整合：≤1 MiB 小缓冲使用16 MiB零化共享堆，64 KiB对齐、范围不复用、kept/live增长受限；alias pool优先、失败回退 committed。记账和heap引用通过资源私有COM lease随实际资源释放，保留本地退休模型；含长期 churn、失败和COM持有回归。"
+    },
+    {
+      "path": "crates/larp-gpu/src/slfg.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "按实际宿主设备 LUID 检查 Streamline 适配器一致性，失败关闭并保留原因；尺寸变化、输入缺失、关闭及 resize 清理 tag/历史。"
+    },
+    {
+      "path": "crates/larp-gpu/src/sparse.rs",
+      "three_way_result": "identical",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-gpu/tests/check-d3d12ma-gnu.sh",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "接入 LLVM-MinGW 自带头文件及显式 DirectX-Headers 双重语法检查和成员函数签名断言；本机无所需 bash/clang，脚本未执行。"
+    },
+    {
+      "path": "crates/larp-hle/src/inputnames.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "接入 VK、鼠标和手柄/触摸板/轴别名，首个名称为稳定 canonical、大小写不敏感，补齐解析回归。"
+    },
+    {
+      "path": "crates/larp-hle/src/lib.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "接入 inputnames 导出与依赖注册，保留本地模块、输入与设置实现。"
+    },
+    {
+      "path": "crates/larp-hle/src/mapmouse.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "触摸板地图拖动/缩放接入既有 map/BASE/CURSOR_ACTIVE/ZOOM_OK 门槛，检查有限值和边界并保留本地 HUD 活动策略。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/apu.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/audio.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "续整合：flowgraph shape 缺失按地址去重警告并在释放时清除；XMA解码线程spawn失败保留None，绝不唤醒当前线程，DIRTY仅在解码线程存在时发布。保留本地audio state/carry/post。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/dsp.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/dstorage.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/dstorage/submit_bench.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/files.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/gameinput.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "接入 touchpad 依赖、状态填充时脉冲到期处理与菜单切换清理；保留集中输入路由。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "补齐 controls 候选路径去重与 settings 同级候选、空标量忽略而显式空动作解除绑定、BOM 保存、飞行已占用镜头键及提示过滤、捕获成功后再消费首击/清除重试标志、销毁释放。备用移动及别名由本地集中路由覆盖，短按 100ms 过期和失焦清理由现有 taps/Hub 回归覆盖。保留本地三布局、两绑定槽、profile/事务、前台 HWND 所有权和集中光标管理；不移植社区默认键位迁移及线程 ShowCursor 计数模型，不声称其跨线程捕获模型等价。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/gameinput/playstation.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "接入 DS/DS4 USB/BT 两指报告与原生点击映射、超时/断连清理；保留本地 haptics/触发器与传输布局保护。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/gameinput/sdl.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "SDL 触摸板点击映射为 VIEW，补齐按钮映射回归；不声称 SDL 提供原生电容手势。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/gameinput/touchpad.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "接入 off/map/full/split，有限队列、双指地图缩放、方向脉冲、物理点击分区锁存；菜单/地图切换清理并等待抬指，补齐报告边界及状态切换回归。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/lifecycle.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "presenter HWND 消息接入本地生命周期与销毁路径，保留本地 IME、窗口和输入处理。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/media.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/xasync.rs",
+      "three_way_result": "identical",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/xgamesave.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-hle/src/modules/xmem.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-hle/src/mousehook.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "接入 mouse-look after stub 丢失返回地址时的 crash 日志诊断，保留本地钩子行为。"
+    },
+    {
+      "path": "crates/larp-hle/src/settings.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间编码、语言、presenter 与 LOD 变化已结合本地实时回调和事务接入；本路径区间没有 controls_paths hunk，不以其他文件的新布局倒推本路径未完成。"
+    },
+    {
+      "path": "crates/larp-hle/src/settings/extra.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "controls 菜单复用本地 LiveStore 的解析、稳定键及保存事务，避免独立写入覆盖 profile/备份；补齐默认 512 MiB/配置 heap 文案与 PowerShell 显式相对可执行路径及回归。"
+    },
+    {
+      "path": "crates/larp-hle/src/settings/file.rs",
+      "three_way_result": "conflict",
+      "disposition": "already-covered",
+      "reason": "区间仅新增 renamed_key 读取/保存规范化和旧键往返测试；当前本地实现及测试已覆盖，不重复改写，保留严格编码和保存事务。"
+    },
+    {
+      "path": "crates/larp-hle/src/settings/look.rs",
+      "three_way_result": "already-covered",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-hle/src/settings/menu.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "接入菜单 held 状态修正；社区 reset 到 Classic 的二布局逻辑不覆盖本地 FPS/Standard/Classic 三布局及稳定编号，语言和即时设置处理保留。"
+    },
+    {
+      "path": "crates/larp-hle/src/settings/share.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "社区品牌与更名键适配本地稳定 canonical key/别名，保留逐键冲突检测、损坏编码拒绝、原始字节回滚及多文件事务；旧键碰撞由本地导入回归覆盖。"
+    },
+    {
+      "path": "crates/larp-hle/src/spatial_fallback.rs",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "续整合：按游戏hash/prologue安装spatial初始化fallback；仅失败时枚举并排序可用端点、检查格式/对象数、最终尝试stereo。COM资源按实际所有权释放，失败/unwind恢复force字节；实机端点验收仍开放。"
+    },
+    {
+      "path": "crates/larp-hle/src/vehicle.rs",
+      "three_way_result": "clean",
+      "disposition": "already-covered",
+      "reason": "区间只有丢失返回地址诊断且已覆盖，三方预览无新增变化；flight-claimed 的未移植范围属于 gameinput/mouse.rs。"
+    },
+    {
+      "path": "crates/larp-loader/src/crash.rs",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "clwb_loop 使用 wrapping_mul 并回归；异常 metadata/null 防护已有本地覆盖。"
+    },
+    {
+      "path": "crates/larp-loader/src/detour.rs",
+      "three_way_result": "identical",
+      "disposition": "already-covered",
+      "reason": "拉取时本地与社区末态一致或该差异已由本地覆盖；不是本轮新增移植。"
+    },
+    {
+      "path": "crates/larp-loader/src/relocate.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-loader/src/replay.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-loader/src/stacks.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-loader/src/tls.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-loader/src/vehicle_notch.rs",
+      "three_way_result": "conflict",
+      "disposition": "already-covered",
+      "reason": "本地已使用 call_site，且保留额外 checked_add、映像 RVA/长度边界检查；不删除本地更强防护。"
+    },
+    {
+      "path": "crates/larp-pe/src/image.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-pe/src/implib.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-pe/src/layout.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-pipeline/src/cache.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "crates/larp-shader/src/emit/lower.rs",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "docs/backlog-maintenance.md",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "新增本地只读 PR 快照/分组使用流程，区分分支合并、源码覆盖与实机验收；不移植社区治理权限、自动评论或调度流程。"
+    },
+    {
+      "path": "docs/controls-and-input.md",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "说明本地布局/稳定键、编码/路径优先级、空值、两槽备用移动、飞行过滤及释放，明确原生 USB/BT 触摸手势与 SDL 物理按压映射互不并行；保留本地独立动作。"
+    },
+    {
+      "path": "docs/controls.example.ini",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "示例注释与本地解析和默认键位保持一致，解释空动作、空标量、编码和飞行键冲突；不覆盖本地 melee/drag 等默认值。"
+    },
+    {
+      "path": "docs/dstorage-submit-benchmark.md",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "接入真实 Lanes::submit 微基准说明，并注明固定社区来源、本地执行边界及本轮未运行基准；不把锁内提交数据解释为 I/O 或游戏 FPS 收益。"
+    },
+    {
+      "path": "docs/environment-variables.md",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "按实际本地能力记录触摸板模式、Raw Input HWND、MiMalloc、必要 GPU 能力、Streamline 与提交清扫边界，不照搬社区功能承诺。"
+    },
+    {
+      "path": "docs/faq.md",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "适配本地发布入口、飞行共享键限制、实际配置路径及固定快照覆盖口径。"
+    },
+    {
+      "path": "docs/launchers/3-Play-SeriesS-KBM.bat",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "docs/launchers/3-Play-SeriesX-KBM.bat",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "docs/launchers/4-Play-SeriesS-Gamepad-Xbox.bat",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "docs/launchers/4-Play-SeriesX-Gamepad-Xbox.bat",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "docs/launchers/5-Play-SeriesS-Gamepad-PS.bat",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "docs/launchers/5-Play-SeriesX-Gamepad-PS.bat",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "docs/launchers/README.md",
+      "three_way_result": "locally-deleted",
+      "disposition": "local-policy",
+      "reason": "保留本地明确删除的社区治理/模板/旧启动脚本，不恢复。"
+    },
+    {
+      "path": "docs/releases.md",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "保留本地打包规则，说明社区固定来源与本地验收分离、FULL/UPDATE、缓存标签估计与 warm manifest 失效，不复制社区当前发布渠道承诺。"
+    },
+    {
+      "path": "docs/setup-and-quickstart.md",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "适配本地发布/启动器、源码原位启动与同构建 DXIL/运行库发现、有效配置目录和 heap 条件诊断，不承诺所有存档兼容。"
+    },
+    {
+      "path": "docs/troubleshooting-and-crashes.md",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区分 device hung/removed、DRED 证据边界、源码 DXIL 与运行库发现、warm manifest 定向排查、编译后灰屏 Start 条件及可选 NVIDIA/Wine 排障；不建议无证据删除全部缓存。"
+    },
+    {
+      "path": "locales/de.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/en.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/es.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/fr.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/it.json",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "新增意大利语；按本地英文语义补齐390个键、修正21个同名异义键，另补30个 NR 键；当前884键，接入菜单与语言解析。 续整合补齐保存失败/外部冲突/预设结果5个消息键，并将导入编码提示改为UTF-8或UTF-16 BOM；未覆盖其他并行翻译。"
+    },
+    {
+      "path": "locales/pl.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/pt-BR.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/ru.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/tr.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/zh-CN.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "locales/zh-TW.json",
+      "three_way_result": "conflict",
+      "disposition": "adapted",
+      "reason": "区间翻译按本地 884 个稳定消息键与别名映射适配，保留品牌和并行翻译；补齐七种语言的四项 FG 状态英文副本并修正西语 upscaler 帮助。11 目录键及占位符一致性通过；不引入不适用本地 passthrough FG 的社区提示。"
+    },
+    {
+      "path": "tools/frame-report/README.md",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "tools/frame-report/frame_report.py",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "tools/frame-report/test_frame_report.py",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "tools/measure/analyze.py",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "tools/measure/tests/test_analyze.py",
+      "three_way_result": "clean",
+      "disposition": "adapted",
+      "reason": "移植本轮已审查的三方候选，保留本地分支；具体功能、兼容调整和验证边界见配套报告。"
+    },
+    {
+      "path": "tools/pr-groups/README.md",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "接入只读分组工具说明，记录 UTF-8/离线 schema/完整分页及 hub 过滤限制，不含远端写操作。"
+    },
+    {
+      "path": "tools/pr-groups/pr_groups.py",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "接入提交/显式引用/非 hub 文件分组，适配 Windows UTF-8、Markdown 转义、规范离线 schema 与嵌套分页推进检查；移除 --post/评论/治理写入功能。"
+    },
+    {
+      "path": "tools/pr-groups/test_pr_groups.py",
+      "three_way_result": "new",
+      "disposition": "adapted",
+      "reason": "保留社区分组回归并补充 UTF-8 离线往返、Markdown 转义与拒绝 --post，18 项通过。"
+    }
+  ],
+  "commits": [
+    {
+      "sha": "30812682a4ed2d8888c182a814ff50d96e0bd415",
+      "subject": "fix(settings): the menu's controls.ini rows show the value the game uses",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/settings/extra.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "49890997a65d7bc62d8e7db114a5442e1d6a9ecc",
+      "subject": "fix(settings): controls.ini rows also read UTF-16 and code-page files",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/settings/extra.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "5b09ca937dc6e7ba5ab0be54284e1c74efa7a730",
+      "subject": "fix(settings): a settings.ini that is not UTF-8 is read, and no longer wiped",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/settings.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "ca0b6def7978d2b4cff8f6e0fe546e1cf318f906",
+      "subject": "settings: say which line or key a non-text byte was in",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/settings.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "55985849495f2872fa5eb9336d887e29613fb701",
+      "subject": "fix(rt): use RWStructuredBuffer<uint> in COPY shader for Wine builtin d3dcompiler_47",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/rt.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c31480f9946130c5188b28174270d987d78dc5eb",
+      "subject": "fix(audio): report a failed XMA decoder spawn instead of silent voices",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/audio.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "8d824aba1bfa60a1d7a2bbf03916ca7b5b899fa8",
+      "subject": "perf(hle): lock-free drive mask and verbatim/UNC path fixes",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/files.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "e668060def2ac3e33fa8fec0478171307ac75626",
+      "subject": "style(hle): rustfmt the files.rs tests from #867",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/files.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c1affa013c5e7a71707cc2c340dbe0482aa927f9",
+      "subject": "fix(ci): label issues by the platform picked in the issue form",
+      "paths": [
+        {
+          "path": ".github/workflows/issue-triage.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "f9ca48bb6e6c2bae621e7ab61dd8b060849f2aa9",
+      "subject": "perf(dstorage): retain pending command capacity across submissions",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/dstorage.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/modules/dstorage/submit_bench.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/dstorage-submit-benchmark.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c4af806c31acfc6912133ecb3ed77383bbdd36da",
+      "subject": "docs: update GitHub links after the larpcity rename",
+      "paths": [
+        {
+          "path": ".github/ISSUE_TEMPLATE/config.yml",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "README.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/faq.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/releases.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/setup-and-quickstart.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/troubleshooting-and-crashes.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "a61e8b1649874f0c00065b080c1bdfee40528f0d",
+      "subject": "fix(ci): fall back to the keyword scan when the form's platform names no OS",
+      "paths": [
+        {
+          "path": ".github/workflows/issue-triage.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "bf814d756f894db0c4bc69f12d4c6df4c6ea01bf",
+      "subject": "feat(input): allow alternative movement keys",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls.example.ini",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "9cbdc03afa9313ed8c8d6bb00fca7986dccc4a27",
+      "subject": "docs(input): note that the arrow keys are the default D-pad binds",
+      "paths": [
+        {
+          "path": "docs/controls.example.ini",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c5925333f502cbca3c297e0a16737d1e16de4793",
+      "subject": "build: fail when replacement shader sources are missing",
+      "paths": [
+        {
+          "path": "apps/larp/build.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "33f861fdd80f1cbf4517476e94dcb0b966c5a949",
+      "subject": "test(build): run shader source check as integration test",
+      "paths": [
+        {
+          "path": "apps/larp/build.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/build_support/shader_sources.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/tests/shader_sources.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "dd6a78dfbb843a9d6d23f14fc1254ae6881eda5a",
+      "subject": "chore(larp): wrap the shader-source panic to max_width (#989)",
+      "paths": [
+        {
+          "path": "apps/larp/build.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "7d99da97ef0951fbaafef4320204bba0dd5e5dd4",
+      "subject": "fix(hle/apu): skip Opus decode on empty drain/FLUSH in DECODE_CONVERT_OPUS",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/apu.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "17d9c614579de8f89b48b9499f3fd480b062a2ed",
+      "subject": "formats: reject overlapping depth slices in volume copies",
+      "paths": [
+        {
+          "path": "crates/larp-formats/src/texture.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "0f7cffc033c0ba7309490e0052d5440275356088",
+      "subject": "diagnostics: capture packed 16-bit BGR color targets",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/capture.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "05457ed729d4f5300d849934221febcd81f6dd4e",
+      "subject": "tools: preserve dotted frame-report output stems",
+      "paths": [
+        {
+          "path": "tools/frame-report/frame_report.py",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/frame-report/test_frame_report.py",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2aa71e643f9c8ca726834ec2eb1d805e21ddc650",
+      "subject": "build(gpu): call the DirectX-Headers allocation-info ABI on Windows GNU",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/d3d12ma/shim.cpp",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "1d00c649fccaf8820f5ebd337416d00368d34a94",
+      "subject": "fix(input): controls.ini is also looked for beside the title's settings.ini, each place once",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "ee32726d8fdfbad811ee5e5dc66421cee4e92b3a",
+      "subject": "build: fail when listing replacement shader sources errors part-way (#989)",
+      "paths": [
+        {
+          "path": "apps/larp/build_support/shader_sources.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/tests/shader_sources.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "60bc00e22d801d0b718a957a17f5333b9c9de356",
+      "subject": "input: names of the title's input source parameters (inputnames)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/inputnames.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/lib.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2bbcd0557b38611686343765c21e4ecdfd05329f",
+      "subject": "i18n(es): update F10 help for MVFG, DittoSR and upscaling modes",
+      "paths": [
+        {
+          "path": "locales/es.json",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "1851286f3f59696993ef357d6b528702880084f2",
+      "subject": "test(gpu): compile the D3D12MA shim against both Windows GNU headers",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/tests/check-d3d12ma-gnu.sh",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "1982ba03d90ae041e6bc792df70ad701d0738255",
+      "subject": "fix(pipeline): retry with fresh name on stale .tmp cache file",
+      "paths": [
+        {
+          "path": "crates/larp-pipeline/src/cache.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "596b88aa718a986fb28e845aaba0d4d287259a91",
+      "subject": "input: a parameter's label is its first name in the title's table",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/inputnames.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "afc8391ef6279f4fdc6b7d9e65cc64ccf198c2ad",
+      "subject": "fix(pe): reject TLS callback RVAs outside size_of_image",
+      "paths": [
+        {
+          "path": "crates/larp-pe/src/image.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "986a17ea1f32280c91d30b204feb64e71c94a804",
+      "subject": "fix(loader): bound the relocation walk by the block size in relocate::layout",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/relocate.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2b22ff2cabf153d9fb275a42cfaef14e449194d6",
+      "subject": "fix(app): make LoaderLock::hold panic-safe against deadlocking DLL loads",
+      "paths": [
+        {
+          "path": "apps/larp/src/run.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "038761ed17b3dc60f76645ed0534b66a0d68dd6e",
+      "subject": "Use the real executable for one shared NVIDIA heap lookup before startup checks",
+      "paths": [
+        {
+          "path": "apps/larp/src/advisor.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/src/host_name.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/src/main.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/src/nvprofile.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/src/run.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "e9eb3b7f7fd47c6c457004e69b5c1b2543878b29",
+      "subject": "i18n: add Italian localization (locales/it.json)",
+      "paths": [
+        {
+          "path": "README.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-core/src/i18n.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-game/src/settings.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-hle/src/settings.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/it.json",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "16d13f6281abc80ace98e478490244377fc5349b",
+      "subject": "docs(setup): SDL3.dll is optional and not in the package",
+      "paths": [
+        {
+          "path": "docs/setup-and-quickstart.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "00779b829190dbc81138a4289a465cd87181bc0d",
+      "subject": "fix(shader/wave32): keep a wave32 pixel program's lane number below 32 on 64-lane host waves",
+      "paths": [
+        {
+          "path": "crates/larp-shader/src/emit/lower.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "071d64f392e66802e93ed106d5472f78dae63c2a",
+      "subject": "build(dxc): compile large replacement shaders in the parallel pool",
+      "paths": [
+        {
+          "path": "apps/larp/build.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "1cf220ee889e13adbc446ffdd3746ed9c90964da",
+      "subject": "test(shader/wave32): a wave32 pixel program's lane number is masked to the console wave",
+      "paths": [
+        {
+          "path": "crates/larp-shader/src/emit/lower.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "d8f0dada7e97f999f91c60c1e31428043430f7a2",
+      "subject": "fix(gpu): account readback memory after mapping",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/copyback/buffers.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "ba3c044b4238d7d2beb9a77d660efda2687736a2",
+      "subject": "build(dxc): keep build.rs LF and note dxc memory above parallel_jobs",
+      "paths": [
+        {
+          "path": "apps/larp/build.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "3c84bae7c44082ff670bfabbc1823edeca5eee80",
+      "subject": "test(gpu): run the debug-layer null-view test in a process of its own",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/descriptor/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "0b159ffbd16c762b543d7c9c53cf7a2645b5f2dc",
+      "subject": "fix(formats/gfx): refuse truncated movie and sprite headers in tags()",
+      "paths": [
+        {
+          "path": "crates/larp-formats/src/gfx.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "79b205e6256c77496b86c64371ef42e12bfb747f",
+      "subject": "fix(hle/input): say in F10 that W/S drive only with Keyboard driving on",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "32bd49c5bff70347d8cf7f531089db23f3f38943",
+      "subject": "fix(loader/crash): use wrapping_mul in clwb_loop emulation",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/crash.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "71b50182c96b20ceb3c339f70a3d10c846db5501",
+      "subject": "fix(hle/xgamesave): deduplicate containers after migration crash recovery",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/xgamesave.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "ff73fd88d08efdaea9f004e1833a09a46b1ff162",
+      "subject": "fix(ziplogs): reject entries whose size or offset exceeds u32",
+      "paths": [
+        {
+          "path": "apps/larp/src/ziplogs.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "3ddc6acd0bfe83df6a8ce42cc603575277297690",
+      "subject": "docs: LARP_DXC_JOBS no longer serializes large shaders",
+      "paths": [
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "17ded0064dbada860b19ea109546745100a0a7b8",
+      "subject": "gpu: read LARP_GPU_TIMING=0 as off, so it leaves late submission on (#1442)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "e85e892db342b4dda06be32af3c62115327a1b1e",
+      "subject": "docs: explain runtime and shader options",
+      "paths": [
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "7203a1e6826aeaabb89862373c99a7a91a3c3ab0",
+      "subject": "feat(gpu): decode Xbox PIX events and wire list/queue marker slots (#1675)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/list.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-gpu/src/pix.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-gpu/src/pix/events.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-gpu/src/pix/format.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-gpu/src/pix/mod.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-gpu/src/pix/wire.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-gpu/src/queue.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "8a7b35f8662b86f3a66be6a6a40b8a444cff16d0",
+      "subject": "fix(pe/layout): bound data_directory_offset by SizeOfOptionalHeader and buffer length",
+      "paths": [
+        {
+          "path": "crates/larp-pe/src/layout.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "801d1e98ad4a1153c688f7cec273de138ea8c771",
+      "subject": "test(gpu): make meter interval boundaries deterministic (#2249)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "dee0d4fda83f420c05173dff2f5622b79af451b1",
+      "subject": "fix(loader): guard crash exception metadata (#2213)",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/crash.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "555f453167d550a2a0eeac8b683fda6920b2c91f",
+      "subject": "fix(gpu): saturate sparse buffer range arithmetic (#2197)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/sparse.rs",
+          "tip_path_disposition": "already-covered"
+        }
+      ]
+    },
+    {
+      "sha": "f30f2214b82c58a73adf02ed51f5defe4f6fdbe1",
+      "subject": "fix(app): use checked arithmetic in exported_sdk_version's section RVA mapping (#2133)",
+      "paths": [
+        {
+          "path": "apps/larp/src/agility.rs",
+          "tip_path_disposition": "already-covered"
+        }
+      ]
+    },
+    {
+      "sha": "1ca23ee5aaa29e4457ab4833126a3a1ee4b8b8f7",
+      "subject": "Keep quad pipeline keys separate after an interrupted append (supersedes #575) (#2074)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/pipeline/created.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/created/retry_tests.rs",
+          "tip_path_disposition": "already-covered"
+        }
+      ]
+    },
+    {
+      "sha": "3edf512232342d660ed9894c70052b8c57a04b23",
+      "subject": "zip-logs: preserve both copies of same-named logs (supersedes #974) (#2050)",
+      "paths": [
+        {
+          "path": "apps/larp/src/ziplogs.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "ed6faf18d46548534b3cba8ec3c8fdfbc5a8f8e1",
+      "subject": "cli: reject contradictory nv-profile removal arguments (supersedes #963) (#2048)",
+      "paths": [
+        {
+          "path": "apps/larp/src/main.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "399096496474f22781c0774729ada2a82031f922",
+      "subject": "fix(host): the logged fps line is of every second since the last, not the last one alone (#2039)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "f36f3702038b286a8985ce253137e2a4f9e88d3b",
+      "subject": "diagnostics(audio): log unprocessed flowgraph IDs (#2078)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/audio.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "605954d4b9806601915a88c0eab4cffd0aed2545",
+      "subject": "docs: explain shared-key action collisions (#449) (supersedes #501) (#2065)",
+      "paths": [
+        {
+          "path": "docs/faq.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "a906b66964d4daf2c626345438d59909f859396c",
+      "subject": "docs: clarify the active save data directory (supersedes #478) (#1958)",
+      "paths": [
+        {
+          "path": "docs/faq.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/setup-and-quickstart.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "fe2bf75cd7cda63ba6897a5dc1742648b43c1b0a",
+      "subject": "fix(hle/lifecycle): store subclassed WNDPROC in process-local map instead of SetPropW (#2155)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/lifecycle.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "247b813bc79d08c5320fa282bf6eedcf1bcd175c",
+      "subject": "fix(formats/xma): validate Carry before resetting decoder in Decoder::resume",
+      "paths": [
+        {
+          "path": "crates/larp-formats/src/xma.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "d1c9460151f9f11906289873156657f3a651cf90",
+      "subject": "settings: name the texture distance keys after their menu labels (#2309)",
+      "paths": [
+        {
+          "path": "crates/larp-game/src/settings.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-hle/src/settings/file.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-hle/src/settings/look.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-hle/src/settings/share.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/de.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/en.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/es.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/fr.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/pl.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/pt-BR.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/ru.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/tr.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/zh-CN.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/zh-TW.json",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "d6cb1c657949974af9e76c7d4538cf44d41bd4b4",
+      "subject": "chore(hle/gameinput): scope test-only playstation::pads helper to tests (#2291)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/playstation.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "304794af4ca17cee0c34324113954aec8f620828",
+      "subject": "fix(loader/vehicle_notch): install call-site hook via detour::call_site (#2304)",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/vehicle_notch.rs",
+          "tip_path_disposition": "already-covered"
+        }
+      ]
+    },
+    {
+      "sha": "87e3ce90aac62cb9198c3c36441c8e66d8aab754",
+      "subject": "fix(hle/xasync): eliminate XAsyncGetStatus(wait=true) TOCTOU race in complete_call (#2287)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/xasync.rs",
+          "tip_path_disposition": "already-covered"
+        }
+      ]
+    },
+    {
+      "sha": "a727d7010d4ad62c19351580082fcbb55dcc7613",
+      "subject": "fix(loader/detour): validate target protection before mutating original or relay slot (#2302)",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/detour.rs",
+          "tip_path_disposition": "already-covered"
+        }
+      ]
+    },
+    {
+      "sha": "c85e01cd2a6e6533a87385766d4c89a02d854ff7",
+      "subject": "fix(ci): classify GPU shader cache changes",
+      "paths": [
+        {
+          "path": ".github/tests/pr-guardrails-cache.test.cjs",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": ".github/workflows/pr-guardrails.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "fbe7875b64c1f621ea2286a218da71f1acf8c1a7",
+      "subject": "perf(gpu): compact joined ranges in place",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/draw.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "0e17413bdc25c64836a3e9e3c765347416c3e82f",
+      "subject": "perf(gpu): reuse frame interval from the next tick",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/frame.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "76d29573962ad218a7b01bc00512daa53dc81357",
+      "subject": "cli: flag a regular file used as LARP_GAME_DIR in config output",
+      "paths": [
+        {
+          "path": "apps/larp/src/main.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "6258c59c9706924be1cab4d7fe0430686ea7733e",
+      "subject": "test(shader/wave32): cover v_mbcnt_hi and the lo/hi pair in the lane-number test",
+      "paths": [
+        {
+          "path": "crates/larp-shader/src/emit/lower.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "bcbd0f148affd400e1861f1c1725de2a281c591a",
+      "subject": "settings: a key still held when the dialog wait times out does not fire as a press (#2339)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/settings/menu.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "4df3e20c09bffa93249cc02ba71439fd7ee85f2d",
+      "subject": "fix(app): trim LARP_HOST_MAX_WAVE in translate",
+      "paths": [
+        {
+          "path": "apps/larp/src/translate.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "cde1738b38a59729371d071941aa018873da6ce0",
+      "subject": "ci: run shader tests with diagnostics on Windows",
+      "paths": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "b187fc5e7e7e70eb603fccf7e3a1a30e4c50c5ff",
+      "subject": "test(controls): an empty file earlier in the order wins; the data folder's file is read",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "9ccd60cf62993bcb9c4bec018a885ee2bc67403b",
+      "subject": "fix(ziplogs): reject entries whose size or offset exceeds u32",
+      "paths": [
+        {
+          "path": "apps/larp/src/ziplogs.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "bc0ba8de6e0ee5f3995b715de5ebd3d7afca0a3b",
+      "subject": "perf(formats/texture): macro-tile cache-line coalesced detile/tile and static swizzle LUTs (#1716)",
+      "paths": [
+        {
+          "path": "crates/larp-formats/src/texture.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-formats/tests/detile_bench.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "6e5e67854f600d4c2bf67c6790b7f786eb1a04e1",
+      "subject": "perf(xmem): join placeholders without splitting an end known to be one (#2392)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/xmem.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "45ea36cae6de9f1a48c7ef7fcd24aec7562e458e",
+      "subject": "perf(gpu): place small GPU-owned host copies in shared heaps (#1717)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/lib.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/ownedslab.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/shadow.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "b640411af7d9c68ac8c5fa91a9f6d8e42c37d25a",
+      "subject": "fix(loader): check rel32 reach in static-TLS patch, not truncate",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/tls.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "b2891e7f486e98c83f87d0764d2471d9fb5aee13",
+      "subject": "input: make Classic PC the default controls profile (#2471)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/settings/menu.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls-and-input.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls.example.ini",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "4239486bb78846fc67285c134c78c2d1da5271a8",
+      "subject": "fix(ci): retain review notices across renames",
+      "paths": [
+        {
+          "path": ".github/tests/pr-guardrails-cache.test.cjs",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": ".github/workflows/pr-guardrails.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "b12e587248976a74796b1da44f51531ed0a934e5",
+      "subject": "chore(security): lock scripts and .cargo to admin in CODEOWNERS and add CI Trojan-Source/dropper guard (#2495)",
+      "paths": [
+        {
+          "path": ".github/CODEOWNERS",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "2d5e37d018135ee2ffdcc78c7a6d57ae4f1f7a29",
+      "subject": "chore(security): add automated anti-malware issue/comment dropper guard workflow (#2502)",
+      "paths": [
+        {
+          "path": ".github/workflows/anti-malware-comments.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "76b227c38b4a0657d22854a90f35ffc392cada54",
+      "subject": "chore(security): gate PR larp.exe artifacts to trusted authors, run hygiene before cargo, and guard PR review comments (#2503)",
+      "paths": [
+        {
+          "path": ".github/workflows/anti-malware-comments.yml",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "b423d5b9f991e92baef2728549c577f5601f3640",
+      "subject": "docs(governance): add Should-This-Land gate, 8 project goals, non-goals, review verdicts, and RC soak policy (#2517)",
+      "paths": [
+        {
+          "path": ".github/PULL_REQUEST_TEMPLATE.md",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "AGENTS.md",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "3d5121c704a374a692368ade0f6f720d5026e4d1",
+      "subject": "chore(ci): add API-only Related PR Grouper workflow for AGENTS.md review groups (#2521)",
+      "paths": [
+        {
+          "path": ".github/workflows/pr-group-related.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "f781c7a41d4fe918dd4f173a5619f9048cd76458",
+      "subject": "test(gpu): run the meter tests alone in a process, with the host made before capture (#1801)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "feb3edc1ba597e7a7732befa144f31868cd24262",
+      "subject": "perf(app): use mimalloc global allocator composed with diagnostics Counting (#2100)",
+      "paths": [
+        {
+          "path": "Cargo.lock",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "Cargo.toml",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/Cargo.toml",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/src/main.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/copystat.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/lib.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "d31d37b0b57f744dd814fa742cd016f8531b64e0",
+      "subject": "fix(hle/input): say the Keyboard driving toggle applies after a restart",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "f4223d75d3bcf6e19020a5513b7e7c19afd95557",
+      "subject": "fix(hle/gameinput): map SDL_GAMEPAD_BUTTON_TOUCHPAD to VIEW (#2485)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/sdl.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "bdb91fefa73196661e77f6ecad72d68e5d5559db",
+      "subject": "test(ci): model the local PR repository",
+      "paths": [
+        {
+          "path": ".github/tests/pr-guardrails-cache.test.cjs",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "d25616033121faf58fd54b93ff9f5c98c3fa8971",
+      "subject": "feat(hle/gameinput): add DualSense and DualShock 4 capacitive touchpad support (#2490)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/mapmouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/modules/gameinput.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/playstation.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/touchpad.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls-and-input.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "95c5fd9179bf52c0ab19cd75233e0a7774a4c74b",
+      "subject": "fix(ci): label renames out of linux/",
+      "paths": [
+        {
+          "path": ".github/tests/pr-guardrails-cache.test.cjs",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": ".github/workflows/pr-guardrails.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "54c5a3de1be8bd8ff9399e6b21709ff879048694",
+      "subject": "ci(pr-groups): group related open PRs from tools/, run the grouper after CI (#2534)",
+      "paths": [
+        {
+          "path": ".github/workflows/pr-group-related.yml",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "tools/pr-groups/README.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/pr-groups/pr_groups.py",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/pr-groups/test_pr_groups.py",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "524087cb1665efd5c18d02592d036f729c438a93",
+      "subject": "fix(gpu): LARP_KEPT_MIPS_MB still sets the kept mip limit when no card budget is reported",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/mips.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "b152cb5855804f9f4dbf6ddf2c3b295b2f127c60",
+      "subject": "fix(hle): a controls.ini folder named twice in another case or with other slashes is searched once",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "22178a8ebe52dece88f368cbb53f076d8859c4e2",
+      "subject": "fix(ci): flag incomplete file lists for review",
+      "paths": [
+        {
+          "path": ".github/tests/pr-guardrails-cache.test.cjs",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": ".github/workflows/pr-guardrails.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "ecbd66eb0b5a7c6684629f2d8950623823d8e61c",
+      "subject": "perf(gpu/pipeline): warm manifest, seeded catalog index, cached root signatures, and worker boosts (#2007)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/pipeline.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/blobs.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/blobs/hardware_test.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/blobs/tests.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/created.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/make.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/manifest.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/samplers.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/shader_replace.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/troubleshooting-and-crashes.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "85f86a29785785b87a52ddc100ad971ca4366e2e",
+      "subject": "test(gpu): cover NVIDIA UMD version decoding",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "b8c1eba5ae660d4c6603f85120136fae806328c8",
+      "subject": "test(gpu): cover legacy NVIDIA UMD branch",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "15a109c01f035138ba604356a0809a874f2afa1f",
+      "subject": "test(gpu): pin the build digit with a 600-series NVIDIA UMD vector",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "5a86a9709b386d9f98a2d6842fc163ff2b4b739c",
+      "subject": "locales/it.json: the setting keys #2309 renamed (fixup for #2224 on main)",
+      "paths": [
+        {
+          "path": "locales/it.json",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "ad581302afd6fe600e884ce026e4135c0e78823f",
+      "subject": "locales/it.json: one entry for texture_distance_all (#2309 merged its two keys)",
+      "paths": [
+        {
+          "path": "locales/it.json",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "5807999432e8636aa619180ee2defe1999cb8c0e",
+      "subject": "perf(present): fast-path execute_own and skip redundant backbuffer barrier (#1448)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "20a91886605ce689f23596bbf84ff466d0d12f2d",
+      "subject": "gpu: the window caption and play.log name the build (LARP_BUILD at compile time)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c44551ac195770ba8a1dcf94dff3484a550dae79",
+      "subject": "Name LarpCity where players see the build, so it is not taken for CNF or another fork",
+      "paths": [
+        {
+          "path": "README.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/settings/share.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/faq.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/launchers/3-Play-SeriesS-KBM.bat",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "docs/launchers/3-Play-SeriesX-KBM.bat",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "docs/launchers/4-Play-SeriesS-Gamepad-Xbox.bat",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "docs/launchers/4-Play-SeriesX-Gamepad-Xbox.bat",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "docs/launchers/5-Play-SeriesS-Gamepad-PS.bat",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "docs/launchers/5-Play-SeriesX-Gamepad-PS.bat",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "docs/launchers/README.md",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "docs/releases.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/setup-and-quickstart.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/de.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/en.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/es.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/fr.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/it.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/pl.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/pt-BR.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/ru.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/tr.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/zh-CN.json",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "locales/zh-TW.json",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "ba68408483aa7cfbcf2b25921c8bcec4642cb1e9",
+      "subject": "docs: AmericasLauncher can skip the intro video as the package launchers do (-- -skipToIIS)",
+      "paths": [
+        {
+          "path": "docs/setup-and-quickstart.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "5fda31e8e50a63da72f0828fafe9bb1646bfba4f",
+      "subject": "test(gpu): wait for null-event fence waiters instead of a 2 s deadline (#2531)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/fence.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2156be0f411b39d2c17781c2708331424d52f038",
+      "subject": "test(gpu): wait for the blob writer instead of a 5 s deadline (#2532)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/pipeline/blobs/tests.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "7d92e8633f23851015d5bb102698ec1d22e0b702",
+      "subject": "fix(gpu): drop a reallocated big block's entry before the inner realloc frees it (#2537)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/copystat.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "9f10b05d13ef5087498035d00c253812afdf7fd1",
+      "subject": "test(gpu): skip the cross-device half when WARP is the hardware device (#2603)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/pipeline/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "54bf91a70f6b550ae905125411ee8e2e38b347ef",
+      "subject": "perf(gpu): deduplicate redundant fixed-function state calls and avoid depth-bounds QI (#1557)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/draw.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "d964563723d1cf918d080f8afd31179817e9037c",
+      "subject": "perf(gpu): skip submitting untouched empty command lists to ExecuteCommandLists (#1230)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/allocators.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/barriers.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/cardzones.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/list.rs",
+          "tip_path_disposition": "already-covered"
+        },
+        {
+          "path": "crates/larp-gpu/src/perf_flags.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/query.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/rt.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "5705a7eb43cf0bc2b8546303199345f9b813d333",
+      "subject": "docs: what older releases showed in the caption; no title abbreviation in the controls doc",
+      "paths": [
+        {
+          "path": "README.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls-and-input.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/releases.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "1721d7408ed1a4faeb4ee1418ffe3cc6d385b209",
+      "subject": "controls: no title abbreviation in the profile parser or test names",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "3f18b903462a9a1c46e5fd3fc06397709210ad2a",
+      "subject": "controls: test that an unknown profile name on the Classic layout loads as Classic unchanged; doc says what the code does",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls-and-input.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "4541604a9aa32f54101c064ce861c33b7eae4ca8",
+      "subject": "fix(gpu): persist pipeline blobs for headless adapters (#1453)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "00af3db58c7dd218888584cac1f94c7232286f49",
+      "subject": "controls.example.ini: LarpCity name in the header (old fork name)",
+      "paths": [
+        {
+          "path": "docs/controls.example.ini",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "6410ff7e92b16179f995fc42708895a9ccb3909f",
+      "subject": "hle: log and crash-log a hook's lost return before aborting (#2470) (#2516)",
+      "paths": [
+        {
+          "path": "apps/larp/src/copyback.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/lib.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/mapmouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/mousehook.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/vehicle.rs",
+          "tip_path_disposition": "already-covered"
+        }
+      ]
+    },
+    {
+      "sha": "de9b7f49291f741218c389ee81f10ad75bd7f022",
+      "subject": "fix(gpu): refuse GPUs missing barycentrics or mesh shaders at startup (#2761)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "709f863988276ba1878ed32be9fdfd1c7dcf6eba",
+      "subject": "fix(loader/crash): use wrapping_mul in clwb_loop emulation (#2288)",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/crash.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "7c24b49b3ecb252393a9cce9dc21b18e5b36b869",
+      "subject": "fix(hooks): wrap the range allocator's slot ensure in its own lock (#709)",
+      "paths": [
+        {
+          "path": "apps/larp/src/hooks.rs",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "apps/larp/src/run.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-game/src/hooks.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2fa704f5c917bcc1f97bff456bdb2f4db5f47d10",
+      "subject": "docs(agents): link #2714 issue backlog, #2704 PR rebase backlog, and require cache state in bug reports (#2867)",
+      "paths": [
+        {
+          "path": "AGENTS.md",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "a2c38dfeacde260a3c16b25be4737ae1c9372759",
+      "subject": "fix(ci): label issues by the platform picked in the issue form (#1978)",
+      "paths": [
+        {
+          "path": ".github/workflows/issue-triage.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "34665d3c57157cb88946aeaf4a05d04ba7ace3b1",
+      "subject": "ci(guardrails): list undocumented LARP_ settings a PR reads (#2012)",
+      "paths": [
+        {
+          "path": ".github/workflows/pr-guardrails.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "b5493a32a9e116466b73d39c9fcdf40267fe6e8a",
+      "subject": "build(dxc): compile large replacement shaders in the parallel pool (#2240)",
+      "paths": [
+        {
+          "path": "apps/larp/build.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "d165fd67c6bd3c5afce75e59f1d4b63d87fe5c92",
+      "subject": "fix(larp-gpu): fix ResourceDesc1 64-byte ABI and allocation_info2 stride (#1825)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/resource.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "0aa3fc8ab3cffd76b054fc397b6c2c4c85a20c34",
+      "subject": "fix(input): route presenter window messages and retarget Raw Input on capture (#2772)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/lib.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/modules/lifecycle.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/settings.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2502e452a6eb28364c1cb64bbeadfaba613c9898",
+      "subject": "perf(shader): opt-in NVIDIA host float forms (LARP_HOST_FLOAT) (#484)",
+      "paths": [
+        {
+          "path": "apps/larp/src/translate.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/shader_cache.rs",
+          "tip_path_disposition": "no-net-path-in-interval"
+        },
+        {
+          "path": "crates/larp-shader/src/emit/bitcode.rs",
+          "tip_path_disposition": "no-net-path-in-interval"
+        },
+        {
+          "path": "crates/larp-shader/src/emit/buffer_tests.rs",
+          "tip_path_disposition": "no-net-path-in-interval"
+        },
+        {
+          "path": "crates/larp-shader/src/emit/lower.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-shader/src/emit/mod.rs",
+          "tip_path_disposition": "no-net-path-in-interval"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "a9f495c2e63d62f8e0c13c52730a2cb30e3f8e72",
+      "subject": "fix(ci): add kedr-nas and fallback public seeds to radicle-mirror workflow (#2928)",
+      "paths": [
+        {
+          "path": ".github/workflows/radicle-mirror.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "2b3d97a89589dcf484d04e8b932285d507eec208",
+      "subject": "fix(config): trim and unquote LARP_CACHE_DIR/LARP_DATA_DIR/LARP_GAME_DIR (#2743)",
+      "paths": [
+        {
+          "path": "crates/larp-core/src/config.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "d3c32116cd0e5e9f6b7d66c57383c363766402a1",
+      "subject": "feat: report peak GPU memory in frame reports (#2679)",
+      "paths": [
+        {
+          "path": "tools/frame-report/README.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/frame-report/frame_report.py",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/frame-report/test_frame_report.py",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "fb79b97751a1466ca4ccab293bd441c0ca4a2055",
+      "subject": "fix(tools/pr-groups): write the report as UTF-8 when stdout is redirected (#2638)",
+      "paths": [
+        {
+          "path": "tools/pr-groups/pr_groups.py",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/pr-groups/test_pr_groups.py",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "884010f7f237584912b8a03b7eedd12d5216454c",
+      "subject": "fix(tools/measure): drop the byte order mark of UTF-16 files in analyze.py (#2602)",
+      "paths": [
+        {
+          "path": "tools/measure/analyze.py",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/measure/tests/test_analyze.py",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "9bd4b778ce8a763c4050bad5b729fe4146aeb4cc",
+      "subject": "fix(tools/pr-groups): read gh output as UTF-8, not the locale's code page (#2590)",
+      "paths": [
+        {
+          "path": "tools/pr-groups/pr_groups.py",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/pr-groups/test_pr_groups.py",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "344f390ea96ba1e57f99718e57cc9b6dfe2e48cb",
+      "subject": "Mask Windows and Proton profile paths in zip-logs text entries (#2576)",
+      "paths": [
+        {
+          "path": "README.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/src/main.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "apps/larp/src/ziplogs.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/troubleshooting-and-crashes.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "5e6f4970fd6877ced4dec8bc1264a8a709875f55",
+      "subject": "fix(loader): check rel32 reach in static-TLS patch, not truncate (#2476)",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/tls.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "4869b47564f9271f5a85c5ac80cf4bee22b39dbb",
+      "subject": "fix(xma): stop next_frame scan on 0x7fff end sentinel (#2428)",
+      "paths": [
+        {
+          "path": "crates/larp-formats/src/xma.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "76fe0d358a525a0d89cf9d8dae0c7d733a1dbb56",
+      "subject": "fix(pe/implib): count oversized archive member instead of failing parse (#2325)",
+      "paths": [
+        {
+          "path": "crates/larp-pe/src/implib.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "f243a15a8f955f5ee025acf6683884f8bec4553b",
+      "subject": "fix(gpu): refuse rectangles draws whose scratch size overflows u64 (#2251)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/draw.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "29ca96b06a568d3c6504ad3fedaea9e4fdb925b9",
+      "subject": "fix(pipeline): retry with fresh name on stale .tmp cache file (#2161)",
+      "paths": [
+        {
+          "path": "crates/larp-pipeline/src/cache.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "f91f97b32a0a7eb74447c964586f7a6574c84f67",
+      "subject": "fix(gpu): guard probe's target shape before CopyTextureRegion (#2154)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/capture.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "01fc6614075e13bcb012d3e4d5e573a657b0a3af",
+      "subject": "fix(hle/apu): skip Opus decode on empty drain/FLUSH in DECODE_CONVERT_OPUS (#2036)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/apu.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "823a7adc60508a028e1a43df42c24c81956a7b76",
+      "subject": "fix(dlss): fall back to preset M for LARP_DLSS_PRESET numbers NGX lacks, and document the variable (#1131) (#1408)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/dlss.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "6b3e6c001d546e71da14c8bc9ee2f89c79adc716",
+      "subject": "Fix Streamline frame generation reprojection and history resets (#590)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/dlssfg.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/slfg.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "365b2487c9cb95b8ae49d216f0550e5b7ccb26cd",
+      "subject": "fix(gpu): normalize invalid enhanced barrier scopes (#2389)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/barriers.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "0cf2a35fb573cf9fec587e3827f52be911403a97",
+      "subject": "fix(gpu): order sparse unmaps after copy queue writes (#2378)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "4ea78578c7be5351da49669568f502fc72fac115",
+      "subject": "docs: explain runtime and shader options (#2336)",
+      "paths": [
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "ec5e99e486e213d5ed7eacdfe8dd7e49181237e0",
+      "subject": "docs(agents,pr-template): require issue/repro proof and explicit bloat/overengineering gate (#2963)",
+      "paths": [
+        {
+          "path": ".github/PULL_REQUEST_TEMPLATE.md",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "AGENTS.md",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "1c8a70f16cb8cbb44c335c658528e73402c19bed",
+      "subject": "fix(ci): keep Radicle mirror node alive 180s for seed fetch and set cancel-in-progress: false (#3002)",
+      "paths": [
+        {
+          "path": ".github/workflows/radicle-mirror.yml",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "84fc01691daaad0d879672c470e5c5860f0cb4a7",
+      "subject": "fix(hle/settings): say NVIDIA's shader heap size in play.log at the start (#2988)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/settings/extra.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "86c355019210c24416a4a7ef660824095a685072",
+      "subject": "test(gpu): pin the pipeline hold priority default to below (supersedes #1109) (#2072)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/pipeline/make.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "590f3e7db5360b96c8e0d07f8f6d08cd9ea3c698",
+      "subject": "fix(gpu/readbacks): fix seqlock ordering and stale-hash race in closing()/check() (#1774)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/copyback/readbacks.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/copyback/readbacks/tests.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2782428cbbe348e69b19f96a9e99b538197ec0b2",
+      "subject": "tools: include hitches in fallback PresentMon FPS (#2847)",
+      "paths": [
+        {
+          "path": "tools/measure/analyze.py",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/measure/tests/test_analyze.py",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "5d6dee048622a1aca17cba2329b84d1accbc6fb3",
+      "subject": "fix(input): map vehicle headlights to Xbox X (#2747)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls.example.ini",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c38637fd6c9791db09298ed51da6d3817df77cd8",
+      "subject": "fix(tools/frame-report): read a UTF-16 log, as Windows PowerShell saves it (#2644)",
+      "paths": [
+        {
+          "path": "tools/frame-report/frame_report.py",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "tools/frame-report/test_frame_report.py",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "f541e3ec0c7743353ec2cda882b547605320f181",
+      "subject": "fix(gpu): Streamline checks the card the host device is made on (#617) (#655)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/slfg.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "bf4bcefcaa892c4966ddc4e6b78c6f7585d8bb08",
+      "subject": "gpu: keep the warm manifest when Tracy settings change (#2667)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/pipeline/manifest.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "f288cf6f796d98e8fed84c9d70b9ff356efc9338",
+      "subject": "fix(pipeline): hash the host float mode in the warm manifest identity (#3059)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/pipeline/manifest.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "b81a2036109dcdcffde4436b7d3933892d78f5c8",
+      "subject": "Revert #484 (LARP_HOST_FLOAT) and #3059 for v1.2.5; they return in v1.3.0",
+      "paths": [
+        {
+          "path": "apps/larp/src/translate.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/manifest.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/shader_cache.rs",
+          "tip_path_disposition": "no-net-path-in-interval"
+        },
+        {
+          "path": "crates/larp-shader/src/emit/bitcode.rs",
+          "tip_path_disposition": "no-net-path-in-interval"
+        },
+        {
+          "path": "crates/larp-shader/src/emit/buffer_tests.rs",
+          "tip_path_disposition": "no-net-path-in-interval"
+        },
+        {
+          "path": "crates/larp-shader/src/emit/lower.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-shader/src/emit/mod.rs",
+          "tip_path_disposition": "no-net-path-in-interval"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "371c2afc494554425a1ffbfdae38da6c24828836",
+      "subject": "fix(larp): stop quiet title watchdog before image unload (#2248)",
+      "paths": [
+        {
+          "path": "apps/larp/src/run.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c023d6e62ff92d5bb3fce3e5402cc67eb3e8332b",
+      "subject": "fix(pe): reject sections beyond SizeOfImage (#3180)",
+      "paths": [
+        {
+          "path": "crates/larp-pe/src/image.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "4c169683d0beece62e50dea161f34630344b3a93",
+      "subject": "fix(gpu): leave a buffer view the title made with no elements null without a warning (#2493)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/descriptor/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "0e5d599f577a93f8d05b0182d0ec17ddfd77c249",
+      "subject": "fix(gpu): read a DRED page fault cut to 48 bits as its sign-extended address (#2484)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "7583859cd0d9243fef9755768d84e88d3b2bb919",
+      "subject": "fix(loader): guard replay TLS and snapshot slot count (#2274)",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/replay.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "f9fca02bf5d405ba402f23ea88319caf29f418f5",
+      "subject": "test(gpu): cover copy queue ordering before sparse tile unmaps (#3215)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "fd0e1aacc9c9d51a583e1fc6406117824519f2a7",
+      "subject": "fix(audio): diagnose SpatialInitFn COM failures and fall back to a working spatial endpoint (#3179)",
+      "paths": [
+        {
+          "path": "apps/larp/src/hooks.rs",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "apps/larp/src/run.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-game/src/hooks.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/lib.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/spatial_fallback.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "446ff86636759a7a821b21ab7c88bb9fd3ad1f88",
+      "subject": "fix(zip-logs): redact the user's own profile folder by its exact path (#3202)",
+      "paths": [
+        {
+          "path": "apps/larp/src/ziplogs.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "645cc1973058ea5df7b40328d125e0ac2d347fab",
+      "subject": "docs: rules for maintaining the backlog issues (#3101)",
+      "paths": [
+        {
+          "path": "AGENTS.md",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "docs/backlog-maintenance.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "782b23ef62ab9354c46f0168fe14445eec4105da",
+      "subject": "docs: describe the translate game-directory fallback (#3154)",
+      "paths": [
+        {
+          "path": "AGENTS.md",
+          "tip_path_disposition": "local-policy"
+        }
+      ]
+    },
+    {
+      "sha": "d4ebcd8b8e80d9ad18b70c468de7841473781b60",
+      "subject": "test(dstorage): run the mip-buffer tests one at a time (#3216)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/dstorage.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "9adc437fafd7c30a9ca7401fad47661eb5a17086",
+      "subject": "fix(larp-gpu): saturate the input element running offset in elements() (#3245)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/pipeline/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/pipeline/host/tests.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "4a9ded8fafb6ecc636f51a8ca88d1c27ea0b7ff9",
+      "subject": "fix(hle/media): reject UNC file: URLs in media::local (#2310)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/media.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2a9b9f017b283faf792c57195cc338c90fec7288",
+      "subject": "fix(core/policy): resolve .. components in non-existing paths (#2317)",
+      "paths": [
+        {
+          "path": "crates/larp-core/src/policy.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "e94d3ce225ec4f49c756bb160a4a725690b8263e",
+      "subject": "fix(gpu/rt): scan all block records when sizing packed index buffers (#2282)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/bvh.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "43620b3f9fe44dc833cb0224ede17bd73ab01c82",
+      "subject": "fix(input): isolate flight-claimed triggers and IJKL from throttle and camera fallbacks (#3212)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/gameinput/mouse.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls-and-input.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c5afd02d7601963fae1d01bc31e0920f953189d7",
+      "subject": "Descriptors: a sampler's record in a heap of views becomes a null view (supersedes #665) (#3196)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/descriptor/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "6e1c82a249eb1ccbfc7827e426aa54cdb86d12d6",
+      "subject": "fix(gpu/queue): held queue waits and signals retain a reference to their fence (#3033)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/fence.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/queue.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "37fa8a2be5941cbd362cd4a40d1e62c5a3bbc211",
+      "subject": "docs: add cache/data folder FAQ and config path check (#626)",
+      "paths": [
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/faq.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "2d910baf14c8a41cf5c618977c013b5adf88aeea",
+      "subject": "docs: record native Windows 5090 texture cache measurements (#1556)",
+      "paths": [
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "4d6b1c2a1733fc03ed28d3618eea4917d5c42fc9",
+      "subject": "fix(loader): clamp LARP_STACKS schedule times so overflow cannot panic (#3250)",
+      "paths": [
+        {
+          "path": "crates/larp-loader/src/stacks.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "3e6c00c0ac806d8a910014dff6cb6ad297faf969",
+      "subject": "perf(gpu): deduplicate copyback sources without scratch Vec (#2226)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/copyback.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "fdb35be7c1f42c9f47eaa3ba692e26111404b129",
+      "subject": "perf(gpu): reuse buffer object range scratch (#2338)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/bufobj.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "c99392f3c3fc8b8f2407fe78f4aff0e8a9071649",
+      "subject": "gpu: warn when frame generation makes frames larger than the monitor (#2445) (#2480)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/dlssfg.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-gpu/src/host.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "355755b715e8dbbc3d5e6b3d678a7cc78b3b6ea2",
+      "subject": "feat(audio): add CPU reverb bypass (#2023)",
+      "paths": [
+        {
+          "path": "crates/larp-hle/src/modules/dsp.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/environment-variables.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "58a733cbf70fd91081d3b5f7a0b47bc103972aff",
+      "subject": "feat(hle): hold the world LOD scale at what lod_scale asks (#1937)",
+      "paths": [
+        {
+          "path": "apps/larp/src/hooks.rs",
+          "tip_path_disposition": "local-policy"
+        },
+        {
+          "path": "apps/larp/src/run.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-game/src/hooks.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "crates/larp-hle/src/settings.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "072fb473e13e9f83873fee911f7689654cf4702d",
+      "subject": "fix(gpu): do not initialize host D3D12 device during shader replacement (#3238) (#3256)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/shader_replace.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "34434050af46fa9c28fff3c71d8eac69e832ecc5",
+      "subject": "fix(gpu): log the replacement folder taken, and the other sets that exist (#2918) (#3232)",
+      "paths": [
+        {
+          "path": "crates/larp-gpu/src/shader_replace.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "1cfbb4d7e598a9d048fa44682ae316611537e0ee",
+      "subject": "fix(pipeline): treat concurrent publisher's cache file as a hit (#2219)",
+      "paths": [
+        {
+          "path": "crates/larp-pipeline/src/cache.rs",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "95974ea7e1d8867c3a944a34c9b1ebf78adb32b6",
+      "subject": "Mods: leave the .asi beside ViceHook.dll to ViceHook (fixes error 126 / double load) (#2741)",
+      "paths": [
+        {
+          "path": "apps/larp/src/mods.rs",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/controls-and-input.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    },
+    {
+      "sha": "06c7b8573e2062678a3f8ee3e463ee9abffc2d48",
+      "subject": "docs: list the runtime files a source build's larp.exe needs (#583) (#1835)",
+      "paths": [
+        {
+          "path": "README.md",
+          "tip_path_disposition": "adapted"
+        },
+        {
+          "path": "docs/troubleshooting-and-crashes.md",
+          "tip_path_disposition": "adapted"
+        }
+      ]
+    }
+  ],
+  "commit_coverage_note": "195条非merge提交为完整区间目录；重复合入/回滚按tip末态评估，不将逐路径adapted等同于每条提交完整覆盖。",
+  "additional_local_fixes": [
+    "crates/larp-gpu/src/tableslots.rs: diagnostics view_format pointer type",
+    "11 catalogs: 30 missing DLSS NR label/about keys",
+    "language menu: Russian and Italian",
+    "Windows frame-report child Python UTF-8",
+    "PSO worker HANDLE lifetime/CAS and loaded shader replacement identity",
+    "ownedslab accounting lease follows the actual D3D12 resource COM lifetime",
+    "settings/preset.rs strict encoding/conflict save and localized result messages",
+    "11 catalogs: 5 save/conflict/preset messages and UTF-16 import wording",
+    "spatial force flag restored on failure or unwind; LOD uses local live settings callback",
+    "untouched list submission optimization requires explicit opt-in",
+    "Streamline projection/input/history/adapter checks adapted without replacing local NR/ANR/MFG/XeFG semantics.",
+    "Touchpad native reports and modes, SDL click mapping, stable input aliases and serialized Raw Input retarget integrated with local routing.",
+    "Application-level MiMalloc and generic diagnostic Counting realloc bookkeeping integrated and regression tested.",
+    "Retirement registration/stamped-prefix and execute_own/present paths adapted to local extracted queue, fences and reentrant submission; no forced five-second GPU drain.",
+    "Required shader caps, stable adapter fallback identity, multi-queue tile ordering and DRED canonical address matching added.",
+    "Four FG status messages translated in seven catalogs; Spanish upscaler help updated; source key/placeholder and no-English-copy regressions retained.",
+    "modules/lifecycle.rs presenter bridge: WPARAM is usize in windows-sys; pass wparam directly rather than wparam.0, preserving parallel window-message work."
+  ],
+  "validation": {
+    "workspace_tests": {
+      "command": "cargo test --workspace --locked -j 2",
+      "passed": 1368,
+      "failed": 0,
+      "ignored": 63,
+      "suites": 25,
+      "log": "../community-06c7b85-remaining17-2026-12-08/workspace-tests.log",
+      "note": "Final current-tree result includes preserved parallel work; test-count growth is not attributed solely to this round."
+    },
+    "diagnostics_check": {
+      "command": "cargo check --workspace --all-targets --features diagnostics --locked -j 2",
+      "exit_code": 0,
+      "log": "../community-06c7b85-remaining17-2026-12-08/diagnostics-check.log"
+    },
+    "gpu_diagnostics_tests": {
+      "command": "cargo test -p larp-gpu --lib --features diagnostics --locked -j 2",
+      "passed": 589,
+      "failed": 0,
+      "ignored": 40,
+      "suites": 1,
+      "log": "../community-06c7b85-partials-2026-12-08/final-gpu-tests.log",
+      "note": "Previous partial-resolution round result; not re-executed in remaining17 round."
+    },
+    "frame_report_python": {
+      "run": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    "measure_python": {
+      "run": 60,
+      "failed": 0,
+      "skipped": 1,
+      "skip_reason": "optional jsonschema dependency unavailable"
+    },
+    "locales": {
+      "catalogs": 11,
+      "translation_keys_per_catalog": 884,
+      "missing_keys": 0,
+      "extra_keys": 0,
+      "named_placeholder_mismatches": 0
+    },
+    "format_check": {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 1,
+      "log": "../community-06c7b85-2026-12-08/fmt-final.log",
+      "note": "260 files differ from rustfmt; sampled HEAD build.rs also has formatting differences. No repository-wide reformat performed."
+    },
+    "limitations": [
+      "Ignored hardware-dependent tests not executed; no live game/GPU stress/audio/transport/performance acceptance.",
+      "GNU ABI source and dual-header check script integrated; GNU check not executed because required bash/clang toolchain unavailable.",
+      "Repository-wide rustfmt check remains failed as recorded in prior round; no broad reformat."
+    ],
+    "hle_tests": {
+      "command": "cargo test -p larp-hle --lib --locked -j 2",
+      "passed": 378,
+      "failed": 0,
+      "ignored": 9,
+      "suites": 1,
+      "log": "../community-06c7b85-remaining17-2026-12-08/hle-tests.log"
+    },
+    "core_tests": {
+      "command": "cargo test -p larp-core --lib --locked -j 2",
+      "passed": 33,
+      "failed": 0,
+      "ignored": 0,
+      "suites": 1,
+      "log": "../community-06c7b85-partials-2026-12-08/final-core-tests.log"
+    },
+    "process_environment": {
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_PROFILE_DEV_INCREMENTAL": "false",
+      "target_directory_changed": false
+    },
+    "source_snapshot_retry": {
+      "initial_failure": "sources_holds_every_source_but_the_data_entries_once: compile-time emit/lower.rs did not match the disk file containing parallel DelusionFix changes",
+      "resolution": "recompiled; unchanged assertion passed, then full workspace rerun passed",
+      "failure_log": "../community-06c7b85-partials-2026-12-08/workspace-source-snapshot-mismatch.log"
+    },
+    "pr_groups_python": {
+      "command": "python -X utf8 -m unittest discover -s tools/pr-groups",
+      "run": 18,
+      "failed": 0,
+      "skipped": 0,
+      "log": "../community-06c7b85-remaining17-2026-12-08/pr-groups-tests.log"
+    }
+  },
+  "all_current_code_differences": {
+    "comparison": "local_base vs fetched community tip; inventory only, not full historical review",
+    "name_status": [
+      "M\t.gitattributes",
+      "A\t.github/CODEOWNERS",
+      "A\t.github/ISSUE_TEMPLATE/bug_report.yml",
+      "A\t.github/ISSUE_TEMPLATE/config.yml",
+      "A\t.github/ISSUE_TEMPLATE/feature_request.yml",
+      "A\t.github/PULL_REQUEST_TEMPLATE.md",
+      "A\t.github/tests/pr-guardrails-cache.test.cjs",
+      "A\t.github/workflows/anti-malware-comments.yml",
+      "M\t.github/workflows/ci.yml",
+      "A\t.github/workflows/issue-triage.yml",
+      "A\t.github/workflows/mirror.yml",
+      "A\t.github/workflows/pr-group-related.yml",
+      "A\t.github/workflows/pr-guardrails.yml",
+      "A\t.github/workflows/radicle-mirror.yml",
+      "A\t.github/workflows/stale-needs-logs.yml",
+      "M\t.gitignore",
+      "D\t.gitmodules",
+      "A\tAGENTS.md",
+      "A\tCONTRIBUTING.md",
+      "M\tCargo.lock",
+      "M\tCargo.toml",
+      "M\tREADME.md",
+      "D\tREADME.zh.md",
+      "M\tapps/larp/Cargo.toml",
+      "M\tapps/larp/build.rs",
+      "A\tapps/larp/build_support/shader_sources.rs",
+      "M\tapps/larp/src/advisor.rs",
+      "M\tapps/larp/src/copyback.rs",
+      "D\tapps/larp/src/frame_reset.rs",
+      "M\tapps/larp/src/hooks.rs",
+      "D\tapps/larp/src/hooks/global_tables.rs",
+      "M\tapps/larp/src/host_name.rs",
+      "M\tapps/larp/src/hud_virtual.rs",
+      "M\tapps/larp/src/main.rs",
+      "M\tapps/larp/src/mods.rs",
+      "M\tapps/larp/src/nvprofile.rs",
+      "D\tapps/larp/src/resolution.rs",
+      "M\tapps/larp/src/run.rs",
+      "M\tapps/larp/src/subrender.rs",
+      "D\tapps/larp/src/timing.rs",
+      "M\tapps/larp/src/translate.rs",
+      "M\tapps/larp/src/ziplogs.rs",
+      "A\tapps/larp/tests/shader_sources.rs",
+      "M\tcrates/larp-core/build.rs",
+      "M\tcrates/larp-core/src/config.rs",
+      "M\tcrates/larp-core/src/i18n.rs",
+      "M\tcrates/larp-core/src/lib.rs",
+      "M\tcrates/larp-core/src/policy.rs",
+      "M\tcrates/larp-formats/src/gfx.rs",
+      "M\tcrates/larp-formats/src/texture.rs",
+      "M\tcrates/larp-formats/src/xma.rs",
+      "A\tcrates/larp-formats/tests/detile_bench.rs",
+      "M\tcrates/larp-game/Cargo.toml",
+      "D\tcrates/larp-game/src/controls.rs",
+      "D\tcrates/larp-game/src/controls/native.rs",
+      "M\tcrates/larp-game/src/hooks.rs",
+      "M\tcrates/larp-game/src/lib.rs",
+      "M\tcrates/larp-game/src/prompts.rs",
+      "D\tcrates/larp-game/src/prompts/context.rs",
+      "D\tcrates/larp-game/src/prompts/fixtures/controller-onfoot.bin",
+      "D\tcrates/larp-game/src/prompts/footer.rs",
+      "M\tcrates/larp-game/src/prompts/hook.rs",
+      "D\tcrates/larp-game/src/prompts/preview.rs",
+      "D\tcrates/larp-game/src/prompts/property.rs",
+      "M\tcrates/larp-game/src/settings.rs",
+      "M\tcrates/larp-gpu/Cargo.toml",
+      "M\tcrates/larp-gpu/d3d12ma/shim.cpp",
+      "M\tcrates/larp-gpu/src/allocators.rs",
+      "D\tcrates/larp-gpu/src/anrfg.rs",
+      "M\tcrates/larp-gpu/src/barriers.rs",
+      "M\tcrates/larp-gpu/src/bufobj.rs",
+      "M\tcrates/larp-gpu/src/bvh.rs",
+      "M\tcrates/larp-gpu/src/byteviews.rs",
+      "M\tcrates/larp-gpu/src/capture.rs",
+      "M\tcrates/larp-gpu/src/cardzones.rs",
+      "M\tcrates/larp-gpu/src/copyback.rs",
+      "M\tcrates/larp-gpu/src/copyback/buffers.rs",
+      "M\tcrates/larp-gpu/src/copyback/readbacks.rs",
+      "M\tcrates/larp-gpu/src/copyback/readbacks/tests.rs",
+      "M\tcrates/larp-gpu/src/copystat.rs",
+      "D\tcrates/larp-gpu/src/cputimes.rs",
+      "M\tcrates/larp-gpu/src/descriptor.rs",
+      "D\tcrates/larp-gpu/src/descriptor/canonical.rs",
+      "M\tcrates/larp-gpu/src/descriptor/host.rs",
+      "D\tcrates/larp-gpu/src/descriptor/ownerless.rs",
+      "M\tcrates/larp-gpu/src/descriptor/read_tests.rs",
+      "D\tcrates/larp-gpu/src/descriptor/retained.rs",
+      "M\tcrates/larp-gpu/src/descriptor/stage.rs",
+      "D\tcrates/larp-gpu/src/display_mode.rs",
+      "M\tcrates/larp-gpu/src/dlss.rs",
+      "M\tcrates/larp-gpu/src/dlssfg.rs",
+      "D\tcrates/larp-gpu/src/dlssnr.rs",
+      "D\tcrates/larp-gpu/src/dlssnr/bridge.rs",
+      "D\tcrates/larp-gpu/src/dlssnr/config.rs",
+      "D\tcrates/larp-gpu/src/dlssnr/runtime.rs",
+      "D\tcrates/larp-gpu/src/dlssnr/shaders.rs",
+      "D\tcrates/larp-gpu/src/dlssnr/timing.rs",
+      "D\tcrates/larp-gpu/src/dlssrr.rs",
+      "M\tcrates/larp-gpu/src/draw.rs",
+      "D\tcrates/larp-gpu/src/drawtrace.rs",
+      "M\tcrates/larp-gpu/src/dxgi.rs",
+      "M\tcrates/larp-gpu/src/fence.rs",
+      "M\tcrates/larp-gpu/src/frame.rs",
+      "M\tcrates/larp-gpu/src/heapfeed.rs",
+      "D\tcrates/larp-gpu/src/heapfeed/ranges.rs",
+      "D\tcrates/larp-gpu/src/heapfeed/upload_queue.rs",
+      "M\tcrates/larp-gpu/src/host.rs",
+      "D\tcrates/larp-gpu/src/host/background_work.rs",
+      "D\tcrates/larp-gpu/src/host/present_times.rs",
+      "D\tcrates/larp-gpu/src/host/recent_holds.rs",
+      "D\tcrates/larp-gpu/src/host/retirement.rs",
+      "D\tcrates/larp-gpu/src/host/window_call.rs",
+      "D\tcrates/larp-gpu/src/host/window_size.rs",
+      "D\tcrates/larp-gpu/src/host/window_topmost.rs",
+      "M\tcrates/larp-gpu/src/hud_layout.rs",
+      "M\tcrates/larp-gpu/src/hudless.rs",
+      "M\tcrates/larp-gpu/src/indirect.rs",
+      "M\tcrates/larp-gpu/src/lib.rs",
+      "M\tcrates/larp-gpu/src/list.rs",
+      "D\tcrates/larp-gpu/src/mako.rs",
+      "D\tcrates/larp-gpu/src/mako/state.rs",
+      "D\tcrates/larp-gpu/src/mako/toml.rs",
+      "M\tcrates/larp-gpu/src/memory.rs",
+      "M\tcrates/larp-gpu/src/mfg.rs",
+      "M\tcrates/larp-gpu/src/mips.rs",
+      "M\tcrates/larp-gpu/src/nvapi.rs",
+      "M\tcrates/larp-gpu/src/output_mode.rs",
+      "M\tcrates/larp-gpu/src/overlay/perf.rs",
+      "A\tcrates/larp-gpu/src/ownedslab.rs",
+      "M\tcrates/larp-gpu/src/perf_flags.rs",
+      "M\tcrates/larp-gpu/src/pipeline.rs",
+      "M\tcrates/larp-gpu/src/pipeline/blobs.rs",
+      "M\tcrates/larp-gpu/src/pipeline/blobs/hardware_test.rs",
+      "M\tcrates/larp-gpu/src/pipeline/blobs/tests.rs",
+      "M\tcrates/larp-gpu/src/pipeline/created.rs",
+      "M\tcrates/larp-gpu/src/pipeline/created/retry_tests.rs",
+      "M\tcrates/larp-gpu/src/pipeline/created/tests.rs",
+      "M\tcrates/larp-gpu/src/pipeline/host.rs",
+      "M\tcrates/larp-gpu/src/pipeline/host/tests.rs",
+      "M\tcrates/larp-gpu/src/pipeline/make.rs",
+      "A\tcrates/larp-gpu/src/pipeline/manifest.rs",
+      "M\tcrates/larp-gpu/src/pipeline/samplers.rs",
+      "D\tcrates/larp-gpu/src/pipeline/usage.rs",
+      "M\tcrates/larp-gpu/src/planes.rs",
+      "M\tcrates/larp-gpu/src/query.rs",
+      "M\tcrates/larp-gpu/src/queue.rs",
+      "D\tcrates/larp-gpu/src/recordstats.rs",
+      "M\tcrates/larp-gpu/src/reflex.rs",
+      "M\tcrates/larp-gpu/src/resource.rs",
+      "M\tcrates/larp-gpu/src/rt.rs",
+      "M\tcrates/larp-gpu/src/safecopy.rs",
+      "D\tcrates/larp-gpu/src/safecopy/tests.rs",
+      "D\tcrates/larp-gpu/src/safecopy/upload.rs",
+      "M\tcrates/larp-gpu/src/shader_replace.rs",
+      "M\tcrates/larp-gpu/src/shadow.rs",
+      "M\tcrates/larp-gpu/src/sharpen.rs",
+      "M\tcrates/larp-gpu/src/slfg.rs",
+      "M\tcrates/larp-gpu/src/slfg/abi.rs",
+      "M\tcrates/larp-gpu/src/slotfree.rs",
+      "D\tcrates/larp-gpu/src/slotfree/queue.rs",
+      "D\tcrates/larp-gpu/src/slotfree/tests.rs",
+      "D\tcrates/larp-gpu/src/slsr.rs",
+      "M\tcrates/larp-gpu/src/staging.rs",
+      "M\tcrates/larp-gpu/src/stall.rs",
+      "M\tcrates/larp-gpu/src/submitzones.rs",
+      "M\tcrates/larp-gpu/src/tableslots.rs",
+      "M\tcrates/larp-gpu/src/watch.rs",
+      "D\tcrates/larp-gpu/src/xefg.rs",
+      "D\tcrates/larp-gpu/src/xefg/hud_probe.rs",
+      "A\tcrates/larp-gpu/tests/check-d3d12ma-gnu.sh",
+      "A\tcrates/larp-hle/src/inputnames.rs",
+      "M\tcrates/larp-hle/src/lib.rs",
+      "M\tcrates/larp-hle/src/mapmouse.rs",
+      "M\tcrates/larp-hle/src/modules/apu.rs",
+      "M\tcrates/larp-hle/src/modules/audio.rs",
+      "D\tcrates/larp-hle/src/modules/audio_lock.rs",
+      "M\tcrates/larp-hle/src/modules/bink.rs",
+      "M\tcrates/larp-hle/src/modules/d3d12x.rs",
+      "M\tcrates/larp-hle/src/modules/dsp.rs",
+      "M\tcrates/larp-hle/src/modules/dstorage.rs",
+      "D\tcrates/larp-hle/src/modules/dstorage/reader.rs",
+      "M\tcrates/larp-hle/src/modules/dstorage/stats.rs",
+      "M\tcrates/larp-hle/src/modules/dstorage/store.rs",
+      "A\tcrates/larp-hle/src/modules/dstorage/submit_bench.rs",
+      "M\tcrates/larp-hle/src/modules/files.rs",
+      "M\tcrates/larp-hle/src/modules/gameinput.rs",
+      "D\tcrates/larp-hle/src/modules/gameinput/key_edges.rs",
+      "M\tcrates/larp-hle/src/modules/gameinput/mouse.rs",
+      "D\tcrates/larp-hle/src/modules/gameinput/mouse/extended.rs",
+      "D\tcrates/larp-hle/src/modules/gameinput/mouse/semantic.rs",
+      "M\tcrates/larp-hle/src/modules/gameinput/playstation.rs",
+      "M\tcrates/larp-hle/src/modules/gameinput/script.rs",
+      "M\tcrates/larp-hle/src/modules/gameinput/sdl.rs",
+      "A\tcrates/larp-hle/src/modules/gameinput/touchpad.rs",
+      "M\tcrates/larp-hle/src/modules/lifecycle.rs",
+      "D\tcrates/larp-hle/src/modules/lifecycle/cursor.rs",
+      "D\tcrates/larp-hle/src/modules/lifecycle/ime.rs",
+      "D\tcrates/larp-hle/src/modules/lifecycle/window_tests.rs",
+      "M\tcrates/larp-hle/src/modules/media.rs",
+      "M\tcrates/larp-hle/src/modules/xgamesave.rs",
+      "M\tcrates/larp-hle/src/modules/xmem.rs",
+      "M\tcrates/larp-hle/src/modules/xstore.rs",
+      "M\tcrates/larp-hle/src/mousehook.rs",
+      "M\tcrates/larp-hle/src/settings.rs",
+      "M\tcrates/larp-hle/src/settings/extra.rs",
+      "M\tcrates/larp-hle/src/settings/file.rs",
+      "M\tcrates/larp-hle/src/settings/look.rs",
+      "M\tcrates/larp-hle/src/settings/menu.rs",
+      "D\tcrates/larp-hle/src/settings/preset.rs",
+      "M\tcrates/larp-hle/src/settings/share.rs",
+      "D\tcrates/larp-hle/src/settings/transaction.rs",
+      "A\tcrates/larp-hle/src/spatial_fallback.rs",
+      "M\tcrates/larp-hle/src/vehicle.rs",
+      "M\tcrates/larp-loader/Cargo.toml",
+      "M\tcrates/larp-loader/src/callhook.rs",
+      "M\tcrates/larp-loader/src/crash.rs",
+      "M\tcrates/larp-loader/src/ps5_rumble.rs",
+      "M\tcrates/larp-loader/src/relocate.rs",
+      "M\tcrates/larp-loader/src/replay.rs",
+      "M\tcrates/larp-loader/src/stacks.rs",
+      "M\tcrates/larp-loader/src/tls.rs",
+      "M\tcrates/larp-loader/src/vehicle_notch.rs",
+      "M\tcrates/larp-pe/src/image.rs",
+      "M\tcrates/larp-pe/src/implib.rs",
+      "M\tcrates/larp-pe/src/layout.rs",
+      "M\tcrates/larp-pipeline/src/cache.rs",
+      "M\tcrates/larp-shader/src/emit/buffer_tests.rs",
+      "M\tcrates/larp-shader/src/emit/by_hash/code.rs",
+      "M\tcrates/larp-shader/src/emit/host.rs",
+      "M\tcrates/larp-shader/src/emit/lower.rs",
+      "D\tcrates/larp-shader/src/emit/lowering_probe.rs",
+      "M\tcrates/larp-shader/src/emit/mod.rs",
+      "M\tcrates/larp-shader/src/lib.rs",
+      "M\tcrates/larp-shader/src/resource.rs",
+      "A\tdocs/backlog-maintenance.md",
+      "D\tdocs/changelog/README.md",
+      "D\tdocs/changelog/v0.0.1.md",
+      "D\tdocs/changelog/v0.0.2-rc.1.md",
+      "D\tdocs/compatibility-completion-2026-12-07.md",
+      "M\tdocs/controls-and-input.md",
+      "M\tdocs/controls.example.ini",
+      "D\tdocs/darner-pad-mnk-mapping-2026-12-08.zh-CN.md",
+      "D\tdocs/delusionfix-integration-assessment-2026-12-08.zh-CN.md",
+      "D\tdocs/dlss-authenticity-and-defects-2026-12-08.zh-CN.md",
+      "D\tdocs/dlss-foundation-for-mfg-rr-nr-2026-12-08.zh-CN.md",
+      "D\tdocs/dlss-mfg-feature-assessment-2026-12-07.zh-CN.md",
+      "D\tdocs/dlss-pr-compat-2026-12-08.zh-CN.md",
+      "D\tdocs/dlss-rr-investigation-gate-2026-12-08.zh-CN.md",
+      "D\tdocs/dlss5.md",
+      "A\tdocs/dstorage-submit-benchmark.md",
+      "D\tdocs/dxgi-exclusive-hang-2026-12-07.zh-CN.md",
+      "M\tdocs/environment-variables.md",
+      "M\tdocs/faq.md",
+      "D\tdocs/frame-rate-timing.zh-CN.md",
+      "D\tdocs/input-followup-verification-2026-12-07.zh-CN.md",
+      "D\tdocs/input-integration-2026-12-06.md",
+      "A\tdocs/launchers/1-Select-Game-Folder.bat",
+      "R093\tscripts/maintenance/2-Fix-NVIDIA-ShaderHeap-RunAsAdmin.bat\tdocs/launchers/2-Fix-NVIDIA-ShaderHeap-RunAsAdmin.bat",
+      "R076\tscripts/maintenance/2b-Optional-Defender-Exclusion-RunAsAdmin.bat\tdocs/launchers/2b-Optional-Defender-Exclusion-RunAsAdmin.bat",
+      "A\tdocs/launchers/3-Play-SeriesS-KBM.bat",
+      "A\tdocs/launchers/3-Play-SeriesX-KBM.bat",
+      "A\tdocs/launchers/4-Play-SeriesS-Gamepad-Xbox.bat",
+      "A\tdocs/launchers/4-Play-SeriesX-Gamepad-Xbox.bat",
+      "A\tdocs/launchers/5-Play-SeriesS-Gamepad-PS.bat",
+      "A\tdocs/launchers/5-Play-SeriesX-Gamepad-PS.bat",
+      "A\tdocs/launchers/README.md",
+      "D\tdocs/linux.md",
+      "D\tdocs/live-resolution.zh-CN.md",
+      "D\tdocs/native-controller-controls.zh-CN.md",
+      "D\tdocs/performance-and-stutter.md",
+      "D\tdocs/performance-and-stutter.zh.md",
+      "D\tdocs/performance-hotspot-mining-2026-12-08.zh-CN.md",
+      "D\tdocs/performance-native-4k60-directions-2026-12-08.zh-CN.md",
+      "D\tdocs/performance-shader-layer-2026-12-08.zh-CN.md",
+      "D\tdocs/pr-evaluation-2026-12-07.md",
+      "M\tdocs/releases.md",
+      "D\tdocs/rr-nr-kickoff-2026-12-08.zh-CN.md",
+      "D\tdocs/semantic-action-splitting.zh-CN.md",
+      "M\tdocs/setup-and-quickstart.md",
+      "D\tdocs/translations.md",
+      "M\tdocs/troubleshooting-and-crashes.md",
+      "D\tdocs/zlarp-integration.md",
+      "D\tlinux/mako.example.toml",
+      "M\tlocales/de.json",
+      "M\tlocales/en.json",
+      "M\tlocales/es.json",
+      "M\tlocales/fr.json",
+      "A\tlocales/it.json",
+      "M\tlocales/pl.json",
+      "M\tlocales/pt-BR.json",
+      "M\tlocales/ru.json",
+      "M\tlocales/tr.json",
+      "M\tlocales/zh-CN.json",
+      "M\tlocales/zh-TW.json",
+      "D\tpackaging",
+      "D\tscripts/README.md",
+      "D\tscripts/build/build.ps1",
+      "D\tscripts/diagnostics/series-x-cpu-times.cmd",
+      "D\tscripts/diagnostics/series-x-gpu-stages.cmd",
+      "D\tscripts/diagnostics/series-x-gpu-times.cmd",
+      "D\tscripts/diagnostics/series-x-workers-5.cmd",
+      "D\tscripts/diagnostics/series-x-workers-6.cmd",
+      "D\tscripts/diagnostics/series-x-workers-7.cmd",
+      "D\tscripts/diagnostics/series-x-workers-8.cmd",
+      "D\tscripts/launchers/1-Select-Game-Folder.bat",
+      "D\tscripts/launchers/3-Play-SeriesS-KBM.bat",
+      "D\tscripts/launchers/3-Play-SeriesX-KBM.bat",
+      "D\tscripts/launchers/4-Play-SeriesS-Gamepad-Xbox.bat",
+      "D\tscripts/launchers/4-Play-SeriesX-Gamepad-Xbox.bat",
+      "D\tscripts/launchers/5-Play-SeriesS-Gamepad-PS.bat",
+      "D\tscripts/launchers/5-Play-SeriesX-Gamepad-PS.bat",
+      "D\tscripts/launchers/README.md",
+      "D\tscripts/launchers/configure.cmd",
+      "D\tscripts/launchers/series-s.cmd",
+      "D\tscripts/launchers/series-x.cmd",
+      "D\tscripts/release/README.md",
+      "D\tscripts/release/package.ps1",
+      "D\tscripts/release/publish.py",
+      "D\tscripts/runtime/configure.ps1",
+      "D\tscripts/runtime/launch.ps1",
+      "D\tscripts/tests/launch-compat.Tests.ps1",
+      "D\tscripts/tests/launch.Tests.ps1",
+      "D\tscripts/tests/package.Tests.ps1",
+      "D\tscripts/tests/test_publish.py",
+      "M\tshaders/replace/08e50a381bf0a55d.compute.hlsl",
+      "M\tshaders/replace/0fa0a1fcb90a8d21.compute.hlsl",
+      "M\tshaders/replace/191ecaed66eea3b1.compute.hlsl",
+      "M\tshaders/replace/381ef16494cc782d.compute.hlsl",
+      "M\tshaders/replace/41d9434155880e8a.compute.hlsl",
+      "M\tshaders/replace/6d7fe7745ab9c6d8.compute.hlsl",
+      "M\tshaders/replace/8e5d070d8d4793ea.compute.hlsl",
+      "D\tshaders/replace/926c46bab3b86bd6.compute.interface",
+      "M\tshaders/replace/README.md",
+      "M\ttools/audio-tests/README.md",
+      "M\ttools/frame-report/README.md",
+      "M\ttools/frame-report/frame_report.py",
+      "M\ttools/frame-report/test_frame_report.py",
+      "M\ttools/measure/analyze.py",
+      "M\ttools/measure/tests/test_analyze.py",
+      "A\ttools/pr-groups/README.md",
+      "A\ttools/pr-groups/pr_groups.py",
+      "A\ttools/pr-groups/test_pr_groups.py"
+    ]
+  },
+  "continuation": {
+    "date": "2026-12-08",
+    "community_tip_unchanged": true,
+    "scope": "continue previous pending groups against the same fetched snapshot; no new fetch, commit or push",
+    "remaining": [
+      "GNU ABI cross-compilation script execution requires LLVM-MinGW, DirectX-Headers and bash; source integrated but GNU result unverified.",
+      "Live game/D3D12 stress/audio endpoint/USB-BT transport/mixed-DPI-focus/controller-keyboard coexistence and performance acceptance remain unverified.",
+      "Historical 342-path full difference inventory remains an inventory, not a fresh complete integration audit; 19 interval local-policy exclusions remain intentional behavioral differences."
+    ]
+  },
+  "partial_resolution_round": {
+    "date": "2026-12-08",
+    "scope": "resolve the previous 29 partial paths against unchanged 06c7b85; no fetch, Git commit or push",
+    "original_partial_paths": [
+      "apps/larp/src/hooks.rs",
+      "apps/larp/src/main.rs",
+      "apps/larp/src/mods.rs",
+      "apps/larp/src/run.rs",
+      "crates/larp-game/src/hooks.rs",
+      "crates/larp-game/src/settings.rs",
+      "crates/larp-gpu/src/dlss.rs",
+      "crates/larp-gpu/src/dlssfg.rs",
+      "crates/larp-gpu/src/host.rs",
+      "crates/larp-gpu/src/lib.rs",
+      "crates/larp-gpu/src/list.rs",
+      "crates/larp-hle/src/lib.rs",
+      "crates/larp-hle/src/mapmouse.rs",
+      "crates/larp-hle/src/modules/lifecycle.rs",
+      "crates/larp-hle/src/settings.rs",
+      "crates/larp-hle/src/settings/menu.rs",
+      "crates/larp-hle/src/settings/share.rs",
+      "crates/larp-hle/src/vehicle.rs",
+      "docs/environment-variables.md",
+      "locales/de.json",
+      "locales/en.json",
+      "locales/es.json",
+      "locales/fr.json",
+      "locales/pl.json",
+      "locales/pt-BR.json",
+      "locales/ru.json",
+      "locales/tr.json",
+      "locales/zh-CN.json",
+      "locales/zh-TW.json"
+    ],
+    "original_path_outcomes": {
+      "local-policy": 1,
+      "adapted": 25,
+      "already-covered": 3
+    },
+    "dependency_path_outcomes": {
+      "adapted": 10,
+      "partial": 1
+    },
+    "dependency_paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "apps/larp/Cargo.toml",
+      "crates/larp-gpu/src/copystat.rs",
+      "crates/larp-gpu/src/slfg.rs",
+      "crates/larp-hle/src/inputnames.rs",
+      "crates/larp-hle/src/modules/gameinput.rs",
+      "crates/larp-hle/src/modules/gameinput/playstation.rs",
+      "crates/larp-hle/src/modules/gameinput/sdl.rs",
+      "crates/larp-hle/src/modules/gameinput/touchpad.rs",
+      "crates/larp-hle/src/modules/gameinput/mouse.rs"
+    ],
+    "explicit_exclusion": "Detached permanent 500ms LOD writer when live hook fails is excluded; local object_detail_distance callback retained. Fallback behavior is not implemented or claimed equivalent.",
+    "parallel_work": "Preserve existing dirty files, launch/packaging work and DelusionFix shader changes; no broad staging, formatting or source overwrite."
+  },
+  "remaining17_resolution_round": {
+    "date": "2026-12-08",
+    "community_tip_unchanged": true,
+    "scope": "Resolve the previous 16 pending paths plus 1 partial input path against fixed 06c7b85; no fetch, Git commit or push.",
+    "original_paths": [
+      "README.md",
+      "crates/larp-gpu/d3d12ma/shim.cpp",
+      "crates/larp-gpu/tests/check-d3d12ma-gnu.sh",
+      "crates/larp-hle/src/modules/gameinput/mouse.rs",
+      "crates/larp-hle/src/settings/extra.rs",
+      "crates/larp-hle/src/settings/file.rs",
+      "docs/backlog-maintenance.md",
+      "docs/controls-and-input.md",
+      "docs/controls.example.ini",
+      "docs/dstorage-submit-benchmark.md",
+      "docs/faq.md",
+      "docs/releases.md",
+      "docs/setup-and-quickstart.md",
+      "docs/troubleshooting-and-crashes.md",
+      "tools/pr-groups/README.md",
+      "tools/pr-groups/pr_groups.py",
+      "tools/pr-groups/test_pr_groups.py"
+    ],
+    "outcomes": {
+      "adapted": 16,
+      "already-covered": 1
+    },
+    "path_reasons": {
+      "README.md": "按本地品牌和实际功能适配十一语言、源码启动、配置路径与固定快照整合范围；历史验证日期保留，不把社区发布说明作为本地实测承诺。",
+      "crates/larp-gpu/d3d12ma/shim.cpp": "allocation_info helper 适配 MSVC 聚合返回与 Windows GNU DirectX-Headers 显式返回缓冲 ABI，两处生产调用共用；MSVC 工作区验证通过，GNU 工具链实编译仍待执行。",
+      "crates/larp-gpu/tests/check-d3d12ma-gnu.sh": "接入 LLVM-MinGW 自带头文件及显式 DirectX-Headers 双重语法检查和成员函数签名断言；本机无所需 bash/clang，脚本未执行。",
+      "crates/larp-hle/src/modules/gameinput/mouse.rs": "补齐 controls 候选路径去重与 settings 同级候选、空标量忽略而显式空动作解除绑定、BOM 保存、飞行已占用镜头键及提示过滤、捕获成功后再消费首击/清除重试标志、销毁释放。备用移动及别名由本地集中路由覆盖，短按 100ms 过期和失焦清理由现有 taps/Hub 回归覆盖。保留本地三布局、两绑定槽、profile/事务、前台 HWND 所有权和集中光标管理；不移植社区默认键位迁移及线程 ShowCursor 计数模型，不声称其跨线程捕获模型等价。",
+      "crates/larp-hle/src/settings/extra.rs": "controls 菜单复用本地 LiveStore 的解析、稳定键及保存事务，避免独立写入覆盖 profile/备份；补齐默认 512 MiB/配置 heap 文案与 PowerShell 显式相对可执行路径及回归。",
+      "crates/larp-hle/src/settings/file.rs": "区间仅新增 renamed_key 读取/保存规范化和旧键往返测试；当前本地实现及测试已覆盖，不重复改写，保留严格编码和保存事务。",
+      "docs/backlog-maintenance.md": "新增本地只读 PR 快照/分组使用流程，区分分支合并、源码覆盖与实机验收；不移植社区治理权限、自动评论或调度流程。",
+      "docs/controls-and-input.md": "说明本地布局/稳定键、编码/路径优先级、空值、两槽备用移动、飞行过滤及释放，明确原生 USB/BT 触摸手势与 SDL 物理按压映射互不并行；保留本地独立动作。",
+      "docs/controls.example.ini": "示例注释与本地解析和默认键位保持一致，解释空动作、空标量、编码和飞行键冲突；不覆盖本地 melee/drag 等默认值。",
+      "docs/dstorage-submit-benchmark.md": "接入真实 Lanes::submit 微基准说明，并注明固定社区来源、本地执行边界及本轮未运行基准；不把锁内提交数据解释为 I/O 或游戏 FPS 收益。",
+      "docs/faq.md": "适配本地发布入口、飞行共享键限制、实际配置路径及固定快照覆盖口径。",
+      "docs/releases.md": "保留本地打包规则，说明社区固定来源与本地验收分离、FULL/UPDATE、缓存标签估计与 warm manifest 失效，不复制社区当前发布渠道承诺。",
+      "docs/setup-and-quickstart.md": "适配本地发布/启动器、源码原位启动与同构建 DXIL/运行库发现、有效配置目录和 heap 条件诊断，不承诺所有存档兼容。",
+      "docs/troubleshooting-and-crashes.md": "区分 device hung/removed、DRED 证据边界、源码 DXIL 与运行库发现、warm manifest 定向排查、编译后灰屏 Start 条件及可选 NVIDIA/Wine 排障；不建议无证据删除全部缓存。",
+      "tools/pr-groups/README.md": "接入只读分组工具说明，记录 UTF-8/离线 schema/完整分页及 hub 过滤限制，不含远端写操作。",
+      "tools/pr-groups/pr_groups.py": "接入提交/显式引用/非 hub 文件分组，适配 Windows UTF-8、Markdown 转义、规范离线 schema 与嵌套分页推进检查；移除 --post/评论/治理写入功能。",
+      "tools/pr-groups/test_pr_groups.py": "保留社区分组回归并补充 UTF-8 离线往返、Markdown 转义与拒绝 --post，18 项通过。"
+    },
+    "explicit_input_boundaries": [
+      "Keep local Default/Classic/LeftHanded numbering, semantic action profiles, two binding slots, stable keys and transactional saves; community arbitrary-length bindings and automatic preset default migration are not imported.",
+      "Keep foreground-owned HWND routing and central cursor visibility; community per-thread ShowCursor accounting/cross-thread transfer model is not implemented or claimed equivalent.",
+      "SDL backend and native Host/HID backend are alternatives. SDL maps physical pad presses but does not enable native capacitive gestures concurrently.",
+      "Existing per-device Taps retains unread digital taps for at most 100ms; Hub clears blocked/background input. Existing regression tests passed, not newly attributed to this round."
+    ],
+    "backup_directory": "../community-06c7b85-remaining17-2026-12-08",
+    "parallel_work": "Existing dirty files, launch/package work and DelusionFix changes preserved; no broad staging or formatting."
+  }
+}

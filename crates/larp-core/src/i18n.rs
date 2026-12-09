@@ -213,6 +213,8 @@ mod tests {
         assert_eq!(language_tag("en_US.UTF-8"), Some("en"));
         assert_eq!(language_tag("de-AT"), Some("de"));
         assert_eq!(language_tag("fr-CA"), Some("fr"));
+        assert_eq!(language_tag("it_IT.UTF-8"), Some("it"));
+        assert_eq!(language_tag("it-CH"), Some("it"));
         assert_eq!(language_tag("es-ES"), Some("es"));
         assert_eq!(language_tag("es_MX.UTF-8"), Some("es"));
         assert_eq!(language_tag("pl-PL"), Some("pl"));
@@ -282,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn input_help_and_performance_presets_are_translated_not_english_copies() {
+    fn input_help_presets_and_fg_status_are_translated_not_english_copies() {
         let english = &CATALOGS[ENGLISH];
         for locale in CATALOGS.iter().filter(|catalog| catalog.tag != "en") {
             for &(key, base) in english.messages {
@@ -290,7 +292,9 @@ mod tests {
                     || matches!(key,
                         "controls.layout.about" | "controls.layout.label"
                         | "look.start.graphics_preset.label" | "look.start.graphics_preset.about"
-                        | "look.preset.restore" | "look.preset.performance")
+                        | "look.preset.restore" | "look.preset.performance"
+                        | "status.fg_needs_inputs" | "status.fg_needs_upscaler"
+                        | "status.fg_preset_unused" | "status.reason.fg_inputs")
                 {
                     assert_ne!(locale.message(key), Some(base), "{}: untranslated {key}", locale.tag);
                 }
@@ -301,7 +305,7 @@ mod tests {
     #[test]
     fn every_catalog_is_sorted_unique_complete_and_keeps_english_placeholders() {
         let english = &CATALOGS[ENGLISH];
-        assert_eq!(CATALOGS.len(), 10, "expected 10 bundled languages");
+        assert_eq!(CATALOGS.len(), 11, "expected 11 bundled languages");
         let mut seen_names = Vec::<&str>::new();
         for locale in CATALOGS {
             for id in std::iter::once(locale.tag).chain(locale.aliases.iter().copied()) {

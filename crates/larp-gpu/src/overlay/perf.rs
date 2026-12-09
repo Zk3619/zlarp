@@ -144,7 +144,13 @@ pub(super) fn generation() -> (u32, &'static str, bool, bool) {
     }
     if crate::slfg::live() {
         let n = crate::slfg::shown_per_frame();
-        return if n > 1 { (n, "DLSS", false, true) } else { (0, "", false, true) };
+        if n > 1 {
+            return (n, "DLSS", false, true);
+        }
+        // FG armed but last present reported 1x (menu / untagged): keep the
+        // asked multiplier so the panel does not drop FG FPS after ESC.
+        let asked = crate::dlssfg::streamline_requested_count();
+        return if asked != 0 { (asked + 1, "DLSS", false, true) } else { (0, "", false, true) };
     }
     match crate::dlssfg::running() {
         Some(g) => (

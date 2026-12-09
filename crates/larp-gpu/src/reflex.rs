@@ -153,6 +153,42 @@ pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
 }
 
+/// Forget the last mode given to the driver and re-apply [`wanted_now`] now.
+pub(crate) fn reassert() {
+    GIVEN.store(NONE, Relaxed);
+    let _ = api();
+}
+
+fn process_start() -> Instant {
+    static START: OnceLock<Instant> = OnceLock::new();
+    *START.get_or_init(Instant::now)
+}
+
+/// Until this many ms after [`process_start`], [`sleep_enabled`] skips the
+/// pre-tick sleep (FG-off cooldown while the driver still holds long estimates).
+static SLEEP_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Skip Reflex sleep for `ms` after Streamline FG turns off. play.log: Off
+/// re-enabled sleep immediately at ~32ms/tick (~22fps) for seconds before
+/// native recovered to ~35; Off→On LL bounce also dipped to ~10fps.
+pub(crate) fn suppress_sleep_for(ms: u64) {
+    let until = process_start().elapsed().as_millis() as u64 + ms;
+    SLEEP_SUPPRESS_UNTIL_MS.fetch_max(until, Relaxed);
+}
+
+fn sleep_suppressed() -> bool {
+    (process_start().elapsed().as_millis() as u64) < SLEEP_SUPPRESS_UNTIL_MS.load(Relaxed)
+}
+
+/// After Streamline FG turns off: keep Low Latency as-is (no Off bounce — that
+/// hitch crushed FPS), and suppress pre-tick sleep briefly so native presents
+/// retrain the driver before sleep resumes.
+pub(crate) fn reset_pacing_after_fg() {
+    suppress_sleep_for(3_000);
+    GIVEN.store(NONE, Relaxed);
+    let _ = api();
+}
+
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
     let wanted = wanted_now();
@@ -168,10 +204,9 @@ pub fn status() -> String {
     }
 }
 
-/// The calls while the mode is on. A change of what is asked for is given
-/// to the driver first.
-/// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex.
+/// The mode asked for; at least On while Streamline FG count is non-zero
+/// (DLSS-G needs Low Latency, not markers alone). When FG is Off, follow the
+/// user setting so sleep is not held at FG-trained intervals.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
     if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::streamline_requested_count() != 0 {
@@ -179,6 +214,11 @@ fn wanted_now() -> u8 {
     } else {
         wanted
     }
+}
+
+/// Whether Reflex Low Latency is active for the Streamline FG path.
+pub(crate) fn low_latency_active() -> bool {
+    ACTIVE.load(Relaxed)
 }
 
 fn api() -> Option<&'static Api> {
@@ -197,10 +237,18 @@ fn give(wanted: u8) {
     if GIVEN.load(Relaxed) == wanted {
         return;
     }
+    let active = apply_sleep_mode(wanted);
+    ACTIVE.store(active, Relaxed);
+    GIVEN.store(wanted, Relaxed);
+}
+
+/// Apply `wanted` to NVAPI / Streamline Reflex. Caller holds the give lock
+/// when used from [`reset_pacing_after_fg`].
+fn apply_sleep_mode(wanted: u8) -> bool {
     let on = wanted != Mode::Off as u8;
     // Off with NVAPI never loaded: nothing to tell the driver.
     let api = if on { Some(API.get_or_init(load)) } else { API.get() };
-    let active = match api {
+    match api {
         None => false,
         Some(Err(why)) => {
             if on {
@@ -241,9 +289,7 @@ fn give(wanted: u8) {
                 false
             }
         }
-    };
-    ACTIVE.store(active, Relaxed);
-    GIVEN.store(wanted, Relaxed);
+    }
 }
 
 fn load() -> Result<Api, String> {
@@ -367,31 +413,73 @@ fn mark(api: &Api, frame: u64, kind: Kind) {
     }
 }
 
-fn parse_sleep_enabled(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+fn parse_sleep_override(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Some(false),
+        "1" | "on" | "true" | "yes" => Some(true),
+        _ => None,
+    }
 }
 
-/// Whether [`tick_begin`] invokes the driver's pre-tick sleep (`LARP_REFLEX_SLEEP`,
-/// default `1`). Setting `LARP_REFLEX_SLEEP=0` keeps Reflex initialized and all
-/// Streamline PCL frame markers active (required by DLSS Frame Generation) while
-/// allowing one queued frame ahead so copy-queue work can overlap with graphics
-/// work instead of waiting behind the pre-tick sleep.
+/// Whether [`tick_begin`] invokes the driver's pre-tick sleep.
+///
+/// - `LARP_REFLEX_SLEEP=0/1` forces off/on.
+/// - Unset: **off while Streamline FG is asked**, on otherwise.
+///
+/// play.log evidence (series-x, same scene): FG off → sleep ~18ms / ~30fps;
+/// FG 2x on → sleep ~55ms / ~15fps while title GPU work stays a few ms. Sleep
+/// trains on FG-inflated present times and halves native ticks. Markers + Low
+/// Latency stay either way (required by DLSS-G). Swap-chain latency is left to
+/// Streamline (§12.1); do not pair this with `SetMaximumFrameLatency` on the
+/// proxy.
 fn sleep_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = parse_sleep_enabled(std::env::var("LARP_REFLEX_SLEEP").ok().as_deref());
-        if !on {
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+    let over = *OVERRIDE.get_or_init(|| {
+        let raw = std::env::var("LARP_REFLEX_SLEEP").ok();
+        let parsed = raw.as_deref().and_then(parse_sleep_override);
+        if let Some(false) = parsed {
             tracing::info!(
                 "Reflex: pre-tick CPU sleep disabled (LARP_REFLEX_SLEEP=0); Streamline Reflex & PCL markers remain active for frame generation"
             );
+        } else if parsed.is_none() {
+            tracing::info!(
+                "Reflex: pre-tick CPU sleep stays off while Streamline Reflex is active (set LARP_REFLEX_SLEEP=1 to force sleep)"
+            );
         }
-        on
-    })
+        parsed
+    });
+    match over {
+        Some(v) => v,
+        None => {
+            // Streamline Reflex path: never call slReflexSleep. play.log showed
+            // sleep ~20–55ms after FG Off (and with FG On) while title GPU was
+            // a few ms — sleep trains on proxy/FG Present times and pins native
+            // near half rate for seconds. Markers + Low Latency stay active.
+            if crate::slfg::reflex_ready() {
+                return false;
+            }
+            if crate::dlssfg::streamline_requested_count() != 0 || sleep_suppressed() {
+                return false;
+            }
+            true
+        }
+    }
 }
 
-/// Whether the pre-tick Reflex sleep runs (for Streamline buffer defaults).
+/// Env-forced sleep preference for Streamline buffer defaults (FG auto-skip is
+/// dynamic and must not shrink the flip queue at process start).
 pub(crate) fn sleep_is_enabled() -> bool {
-    sleep_enabled()
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        match std::env::var("LARP_REFLEX_SLEEP")
+            .ok()
+            .as_deref()
+            .and_then(parse_sleep_override)
+        {
+            Some(v) => v,
+            None => true,
+        }
+    })
 }
 
 /// The title's update thread is about to run a game tick: input sample,
@@ -414,7 +502,50 @@ pub fn tick_begin() {
         if refused {
             REFUSED.fetch_add(1, Relaxed);
         }
-        slept(before.elapsed().as_micros() as u64);
+        let us = before.elapsed().as_micros() as u64;
+        slept(us);
+        // #region agent log
+        {
+            static LAST: AtomicU64 = AtomicU64::new(0);
+            let now = process_start().elapsed().as_secs();
+            if LAST.swap(now, Relaxed) != now || us > 8_000 {
+                crate::agent_dbg::log(
+                    "B",
+                    "reflex.rs:tick_begin:sleep",
+                    "Reflex pre-tick sleep ran",
+                    &format!(
+                        "{{\"sleep_ms\":{:.2},\"streamline_api\":{},\"asked\":{},\"reflex_ready\":{},\"suppressed\":{}}}",
+                        us as f64 / 1000.0,
+                        api.streamline,
+                        crate::dlssfg::streamline_requested_count(),
+                        crate::slfg::reflex_ready(),
+                        sleep_suppressed()
+                    ),
+                );
+            }
+        }
+        // #endregion
+    } else {
+        // #region agent log
+        {
+            static LAST: AtomicU64 = AtomicU64::new(0);
+            let now = process_start().elapsed().as_secs();
+            if LAST.swap(now, Relaxed) != now {
+                crate::agent_dbg::log(
+                    "B",
+                    "reflex.rs:tick_begin:nosleep",
+                    "Reflex pre-tick sleep skipped",
+                    &format!(
+                        "{{\"asked\":{},\"reflex_ready\":{},\"suppressed\":{},\"live\":{}}}",
+                        crate::dlssfg::streamline_requested_count(),
+                        crate::slfg::reflex_ready(),
+                        sleep_suppressed(),
+                        crate::slfg::live()
+                    ),
+                );
+            }
+        }
+        // #endregion
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
@@ -646,7 +777,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_sleep_enabled;
+    use super::parse_sleep_override;
 
     #[test]
     fn async_present_markers_follow_execution_and_cancellation() {
@@ -694,14 +825,14 @@ mod tests {
     }
 
     #[test]
-    fn reflex_sleep_defaults_on_and_honors_disable_values() {
-        assert!(parse_sleep_enabled(None));
-        assert!(parse_sleep_enabled(Some("")));
-        assert!(parse_sleep_enabled(Some("1")));
-        assert!(parse_sleep_enabled(Some("true")));
-        assert!(!parse_sleep_enabled(Some("0")));
-        assert!(!parse_sleep_enabled(Some("off")));
-        assert!(!parse_sleep_enabled(Some("FALSE")));
-        assert!(!parse_sleep_enabled(Some(" no ")));
+    fn reflex_sleep_override_parses_force_on_off() {
+        assert_eq!(parse_sleep_override("1"), Some(true));
+        assert_eq!(parse_sleep_override("true"), Some(true));
+        assert_eq!(parse_sleep_override("0"), Some(false));
+        assert_eq!(parse_sleep_override("off"), Some(false));
+        assert_eq!(parse_sleep_override("FALSE"), Some(false));
+        assert_eq!(parse_sleep_override(" no "), Some(false));
+        assert_eq!(parse_sleep_override(""), None);
+        assert_eq!(parse_sleep_override("maybe"), None);
     }
 }
