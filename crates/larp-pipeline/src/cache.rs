@@ -51,7 +51,7 @@ impl Cache {
         let looking = larp_tracy::zone!("cache: look up");
         let key = CacheKey::new(converter, input);
         let path = self.path_for(&key);
-        let found = path.is_file();
+        let found = is_usable(&path);
         drop(looking);
         if found {
             tracing::trace!(converter = converter.id(), key = %key.to_hex(), "cache: hit");
@@ -60,8 +60,13 @@ impl Cache {
         // Skip the registry on hits; coalesce only concurrent misses for this path.
         let flight = Flight::new(&path);
         let _guard = flight.lock().lock().unwrap_or_else(|e| e.into_inner());
-        if path.is_file() {
+        if is_usable(&path) {
             return Ok(path.clone());
+        }
+        // A zero-length entry cannot be valid converter output. Remove it so
+        // a torn cache file does not remain a permanent hit.
+        if is_empty_file(&path) {
+            let _ = std::fs::remove_file(&path);
         }
         let output = converter
             .convert(input)
@@ -88,20 +93,29 @@ impl Cache {
                 Err(e) => return Err(e.into()),
             }
         };
-        let written = file.write_all(&output);
+        let written = file.write_all(&output).and_then(|()| file.sync_all());
         drop(file);
         let published = written.and_then(|()| std::fs::rename(&tmp, &path));
         if published.is_err() {
             let _ = std::fs::remove_file(&tmp);
             // A concurrent process may have published the same key while we
             // converted. If the destination now exists, treat it as a hit.
-            if path.is_file() {
+            if is_usable(&path) {
                 return Ok(path.clone());
             }
         }
         published?;
         Ok(path.clone())
     }
+}
+
+/// Cache entries are published only after conversion; empty files are torn.
+fn is_usable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
+fn is_empty_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0)
 }
 
 type FlightMap = HashMap<PathBuf, Arc<Mutex<()>>>;
@@ -333,5 +347,26 @@ mod tests {
         let path = dir.0.get_or_convert(&converter, b"retry").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"retry");
         assert!(!flights().lock().unwrap().contains_key(&path));
+    }
+
+    #[test]
+    fn zero_length_entry_is_reconverted() {
+        let dir = TestDir::new();
+        let calls = AtomicUsize::new(0);
+        let converter = TestConverter(|input: &[u8]| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(input.iter().rev().copied().collect())
+        });
+        let key = CacheKey::new(&converter, b"torn");
+        let path = dir.0.path_for(&key);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+
+        let published = dir.0.get_or_convert(&converter, b"torn").unwrap();
+        assert_eq!(std::fs::read(&published).unwrap(), b"nrot");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let warm = dir.0.get_or_convert(&converter, b"torn").unwrap();
+        assert_eq!(std::fs::read(warm).unwrap(), b"nrot");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }

@@ -44,8 +44,8 @@ pub fn use_shader_cache(dir: std::path::PathBuf, pipelines: std::path::PathBuf) 
 }
 
 pub use larp_gpu::pipeline::{
-    configure_graphics_pipeline_residency, render_phases_hooked, save_pipeline_cache, stacks_at_stall,
-    wait_until_all_made,
+    configure_graphics_pipeline_residency, render_phases_hooked, save_pipeline_cache,
+    stacks_at_stall, wait_until_all_made,
 };
 /// Our own compiled shaders in place of translations, for the run's start and the offline
 /// translator.
@@ -99,4 +99,7 @@ pub(crate) fn module() -> HleModule {
 }
 
 /// Computes the experimental title-side HUD dimensions selected in settings.
-pub use larp_gpu::hud_layout::{virtual_hud, active_virtual_size, enable_live, selected_edges, selected_virtual_size, set_active_virtual_size};
+pub use larp_gpu::hud_layout::{
+    active_virtual_size, enable_live, selected_edges, selected_virtual_size,
+    set_active_virtual_size, virtual_hud,
+};

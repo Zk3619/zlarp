@@ -196,7 +196,9 @@ pub fn status() -> String {
         return larp_core::i18n::text("status.reflex_next_frame").to_owned();
     }
     match API.get() {
-        Some(Err(why)) if wanted != Mode::Off as u8 => larp_core::i18n::format("status.not_there", &[&crate::dlss::unavailable_reason(why)]),
+        Some(Err(why)) if wanted != Mode::Off as u8 => {
+            larp_core::i18n::format("status.not_there", &[&crate::dlss::unavailable_reason(why)])
+        }
         _ if wanted != Mode::Off as u8 && !ACTIVE.load(Relaxed) => {
             larp_core::i18n::text("status.reflex_refused").to_owned()
         }
@@ -209,7 +211,10 @@ pub fn status() -> String {
 /// user setting so sleep is not held at FG-trained intervals.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::streamline_requested_count() != 0 {
+    if wanted == Mode::Off as u8
+        && crate::slfg::live()
+        && crate::dlssfg::streamline_requested_count() != 0
+    {
         Mode::On as u8
     } else {
         wanted
@@ -226,7 +231,11 @@ fn api() -> Option<&'static Api> {
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
     }
-    if ACTIVE.load(Relaxed) { API.get()?.as_ref().ok() } else { None }
+    if ACTIVE.load(Relaxed) {
+        API.get()?.as_ref().ok()
+    } else {
+        None
+    }
 }
 
 /// Gives the mode asked for to the driver: one thread at a time.
@@ -247,7 +256,11 @@ fn give(wanted: u8) {
 fn apply_sleep_mode(wanted: u8) -> bool {
     let on = wanted != Mode::Off as u8;
     // Off with NVAPI never loaded: nothing to tell the driver.
-    let api = if on { Some(API.get_or_init(load)) } else { API.get() };
+    let api = if on {
+        Some(API.get_or_init(load))
+    } else {
+        API.get()
+    };
     match api {
         None => false,
         Some(Err(why)) => {
@@ -276,7 +289,10 @@ fn apply_sleep_mode(wanted: u8) -> bool {
                 unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
             };
             if status != 0 {
-                tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
+                tracing::warn!(
+                    status,
+                    "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)"
+                );
                 false
             } else if on {
                 tracing::info!(
@@ -305,8 +321,16 @@ fn load() -> Result<Api, String> {
         unsafe extern "C" fn unused_marker(_: *mut c_void, _: *mut Marker) -> i32 {
             -1
         }
-        tracing::info!("Reflex: through Streamline (its frame generation needs Streamline's Reflex and PCL markers)");
-        return Ok(Api { streamline: true, device: 0, set_sleep_mode: unused_mode, sleep: unused_sleep, marker: unused_marker });
+        tracing::info!(
+            "Reflex: through Streamline (its frame generation needs Streamline's Reflex and PCL markers)"
+        );
+        return Ok(Api {
+            streamline: true,
+            device: 0,
+            set_sleep_mode: unused_mode,
+            sleep: unused_sleep,
+            marker: unused_marker,
+        });
     }
     let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
     // SAFETY: a terminated name.
@@ -323,22 +347,31 @@ fn load() -> Result<Api, String> {
     let find = |id: u32, name: &str| {
         // SAFETY: as above.
         let f = unsafe { query(id) };
-        if f.is_null() { Err(format!("NVAPI has no {name}")) } else { Ok(f) }
+        if f.is_null() {
+            Err(format!("NVAPI has no {name}"))
+        } else {
+            Ok(f)
+        }
     };
     // SAFETY: each is NVAPI's function of that number, with its signature
     // from NVAPI's header.
     let (initialize, set_sleep_mode, sleep, marker) = unsafe {
         (
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(find(INITIALIZE, "NvAPI_Initialize")?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32>(find(
-                SET_SLEEP_MODE,
-                "NvAPI_D3D_SetSleepMode",
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(find(
+                INITIALIZE,
+                "NvAPI_Initialize",
             )?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(find(SLEEP, "NvAPI_D3D_Sleep")?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32>(find(
-                SET_LATENCY_MARKER,
-                "NvAPI_D3D_SetLatencyMarker",
+            std::mem::transmute::<
+                *mut c_void,
+                unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32,
+            >(find(SET_SLEEP_MODE, "NvAPI_D3D_SetSleepMode")?),
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(find(
+                SLEEP,
+                "NvAPI_D3D_Sleep",
             )?),
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32>(
+                find(SET_LATENCY_MARKER, "NvAPI_D3D_SetLatencyMarker")?,
+            ),
         )
     };
     // SAFETY: NVAPI's initialisation, which takes nothing.
@@ -346,7 +379,13 @@ fn load() -> Result<Api, String> {
     if status != 0 {
         return Err(format!("NvAPI_Initialize: status {status}"));
     }
-    Ok(Api { streamline: false, device: host.device.as_raw() as usize, set_sleep_mode, sleep, marker })
+    Ok(Api {
+        streamline: false,
+        device: host.device.as_raw() as usize,
+        set_sleep_mode,
+        sleep,
+        marker,
+    })
 }
 
 /// The counter the frames' numbers come from (the first is 1).
@@ -383,7 +422,10 @@ const POSTED: usize = 4;
 
 fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
     static SUBMITTING: OnceLock<Mutex<Submitting>> = OnceLock::new();
-    SUBMITTING.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+    SUBMITTING
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Since the last line: sleeps, their microseconds and the longest; presents
@@ -406,7 +448,13 @@ fn mark(api: &Api, frame: u64, kind: Kind) {
         }
         return;
     }
-    let mut marker = Marker { version: version::<Marker>(), frame, kind: kind as u32, reserved0: 0, reserved: [0; 56] };
+    let mut marker = Marker {
+        version: version::<Marker>(),
+        frame,
+        kind: kind as u32,
+        reserved0: 0,
+        reserved: [0; 56],
+    };
     // SAFETY: the host device and a structure of the version it names.
     if unsafe { (api.marker)(api.device as *mut c_void, &mut marker) } != 0 {
         REFUSED.fetch_add(1, Relaxed);
@@ -575,14 +623,20 @@ struct Simulation {
 fn thread_cpu_us() -> Option<u64> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
-    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let mut times = [FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    }; 4];
     // SAFETY: four distinct FILETIME outputs and the calling thread's pseudo-handle.
     let ok = unsafe {
         let p = times.as_mut_ptr();
         GetThreadTimes(GetCurrentThread(), p, p.add(1), p.add(2), p.add(3))
     };
     (ok != 0).then(|| {
-        times[2..].iter().map(|t| ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) / 10).sum()
+        times[2..]
+            .iter()
+            .map(|t| ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) / 10)
+            .sum()
     })
 }
 
@@ -592,7 +646,10 @@ impl Drop for Simulation {
         {
             let wall = self.began.elapsed();
             if wall.as_millis() >= 100 {
-                let cpu = self.cpu.zip(thread_cpu_us()).map(|(before, after)| after.saturating_sub(before));
+                let cpu = self
+                    .cpu
+                    .zip(thread_cpu_us())
+                    .map(|(before, after)| after.saturating_sub(before));
                 tracing::debug!(
                     wall_ms = wall.as_secs_f64() * 1000.0,
                     thread_cpu_ms = ?cpu.map(|us| us as f64 / 1000.0),
@@ -643,7 +700,11 @@ pub fn frame_posted(token: u64) {
     if !ACTIVE.load(Relaxed) {
         return;
     }
-    let frame = if built != 0 { (built, true) } else { (number(), false) };
+    let frame = if built != 0 {
+        (built, true)
+    } else {
+        (number(), false)
+    };
     let mut submitting = submitting();
     submitting.posted.push_back(frame);
     while submitting.posted.len() > POSTED {
@@ -658,7 +719,10 @@ pub(crate) fn submit_begin() {
     let Some(api) = api() else { return };
     let frame = {
         let mut submitting = submitting();
-        let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
+        let frame = submitting
+            .posted
+            .pop_front()
+            .unwrap_or_else(|| (number(), false));
         submitting.current = Some(frame);
         frame.0
     };
@@ -668,8 +732,17 @@ pub(crate) fn submit_begin() {
 /// End title submission, carrying its frame and marker backend to the thread
 /// which actually presents it. Enqueueing work is not a Present call.
 pub(crate) fn submitted() -> Present {
-    let Some(api) = api() else { return Present { api: None, frame: 0, begun: false } };
-    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    let Some(api) = api() else {
+        return Present {
+            api: None,
+            frame: 0,
+            begun: false,
+        };
+    };
+    let (frame, ticked) = submitting()
+        .current
+        .take()
+        .unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
     mark(api, frame, Kind::SubmitEnd);
     Present::new(api, frame)
@@ -686,13 +759,21 @@ pub(crate) struct Present {
 
 impl Present {
     fn new(api: &'static Api, frame: u64) -> Self {
-        Self { api: Some(api), frame, begun: false }
+        Self {
+            api: Some(api),
+            frame,
+            begun: false,
+        }
     }
 
-    pub(crate) fn frame(&self) -> u64 { self.frame }
+    pub(crate) fn frame(&self) -> u64 {
+        self.frame
+    }
 
     pub(crate) fn begin(&mut self) {
-        if !self.begun && let Some(api) = self.api {
+        if !self.begun
+            && let Some(api) = self.api
+        {
             mark(api, self.frame, Kind::PresentStart);
             self.begun = true;
         }
@@ -701,7 +782,9 @@ impl Present {
 
 impl Drop for Present {
     fn drop(&mut self) {
-        if self.begun && let Some(api) = self.api {
+        if self.begun
+            && let Some(api) = self.api
+        {
             mark(api, self.frame, Kind::PresentEnd);
         }
     }
@@ -787,12 +870,25 @@ mod tests {
         unsafe extern "C" fn marker(_: *mut c_void, marker: *mut Marker) -> i32 {
             // SAFETY: mark() supplies a live Marker for this synchronous call.
             let marker = unsafe { &*marker };
-            EVENTS.lock().unwrap().push((marker.frame, marker.kind, std::thread::current().id()));
+            EVENTS
+                .lock()
+                .unwrap()
+                .push((marker.frame, marker.kind, std::thread::current().id()));
             0
         }
-        unsafe extern "C" fn mode(_: *mut c_void, _: *mut SleepMode) -> i32 { 0 }
-        unsafe extern "C" fn sleep(_: *mut c_void) -> i32 { 0 }
-        static TEST_API: Api = Api { streamline: false, device: 0, set_sleep_mode: mode, sleep, marker };
+        unsafe extern "C" fn mode(_: *mut c_void, _: *mut SleepMode) -> i32 {
+            0
+        }
+        unsafe extern "C" fn sleep(_: *mut c_void) -> i32 {
+            0
+        }
+        static TEST_API: Api = Api {
+            streamline: false,
+            device: 0,
+            set_sleep_mode: mode,
+            sleep,
+            marker,
+        };
         EVENTS.lock().unwrap().clear();
         let present = Present::new(&TEST_API, 41);
         let (send, receive) = mpsc::channel::<Present>();
@@ -810,15 +906,27 @@ mod tests {
         });
         send.send(present).unwrap();
         // The submitter returned and the job has not yet executed.
-        assert!(EVENTS.lock().unwrap().is_empty(), "queued work must not mark PresentStart/End");
+        assert!(
+            EVENTS.lock().unwrap().is_empty(),
+            "queued work must not mark PresentStart/End"
+        );
         run.send(()).unwrap();
-        let thread = began.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert_eq!(*EVENTS.lock().unwrap(), [(41, Kind::PresentStart as u32, thread)]);
+        let thread = began
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(
+            *EVENTS.lock().unwrap(),
+            [(41, Kind::PresentStart as u32, thread)]
+        );
         finish.send(()).unwrap();
         worker.join().unwrap();
-        assert_eq!(*EVENTS.lock().unwrap(), [
-            (41, Kind::PresentStart as u32, thread), (41, Kind::PresentEnd as u32, thread),
-        ]);
+        assert_eq!(
+            *EVENTS.lock().unwrap(),
+            [
+                (41, Kind::PresentStart as u32, thread),
+                (41, Kind::PresentEnd as u32, thread),
+            ]
+        );
         EVENTS.lock().unwrap().clear();
         drop(Present::new(&TEST_API, 42)); // Skipped/cancelled before execution.
         assert!(EVENTS.lock().unwrap().is_empty());

@@ -95,6 +95,10 @@ Match the **`+0x...`** offset after `dll` to the table below:
   2. You can also keep output resolution higher and lower **`Upscaler Scale`** in the `F10` menu (`Quality` / `Balanced` / `Performance`) to reduce internal rendering load.
   3. For **21:9 / 32:9 Ultrawide**, use `resolution = 3440x1440` or `5120x1440` (or [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide)).
 
+### `+0x2473e88` — Render-Target Alias Pool Is Full
+- **Observed Cause:** The title requested more aliased render targets for one step than its pool holds. This address is build-specific; attach the complete crash log when the context differs.
+- **What to Try:** Lower the internal render size with `upscaler_mode = quality` or `balanced`. Restore experimental quality options to `default` before reporting.
+
 ### `+0x2219650` — Crashes During Boot Screens on Series S
 - **Registers:** `rdx = rdi = 0x882000`, `r8 = rsi = 0x10000`
 - **Reported scenario:** This offset has been reported during Series S boot with native scaling. The offset and a native scale alone do not prove a universal hardware or mode limitation; retain the full crash log.
@@ -112,6 +116,10 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **Registers:** `rax = 0x17fb0`, `rbx = 0x50`, `rsi = r8 = 0x6c0`
 - **Exact Cause:** The game could not set up your default playback device (it uses Windows spatial audio, `ISpatialAudioClient`, on it) and went on without an audio output. In that mode its audio mix takes the audio stream lock and returns without giving it back (a bug in the game that a console never reaches). The audio thread then waits on that lock forever, nothing empties the effect command buffers the game fills every tick, and the game breaks when one is full.
 - **Fix:** Fixed in larp: the game's early return now goes through its own unlocking exit, so the game keeps running. It has no sound while it has no output, and the log says so (`audio: the title found no audio output it could use`); it may stay silent until the playback device changes or you restart the game. What may help: on the one PC where this was seen, the default playback device had never had its spatial sound set, and setting it once (**Settings → System → Sound → your device → Spatial sound → Windows Sonic for Headphones**, then back to **Off** if you like) made the game's setup succeed from then on. Which step of the setup failed there is not known.
+
+### `+0x2279daa` — Streaming Deadlock Check During Prestream
+- **Observed Cause:** The title's streaming deadlock check fired while a scripted prestream was paused and the stream pool was full. Reports associate this with a custom low `stream_budget` or low-memory GPUs; the address alone does not establish which condition applied.
+- **What to Try:** Remove a custom `stream_budget` from `options.ini` to restore the automatic value. On low-memory GPUs, lower Texture Detail in F10 and include the full crash log in a report.
 
 ### `+0x2215c35` or `+0x23cf683` — Freeze for 30 Seconds Followed by Crash
 - **Exact Cause:** The title's 30-second hang watchdog fired because the main loop stalled (usually heavy first-time shader compilation or disk I/O stall).

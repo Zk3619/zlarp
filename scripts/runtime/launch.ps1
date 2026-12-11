@@ -34,7 +34,7 @@ param(
     [switch]$RecordPriority,
     # §10.6: spin ~50µs on heapfeed FEED before blocking.
     [switch]$FeedSpin,
-    # §10.6 bind tax: per-list find_in_list copy memo.
+    # §10.6 bind tax: per-list find_in_list copy memo (now default-on via unset env).
     [switch]$CopyMemo,
     # §10.6 bind tax: per-stand table snapshot reuse across build and TableRead.
     [switch]$TableSnapshotReuse,
@@ -44,6 +44,19 @@ param(
     [switch]$StableDesc,
     # §10.6: skip repeat input used_by while VB/IB stand and bufobj::opened is still.
     [switch]$PrepareIo,
+    # Split large late submit_cut batches (sendprep; now default-on via unset env).
+    [switch]$SendPrep,
+    # A/B: sendprep closed-prefix group count (2..4). 0 = leave unset (default 2 in code).
+    # Needed because this script clears inherited LARP_* before start.
+    [ValidateSet(0, 2, 3, 4)][int]$SendPrepParts = 0,
+    # A/B: sendprep held Run split. '' = code default (on); '0'/'off' or '1'/'on'.
+    [ValidateSet('', '0', '1', 'off', 'on')][string]$SendPrepHeld = '',
+    # A/B: identity AS on mesh PSOs (LARP_OPT_MESH_AMP_EMPTY). '' = code default (off).
+    [ValidateSet('', '0', '1', 'off', 'on')][string]$MeshAmpEmpty = '',
+    # Upstream #2733 host thread priority tiers; default off (A/B first).
+    [switch]$ThreadPriority,
+    # Skip pipelines for these 16-hex shader hashes (LARP_LEAVE_OUT). Diagnostic; picture invalid.
+    [string]$LeaveOut = '',
     # Descriptor slot lock stripes: 0=64, 1=≤1024 hashed, 2=≤16384 hashed.
     [ValidateSet(0, 1, 2)][int]$DescriptorStripes = 0,
     # Explicit pacing experiment; ordinary launches keep the driver default.
@@ -158,6 +171,30 @@ if ($PrepareIo) {
     $env:LARP_OPT_PREPARE_IO = '1'
     if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
 }
+if ($SendPrep) {
+    $env:LARP_OPT_SENDPREP = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($SendPrepParts -ge 2) {
+    $env:LARP_OPT_SENDPREP_PARTS = [string]$SendPrepParts
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($SendPrepHeld -ne '') {
+    $env:LARP_OPT_SENDPREP_HELD = $SendPrepHeld
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($MeshAmpEmpty -ne '') {
+    $env:LARP_OPT_MESH_AMP_EMPTY = $MeshAmpEmpty
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($ThreadPriority) {
+    $env:LARP_OPT_THREAD_PRIORITY = '1'
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
+if ($LeaveOut) {
+    $env:LARP_LEAVE_OUT = $LeaveOut.Trim()
+    if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
+}
 if ($PSBoundParameters.ContainsKey('DescriptorStripes') -and $DescriptorStripes -gt 0) {
     $env:LARP_DESCRIPTOR_STRIPES = [string]$DescriptorStripes
     if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
@@ -230,7 +267,7 @@ if ($PSBoundParameters.ContainsKey('RecordingThreads')) {
     # Keep frame reports visible without enabling GPU timestamps or diagnostics.
     if (-not $Diagnostics) { $env:LARP_LOG = 'info' }
 }
-if (-not $Diagnostics -and ($CardTimes -or $CardStages -or $CardScopes -or $CardComputeScopes -or $CpuTimes -or $PresentTimes -or $FrameWaits -or ($WaitSpinUs -gt 0) -or $CeilingSkipBind -or $SteadyUav -or $CbvReuse -or $BindMemoCount -or $RecordPriority -or $FeedSpin -or $CopyMemo -or $TableSnapshotReuse -or $ExactPriorCarry -or $StableDesc -or $PrepareIo -or ($DescriptorStripes -gt 0) -or $PSBoundParameters.ContainsKey('PipelineWaitMs') -or
+if (-not $Diagnostics -and ($CardTimes -or $CardStages -or $CardScopes -or $CardComputeScopes -or $CpuTimes -or $PresentTimes -or $FrameWaits -or ($WaitSpinUs -gt 0) -or $CeilingSkipBind -or $SteadyUav -or $CbvReuse -or $BindMemoCount -or $RecordPriority -or $FeedSpin -or $CopyMemo -or $TableSnapshotReuse -or $ExactPriorCarry -or $StableDesc -or $PrepareIo -or $SendPrep -or ($SendPrepParts -ge 2) -or ($SendPrepHeld -ne '') -or ($MeshAmpEmpty -ne '') -or $ThreadPriority -or $LeaveOut -or ($DescriptorStripes -gt 0) -or $PSBoundParameters.ContainsKey('PipelineWaitMs') -or
         $PSBoundParameters.ContainsKey('StallSeconds') -or $PSBoundParameters.ContainsKey('RecordingThreads') -or $PSBoundParameters.ContainsKey('ReflexSleep') -or $DisableDriverBackgroundWork)) {
     $log = Join-Path $logs ("release-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'), $PID)
 }

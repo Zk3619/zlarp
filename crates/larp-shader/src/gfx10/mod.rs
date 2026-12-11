@@ -467,8 +467,15 @@ mod tests {
                 0x180..0x200 => (t::VOP1, op - 0x180),
                 _ => (t::VOP3, op),
             };
-            let expected = tbl.binary_search_by_key(&adj, |&(o, _)| o).ok().map(|i| tbl[i].1);
-            assert_eq!(name(Encoding::Vop3, op), expected, "Vop3 mismatch at {op:#x}");
+            let expected = tbl
+                .binary_search_by_key(&adj, |&(o, _)| o)
+                .ok()
+                .map(|i| tbl[i].1);
+            assert_eq!(
+                name(Encoding::Vop3, op),
+                expected,
+                "Vop3 mismatch at {op:#x}"
+            );
         }
         assert_eq!(name(Encoding::Exp, 0), Some("exp"));
     }
@@ -494,9 +501,10 @@ mod tests {
                 "v_qsad_pk_u16_u8" | "v_mqsad_pk_u16_u8" => (2, [2, 1, 2]),
                 "v_mqsad_u32_u8" => (4, [2, 1, 4]),
                 "v_frexp_exp_i32_f64" => (1, [2; 3]),
-                _ if parts.len() == 4 && parts[1] == "cvt" => {
-                    (fields::type_dwords(parts[2]), [fields::type_dwords(parts[3]); 3])
-                }
+                _ if parts.len() == 4 && parts[1] == "cvt" => (
+                    fields::type_dwords(parts[2]),
+                    [fields::type_dwords(parts[3]); 3],
+                ),
                 _ => {
                     let n = fields::type_dwords(parts.last().copied().unwrap_or(""));
                     (n, [n; 3])
@@ -527,38 +535,57 @@ mod tests {
 
     #[test]
     fn scan_features_detects_bvh_perm_movrel_and_backward_branch_fail_closed() {
-        let to_bytes = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        let to_bytes =
+            |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
 
         // Plain forward branch + VALU + s_endpgm: no optional feature flags.
-        let plain = to_bytes(&[0xBF85_0002, 0x0600_0200, 0xBF81_0000, 0x0E00_0200, 0xBF81_0000]);
+        let plain = to_bytes(&[
+            0xBF85_0002,
+            0x0600_0200,
+            0xBF81_0000,
+            0x0E00_0200,
+            0xBF81_0000,
+        ]);
         assert_eq!(scan_features(&plain), CodeFeatures::default());
 
         // Backward s_branch (offset 4 -> offset 0: delta = -8 bytes = -2 dwords = 0xFFFE).
         let back_br = to_bytes(&[0x0600_0200, 0xBF82_FFFE, 0xBF81_0000]);
         assert_eq!(
             scan_features(&back_br),
-            CodeFeatures { backward_branch: true, ..CodeFeatures::default() }
+            CodeFeatures {
+                backward_branch: true,
+                ..CodeFeatures::default()
+            }
         );
 
         // v_perm_b32 (VOP3 op 0x344 => 0xD400_0000 | (0x344 << 16)) + s_endpgm.
         let perm = to_bytes(&[0xD400_0000 | (0x344 << 16), 0x0402_0000, 0xBF81_0000]);
         assert_eq!(
             scan_features(&perm),
-            CodeFeatures { perm_or_indexed_vgpr: true, ..CodeFeatures::default() }
+            CodeFeatures {
+                perm_or_indexed_vgpr: true,
+                ..CodeFeatures::default()
+            }
         );
 
         // v_movrels_b32 (VOP1 op 0x43, src0=v0 => 0x7E00_8700) + s_endpgm.
         let movrel = to_bytes(&[0x7E00_0000 | (0x43 << 9) | 256, 0xBF81_0000]);
         assert_eq!(
             scan_features(&movrel),
-            CodeFeatures { perm_or_indexed_vgpr: true, ..CodeFeatures::default() }
+            CodeFeatures {
+                perm_or_indexed_vgpr: true,
+                ..CodeFeatures::default()
+            }
         );
 
         // image_bvh64_intersect_ray (MIMG op 0xE7 => bit 7 in bit 0, VADDR=1 dword0.. + dword1) + s_endpgm.
         let bvh = to_bytes(&[0xF000_0000 | (0x67u32 << 18) | 1, 0x0000_0000, 0xBF81_0000]);
         assert_eq!(
             scan_features(&bvh),
-            CodeFeatures { bvh: true, ..CodeFeatures::default() }
+            CodeFeatures {
+                bvh: true,
+                ..CodeFeatures::default()
+            }
         );
 
         // Forward-visited s_setpc_b64 whose far_jump resolves backward only after sorting:
@@ -578,13 +605,19 @@ mod tests {
         assert!(decode(&far_jump_back).is_ok());
         assert_eq!(
             scan_features(&far_jump_back),
-            CodeFeatures { backward_branch: true, ..CodeFeatures::default() }
+            CodeFeatures {
+                backward_branch: true,
+                ..CodeFeatures::default()
+            }
         );
 
         // Fail-closed on empty, unaligned, truncated, or overlapping-instruction code.
         assert_eq!(scan_features(&[]), CodeFeatures::ALL);
         assert_eq!(scan_features(&[0, 1, 2]), CodeFeatures::ALL);
-        assert_eq!(scan_features(&to_bytes(&[0xF000_0000 | (0x67u32 << 18) | 1])), CodeFeatures::ALL);
+        assert_eq!(
+            scan_features(&to_bytes(&[0xF000_0000 | (0x67u32 << 18) | 1])),
+            CodeFeatures::ALL
+        );
         let overlap = to_bytes(&[
             0xBF84_0001,
             0x8000_0000 | (2 << 16) | (0xFF << 8) | 2,

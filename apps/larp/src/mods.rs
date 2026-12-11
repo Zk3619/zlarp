@@ -24,7 +24,11 @@ fn load_library(path: &Path) -> Result<(), u32> {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     // SAFETY: NUL-terminated UTF-16 path.
     let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
     if handle.is_null() {
@@ -87,7 +91,8 @@ fn mfg_candidates() -> Vec<PathBuf> {
         dirs.push(local.join("larp").join("mfg-unlocker"));
         dirs.push(local.join("darner").join("mfg-unlocker"));
     }
-    let mut candidates: Vec<_> = dirs.into_iter()
+    let mut candidates: Vec<_> = dirs
+        .into_iter()
         .flat_map(|dir| [dir.join("winmm.dll"), dir.join("MFGUnlocker.dll")])
         .collect();
     if let Ok(exe) = std::env::current_exe()
@@ -127,7 +132,10 @@ struct FgChoice {
 /// backend the user named stands; without the unlocker nothing is done.
 /// Whatever is missing is warned of once and the backend left as it was.
 fn fg_choice(unlocker: bool, backend_named: bool, streamline: bool, proxy: bool) -> FgChoice {
-    let leave = |warn| FgChoice { streamline: false, warn };
+    let leave = |warn| FgChoice {
+        streamline: false,
+        warn,
+    };
     if !unlocker {
         return leave(None);
     }
@@ -136,7 +144,10 @@ fn fg_choice(unlocker: bool, backend_named: bool, streamline: bool, proxy: bool)
         return leave((!proxy).then_some(Missing::Proxy));
     }
     match (streamline, proxy) {
-        (true, true) => FgChoice { streamline: true, warn: None },
+        (true, true) => FgChoice {
+            streamline: true,
+            warn: None,
+        },
         (false, true) => leave(Some(Missing::Streamline)),
         (true, false) => leave(Some(Missing::Proxy)),
         (false, false) => leave(Some(Missing::Both)),
@@ -145,25 +156,38 @@ fn fg_choice(unlocker: bool, backend_named: bool, streamline: bool, proxy: bool)
 
 fn folders(paths: &[PathBuf]) -> String {
     let shown: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-    if shown.is_empty() { "no folder".to_owned() } else { shown.join(", ") }
+    if shown.is_empty() {
+        "no folder".to_owned()
+    } else {
+        shown.join(", ")
+    }
 }
 
 /// The one warning of [`fg_choice`]: each file missing, where it was looked
 /// for and what follows, then what to do on a line of its own. `streamline` is what
 /// `larp_hle::slfg::find_runtime` missed, `proxy` every path tried for the
 /// unlocker's `winmm.dll`.
-fn fg_warning(missing: Missing, streamline: Option<&larp_hle::slfg::MissingFile>, proxy: &[PathBuf]) -> String {
+fn fg_warning(
+    missing: Missing,
+    streamline: Option<&larp_hle::slfg::MissingFile>,
+    proxy: &[PathBuf],
+) -> String {
     let mut lines = Vec::new();
     if matches!(missing, Missing::Proxy | Missing::Both) {
         lines.push(format!(
             "MFG Unlocker: its winmm.dll was not found (looked for: {}), so it is not loaded",
             folders(proxy)
         ));
-        lines.push("put it in the mfg folder beside larp.exe, or set LARP_MFG_UNLOCKER_DLL to the file".to_owned());
+        lines.push(
+            "put it in the mfg folder beside larp.exe, or set LARP_MFG_UNLOCKER_DLL to the file"
+                .to_owned(),
+        );
     }
     if matches!(missing, Missing::Streamline | Missing::Both) {
         let nowhere: &[PathBuf] = &[];
-        let (file, searched) = streamline.map_or(("sl.interposer.dll", nowhere), |m| (m.file, m.searched.as_slice()));
+        let (file, searched) = streamline.map_or(("sl.interposer.dll", nowhere), |m| {
+            (m.file, m.searched.as_slice())
+        });
         lines.push(format!(
             "MFG Unlocker: Streamline's {file} was not found (looked in: {}), so frame generation stays on the ngx \
              backend, where the unlocker refuses DLSS frame generation",
@@ -176,8 +200,12 @@ fn fg_warning(missing: Missing, streamline: Option<&larp_hle::slfg::MissingFile>
 
 /// A missing external DLL must not activate an unsupported GPU's native path.
 fn use_builtin_unlocker(has_dll: bool, explicit_dll: bool, arch: larp_hle::mfg::Arch) -> bool {
-    !has_dll && !explicit_dll
-        && matches!(arch, larp_hle::mfg::Arch::Ada | larp_hle::mfg::Arch::Blackwell)
+    !has_dll
+        && !explicit_dll
+        && matches!(
+            arch,
+            larp_hle::mfg::Arch::Ada | larp_hle::mfg::Arch::Blackwell
+        )
 }
 
 /// Whether the DLSSG-SM86 proxy (`version.dll` with its `dlssg_sm86.ini`) is
@@ -197,10 +225,19 @@ fn sm86_proxy_in(dir: &Path) -> bool {
 /// present (and picks the Streamline backend for it via [`fg_choice`]), or
 /// logs that the built-in native MFG unlocker is active on RTX 40/50.
 pub fn load_mfg() {
-    if !mfg_asked() {
+    let installed = crate::fgtools::found().unlocker.as_ref();
+    let switch = std::env::var("LARP_MFG_UNLOCKER").ok();
+    // Explicit off wins even over an identified installed tool. Unknown DLLs
+    // and old LOCALAPPDATA installations still require the user's opt-in.
+    let asked = mfg_asked();
+    if !asked && !mfg_asked_by(switch.as_deref(), installed.is_some()) {
         return;
     }
-    let searched = mfg_candidates();
+    let searched = if asked {
+        mfg_candidates()
+    } else {
+        installed.cloned().into_iter().collect()
+    };
     let dll = searched.iter().find(|p| p.is_file()).cloned();
     let explicit_dll = std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty());
     let arch = larp_hle::mfg::arch();
@@ -210,7 +247,8 @@ pub fn load_mfg() {
         );
         return;
     }
-    let backend_named = std::env::var_os("LARP_FG_BACKEND").is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+    let backend_named =
+        std::env::var_os("LARP_FG_BACKEND").is_some_and(|v| !v.to_string_lossy().trim().is_empty());
     let streamline = larp_hle::slfg::find_fg_runtime();
     // Two NGX hooks in one process: NGX then does not initialise (0xBAD00007),
     // and DLSS upscaling is lost along with frame generation (community #3414).
@@ -229,7 +267,10 @@ pub fn load_mfg() {
     }
     let choice = fg_choice(true, backend_named, streamline.is_ok(), dll.is_some());
     if let Some(missing) = choice.warn {
-        tracing::warn!("{}", fg_warning(missing, streamline.as_ref().err(), &searched));
+        tracing::warn!(
+            "{}",
+            fg_warning(missing, streamline.as_ref().err(), &searched)
+        );
     }
     let Some(dll) = dll else { return };
     if streamline.is_err() && !backend_named {
@@ -265,7 +306,10 @@ pub fn load_mfg() {
                 }
             }
             tracing::info!(path = %dll.display(), "MFG Unlocker loaded (Backspace opens its menu)");
-            eprintln!("{}", larp_core::i18n::format("mods.mfg.loaded", &[&dll.display()]));
+            eprintln!(
+                "{}",
+                larp_core::i18n::format("mods.mfg.loaded", &[&dll.display()])
+            );
         }
         Err(code) => {
             tracing::warn!(path = %dll.display(), error = code, "MFG Unlocker failed to load");
@@ -294,11 +338,14 @@ enum ModEvent {
 }
 
 fn has_ext(path: &Path, ext: &str) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
 fn file_stem(path: &Path) -> String {
-    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Loads the mods of `folders` (each one's `.dll` and `.asi` files, the
@@ -313,7 +360,10 @@ fn load_folders(
     mut load: impl FnMut(&Path) -> Result<(), u32>,
     mut event: impl FnMut(ModEvent),
 ) {
-    let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
+    let lower = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    };
     let mut seen: HashSet<String> = HashSet::new();
     let mut load_one = |path: PathBuf, event: &mut dyn FnMut(ModEvent)| -> bool {
         match load(&path) {
@@ -331,7 +381,9 @@ fn load_folders(
         files.sort();
         let host = files
             .iter()
-            .find(|p| lower(p).is_some_and(|n| ASI_HOSTS.contains(&n.as_str()) && !seen.contains(&n)))
+            .find(|p| {
+                lower(p).is_some_and(|n| ASI_HOSTS.contains(&n.as_str()) && !seen.contains(&n))
+            })
             .cloned();
         let mut waiting: Vec<PathBuf> = Vec::new();
         let mut host_loaded = false;
@@ -350,7 +402,10 @@ fn load_folders(
         }
         for asi in waiting {
             match &host {
-                Some(host) if host_loaded => event(ModEvent::LeftToHost { asi, host: host.clone() }),
+                Some(host) if host_loaded => event(ModEvent::LeftToHost {
+                    asi,
+                    host: host.clone(),
+                }),
                 _ => {
                     load_one(asi, &mut event);
                 }
@@ -361,7 +416,7 @@ fn load_folders(
 
 /// Loads mods from the existing zlarp search folders.
 pub fn load_mods() {
-    if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+    if larp_core::config::Config::mods_disabled() {
         return;
     }
     let mut dirs = Vec::new();
@@ -421,8 +476,44 @@ pub fn load_mods() {
 pub fn load_all(host: crate::host_name::Guard) {
     load_mfg();
     load_winmm(host.shown_as());
+    note_fg_tools();
     load_mods();
     drop(host);
+}
+
+/// Inspect third-party routes before D3D12/Streamline initializes. A configured
+/// route is a discovery result, not proof that the proxy successfully started.
+fn note_fg_tools() {
+    let found = crate::fgtools::found();
+    if let Some(path) = &found.unlocker {
+        tracing::info!(path = %path.display(), loaded = larp_hle::mfg::external_loaded(), "identified MFG Unlocker");
+    }
+    if let Some((path, _)) = &found.optiscaler {
+        tracing::info!(path = %path.display(), "identified OptiScaler (configuration discovery)");
+    }
+    let backend = std::env::var("LARP_FG_BACKEND")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let runtime = larp_hle::slfg::find_fg_runtime();
+    let plan = crate::fgtools::plan(
+        found.optiscaler.as_ref().map(|(_, ini)| ini.as_ref()),
+        crate::fgtools::Run {
+            unlocker: larp_hle::mfg::external_loaded(),
+            arch: larp_hle::mfg::arch(),
+            backend: backend.as_deref(),
+            streamline: runtime.as_ref().map(|_| ()).map_err(|e| e),
+        },
+    );
+    for (level, line) in plan.lines {
+        match level {
+            crate::fgtools::Level::Info => tracing::info!("{line}"),
+            crate::fgtools::Level::Warn => tracing::warn!("{line}"),
+        }
+    }
+    if plan.streamline {
+        larp_hle::slfg::prefer();
+    }
+    larp_hle::mfg::set_external_tool_note(plan.note.map(|n| (n.key, n.args)));
 }
 
 /// Loads (or finds) `winmm.dll` and says which one it is: the proxy beside
@@ -431,7 +522,9 @@ pub fn load_all(host: crate::host_name::Guard) {
 #[cfg(windows)]
 fn load_winmm(host_name: Option<&str>) {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW, LoadLibraryW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleFileNameW, GetModuleHandleW, LoadLibraryW,
+    };
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
     // An external unlocker owns its proxy dependencies. Loading a second proxy
@@ -453,7 +546,9 @@ fn load_winmm(host_name: Option<&str>) {
     let mut module = unsafe { GetModuleHandleW(name.as_ptr()) };
     let already = !module.is_null();
     if module.is_null() {
-        let target = beside.as_ref().map_or(name.clone(), |p| wide(p.as_os_str()));
+        let target = beside
+            .as_ref()
+            .map_or(name.clone(), |p| wide(p.as_os_str()));
         // SAFETY: NUL-terminated path or name.
         module = unsafe { LoadLibraryW(target.as_ptr()) };
     }
@@ -471,14 +566,24 @@ fn load_winmm(host_name: Option<&str>) {
     let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
     let system = String::from_utf16_lossy(&system[..n as usize]).to_ascii_lowercase();
     let is_system = path.to_ascii_lowercase().starts_with(&system);
-    let kind = if is_system { "Windows' own" } else { "proxy beside larp" };
-    let when = if already { "already loaded at startup" } else { "loaded now" };
+    let kind = if is_system {
+        "Windows' own"
+    } else {
+        "proxy beside larp"
+    };
+    let when = if already {
+        "already loaded at startup"
+    } else {
+        "loaded now"
+    };
     let host = host_name.map_or("real name".to_owned(), |n| format!("shown as {n}"));
     tracing::info!(path = %path, kind, when, host = %host, "winmm.dll");
     println!("mods           winmm.dll: {path} ({kind}, {when}); program {host} while it loaded");
     if is_system && beside.is_some() {
         tracing::warn!("a winmm.dll beside larp.exe exists, but Windows' own is the one loaded");
-        println!("mods           winmm.dll beside larp.exe NOT in use: Windows' own was loaded first");
+        println!(
+            "mods           winmm.dll beside larp.exe NOT in use: Windows' own was loaded first"
+        );
     }
 }
 
@@ -504,7 +609,11 @@ mod load_folders_tests {
             |path| {
                 asked.push(path.to_path_buf());
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if failing.iter().any(|f| f.eq_ignore_ascii_case(&name)) { Err(126) } else { Ok(()) }
+                if failing.iter().any(|f| f.eq_ignore_ascii_case(&name)) {
+                    Err(126)
+                } else {
+                    Ok(())
+                }
             },
             |event| events.push(event),
         );
@@ -516,7 +625,10 @@ mod load_folders_tests {
     }
 
     fn left(asi: &str, host: &str) -> ModEvent {
-        ModEvent::LeftToHost { asi: PathBuf::from(asi), host: PathBuf::from(host) }
+        ModEvent::LeftToHost {
+            asi: PathBuf::from(asi),
+            host: PathBuf::from(host),
+        }
     }
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {
@@ -527,7 +639,10 @@ mod load_folders_tests {
     fn asi_beside_a_loaded_vicehook_are_left_to_it_whatever_their_name_sorts_as() {
         // Kerosene.asi sorts before ViceHook.dll (it failed with 126); ViceMenu.asi,
         // which ships with ViceHook, sorts after it (it was loaded twice).
-        let mods = folder(r"C:\Larp\mods", &["ViceMenu.asi", "ViceHook.dll", "Kerosene.asi"]);
+        let mods = folder(
+            r"C:\Larp\mods",
+            &["ViceMenu.asi", "ViceHook.dll", "Kerosene.asi"],
+        );
         let (asked, events) = run(vec![mods], &[]);
         assert_eq!(asked, paths(&[r"C:\Larp\mods\ViceHook.dll"]));
         assert_eq!(
@@ -544,11 +659,18 @@ mod load_folders_tests {
     fn when_vicehook_fails_to_load_larp_loads_the_asi_itself_as_before() {
         // ViceHook.dll missing a dependency (126): nothing will load its folder's
         // .asi, so larp tries each, after the host, as it did without a host.
-        let mods = folder(r"C:\Larp\mods", &["ViceMenu.asi", "ViceHook.dll", "Trainer.asi"]);
+        let mods = folder(
+            r"C:\Larp\mods",
+            &["ViceMenu.asi", "ViceHook.dll", "Trainer.asi"],
+        );
         let (asked, events) = run(vec![mods], &["ViceHook.dll"]);
         assert_eq!(
             asked,
-            paths(&[r"C:\Larp\mods\ViceHook.dll", r"C:\Larp\mods\Trainer.asi", r"C:\Larp\mods\ViceMenu.asi"])
+            paths(&[
+                r"C:\Larp\mods\ViceHook.dll",
+                r"C:\Larp\mods\Trainer.asi",
+                r"C:\Larp\mods\ViceMenu.asi"
+            ])
         );
         assert_eq!(
             events,
@@ -562,12 +684,19 @@ mod load_folders_tests {
 
     #[test]
     fn the_dlls_of_a_host_folder_still_load_in_name_order() {
-        let mods = folder(r"C:\Larp\mods", &["zeta.dll", "Kerosene.asi", "ViceHook.dll", "alpha.dll"]);
+        let mods = folder(
+            r"C:\Larp\mods",
+            &["zeta.dll", "Kerosene.asi", "ViceHook.dll", "alpha.dll"],
+        );
         let (asked, _) = run(vec![mods], &[]);
         // Byte order, as before: upper case sorts before lower case.
         assert_eq!(
             asked,
-            paths(&[r"C:\Larp\mods\ViceHook.dll", r"C:\Larp\mods\alpha.dll", r"C:\Larp\mods\zeta.dll"])
+            paths(&[
+                r"C:\Larp\mods\ViceHook.dll",
+                r"C:\Larp\mods\alpha.dll",
+                r"C:\Larp\mods\zeta.dll"
+            ])
         );
     }
 
@@ -577,7 +706,10 @@ mod load_folders_tests {
         let (_, events) = run(vec![mods], &[]);
         assert_eq!(
             events,
-            [loaded(r"C:\Larp\mods\vicehook.DLL"), left(r"C:\Larp\mods\Kerosene.ASI", r"C:\Larp\mods\vicehook.DLL")]
+            [
+                loaded(r"C:\Larp\mods\vicehook.DLL"),
+                left(r"C:\Larp\mods\Kerosene.ASI", r"C:\Larp\mods\vicehook.DLL")
+            ]
         );
     }
 
@@ -585,17 +717,26 @@ mod load_folders_tests {
     fn without_a_host_every_dll_and_asi_is_loaded_as_before() {
         let mods = folder(r"C:\Larp\mods", &["worldsmith.dll", "Trainer.asi"]);
         let (asked, events) = run(vec![mods], &["worldsmith.dll"]);
-        assert_eq!(asked, paths(&[r"C:\Larp\mods\Trainer.asi", r"C:\Larp\mods\worldsmith.dll"]));
+        assert_eq!(
+            asked,
+            paths(&[r"C:\Larp\mods\Trainer.asi", r"C:\Larp\mods\worldsmith.dll"])
+        );
         assert_eq!(
             events,
-            [loaded(r"C:\Larp\mods\Trainer.asi"), ModEvent::Failed(PathBuf::from(r"C:\Larp\mods\worldsmith.dll"), 126)]
+            [
+                loaded(r"C:\Larp\mods\Trainer.asi"),
+                ModEvent::Failed(PathBuf::from(r"C:\Larp\mods\worldsmith.dll"), 126)
+            ]
         );
     }
 
     #[test]
     fn a_host_leaves_only_the_asi_of_its_own_folder() {
         // ViceHook loads the .asi beside it, not those of the other mods folders.
-        let root = folder(r"C:\Larp\mods", &["ViceHook.dll", "Kerosene.asi", "helper.dll"]);
+        let root = folder(
+            r"C:\Larp\mods",
+            &["ViceHook.dll", "Kerosene.asi", "helper.dll"],
+        );
         let local = folder(r"C:\Users\me\AppData\Local\larp\mods", &["Other.asi"]);
         let (_, events) = run(vec![root, local], &[]);
         assert_eq!(
@@ -616,13 +757,22 @@ mod load_folders_tests {
         let root = folder(r"C:\Larp\mods", &["ViceHook.dll"]);
         let bin = folder(r"C:\Larp\bin\mods", &["ViceHook.dll", "Plugin.asi"]);
         let (_, events) = run(vec![root, bin], &[]);
-        assert_eq!(events, [loaded(r"C:\Larp\mods\ViceHook.dll"), loaded(r"C:\Larp\bin\mods\Plugin.asi")]);
+        assert_eq!(
+            events,
+            [
+                loaded(r"C:\Larp\mods\ViceHook.dll"),
+                loaded(r"C:\Larp\bin\mods\Plugin.asi")
+            ]
+        );
     }
 
     #[test]
     fn a_file_name_seen_in_an_earlier_folder_is_skipped() {
         let root = folder(r"C:\Larp\mods", &["ViceHook.dll", "Kerosene.asi"]);
-        let local = folder(r"C:\Users\me\AppData\Local\larp\mods", &["kerosene.asi", "worldsmith.dll"]);
+        let local = folder(
+            r"C:\Users\me\AppData\Local\larp\mods",
+            &["kerosene.asi", "worldsmith.dll"],
+        );
         let (_, events) = run(vec![root, local], &[]);
         assert_eq!(
             events,
@@ -645,7 +795,11 @@ mod fg_choice_tests {
             assert!(!super::use_builtin_unlocker(false, true, arch));
             assert!(!super::use_builtin_unlocker(true, false, arch));
         }
-        assert!(!super::use_builtin_unlocker(false, false, Arch::AmpereTuring));
+        assert!(!super::use_builtin_unlocker(
+            false,
+            false,
+            Arch::AmpereTuring
+        ));
     }
 
     #[test]
@@ -655,7 +809,10 @@ mod fg_choice_tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(!super::sm86_proxy_in(&dir));
         std::fs::write(dir.join("version.dll"), b"").unwrap();
-        assert!(!super::sm86_proxy_in(&dir), "another version.dll proxy, no ini");
+        assert!(
+            !super::sm86_proxy_in(&dir),
+            "another version.dll proxy, no ini"
+        );
         std::fs::write(dir.join("dlssg_sm86.ini"), "[General]\r\nEnabled=1\r\n").unwrap();
         assert!(super::sm86_proxy_in(&dir));
         std::fs::write(dir.join("dlssg_sm86.ini"), "[General]\r\nEnabled = 0\r\n").unwrap();
@@ -666,16 +823,23 @@ mod fg_choice_tests {
     #[test]
     fn proxy_beside_executable_is_last_fallback_unless_explicit() {
         let candidates = super::mfg_candidates();
-        if let Some(explicit) = std::env::var_os("LARP_MFG_UNLOCKER_DLL").filter(|v| !v.is_empty()) {
+        if let Some(explicit) = std::env::var_os("LARP_MFG_UNLOCKER_DLL").filter(|v| !v.is_empty())
+        {
             assert_eq!(candidates, vec![std::path::PathBuf::from(explicit)]);
         } else {
             let exe = std::env::current_exe().unwrap();
-            assert_eq!(candidates.last(), Some(&exe.parent().unwrap().join("winmm.dll")));
+            assert_eq!(
+                candidates.last(),
+                Some(&exe.parent().unwrap().join("winmm.dll"))
+            );
         }
     }
     use super::*;
 
-    const LEFT: FgChoice = FgChoice { streamline: false, warn: None };
+    const LEFT: FgChoice = FgChoice {
+        streamline: false,
+        warn: None,
+    };
 
     #[test]
     fn an_explicit_off_wins_over_the_dll_path() {
@@ -719,10 +883,17 @@ mod fg_choice_tests {
     #[test]
     fn a_backend_the_user_named_is_never_replaced() {
         for streamline in [false, true] {
-            assert_eq!(fg_choice(true, true, streamline, true), LEFT, "Streamline {streamline}");
+            assert_eq!(
+                fg_choice(true, true, streamline, true),
+                LEFT,
+                "Streamline {streamline}"
+            );
             assert_eq!(
                 fg_choice(true, true, streamline, false),
-                FgChoice { streamline: false, warn: Some(Missing::Proxy) },
+                FgChoice {
+                    streamline: false,
+                    warn: Some(Missing::Proxy)
+                },
                 "Streamline {streamline}"
             );
         }
@@ -730,14 +901,38 @@ mod fg_choice_tests {
 
     #[test]
     fn streamline_is_picked_with_the_unlocker_when_both_are_found() {
-        assert_eq!(fg_choice(true, false, true, true), FgChoice { streamline: true, warn: None });
+        assert_eq!(
+            fg_choice(true, false, true, true),
+            FgChoice {
+                streamline: true,
+                warn: None
+            }
+        );
     }
 
     #[test]
     fn what_is_missing_is_warned_of_and_the_backend_left() {
-        assert_eq!(fg_choice(true, false, false, true), FgChoice { streamline: false, warn: Some(Missing::Streamline) });
-        assert_eq!(fg_choice(true, false, true, false), FgChoice { streamline: false, warn: Some(Missing::Proxy) });
-        assert_eq!(fg_choice(true, false, false, false), FgChoice { streamline: false, warn: Some(Missing::Both) });
+        assert_eq!(
+            fg_choice(true, false, false, true),
+            FgChoice {
+                streamline: false,
+                warn: Some(Missing::Streamline)
+            }
+        );
+        assert_eq!(
+            fg_choice(true, false, true, false),
+            FgChoice {
+                streamline: false,
+                warn: Some(Missing::Proxy)
+            }
+        );
+        assert_eq!(
+            fg_choice(true, false, false, false),
+            FgChoice {
+                streamline: false,
+                warn: Some(Missing::Both)
+            }
+        );
     }
 
     #[test]
@@ -754,15 +949,27 @@ mod fg_choice_tests {
     }
 
     fn missed(file: &'static str, searched: &[&str]) -> larp_hle::slfg::MissingFile {
-        larp_hle::slfg::MissingFile { file, searched: searched.iter().map(PathBuf::from).collect() }
+        larp_hle::slfg::MissingFile {
+            file,
+            searched: searched.iter().map(PathBuf::from).collect(),
+        }
     }
 
     #[test]
     fn the_warning_names_the_missing_streamline_file_and_its_folders() {
-        let streamline = missed("sl.interposer.dll", &[r"C:\larp\bin\streamline", r"C:\larp\bin\dlss"]);
+        let streamline = missed(
+            "sl.interposer.dll",
+            &[r"C:\larp\bin\streamline", r"C:\larp\bin\dlss"],
+        );
         let text = fg_warning(Missing::Streamline, Some(&streamline), &[]);
-        assert!(text.contains("Streamline's sl.interposer.dll was not found"), "{text}");
-        assert!(text.contains(r"C:\larp\bin\streamline, C:\larp\bin\dlss"), "{text}");
+        assert!(
+            text.contains("Streamline's sl.interposer.dll was not found"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r"C:\larp\bin\streamline, C:\larp\bin\dlss"),
+            "{text}"
+        );
         assert!(text.contains("LARP_STREAMLINE_DIR"), "{text}");
         assert!(text.contains("nvngx_dlssg.dll"), "{text}");
         assert!(!text.contains("winmm.dll"), "{text}");
@@ -773,14 +980,23 @@ mod fg_choice_tests {
     fn the_warning_names_a_missing_plugin_in_the_folder_found() {
         let streamline = missed("sl.dlss_g.dll", &[r"D:\sl"]);
         let text = fg_warning(Missing::Streamline, Some(&streamline), &[]);
-        assert!(text.contains(r"Streamline's sl.dlss_g.dll was not found (looked in: D:\sl)"), "{text}");
+        assert!(
+            text.contains(r"Streamline's sl.dlss_g.dll was not found (looked in: D:\sl)"),
+            "{text}"
+        );
     }
 
     #[test]
     fn the_warning_names_the_missing_proxy_and_where_it_was_looked_for() {
-        let proxy = [PathBuf::from(r"C:\larp\bin\mfg\winmm.dll"), PathBuf::from(r"C:\larp\mfg\winmm.dll")];
+        let proxy = [
+            PathBuf::from(r"C:\larp\bin\mfg\winmm.dll"),
+            PathBuf::from(r"C:\larp\mfg\winmm.dll"),
+        ];
         let text = fg_warning(Missing::Proxy, None, &proxy);
-        assert!(text.contains(r"looked for: C:\larp\bin\mfg\winmm.dll, C:\larp\mfg\winmm.dll"), "{text}");
+        assert!(
+            text.contains(r"looked for: C:\larp\bin\mfg\winmm.dll, C:\larp\mfg\winmm.dll"),
+            "{text}"
+        );
         assert!(text.contains("LARP_MFG_UNLOCKER_DLL"), "{text}");
         assert!(!text.contains("Streamline"), "{text}");
         assert_eq!(text.lines().count(), 2, "{text}");
@@ -793,7 +1009,13 @@ mod fg_choice_tests {
         let text = fg_warning(Missing::Both, Some(&streamline), &proxy);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 4, "{text}");
-        assert!(lines[0].contains("winmm.dll") && lines[2].contains("Streamline's sl.interposer.dll"), "{text}");
-        assert!(!lines[0].starts_with(' ') && lines[1..].iter().all(|l| l.starts_with("  ")), "{text}");
+        assert!(
+            lines[0].contains("winmm.dll") && lines[2].contains("Streamline's sl.interposer.dll"),
+            "{text}"
+        );
+        assert!(
+            !lines[0].starts_with(' ') && lines[1..].iter().all(|l| l.starts_with("  ")),
+            "{text}"
+        );
     }
 }

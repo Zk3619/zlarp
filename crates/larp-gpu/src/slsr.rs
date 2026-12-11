@@ -29,18 +29,23 @@ const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_SR_BACKEND").ok().as_deref().is_some_and(|v| {
-            matches!(
-                larp_core::switch::word_in(
-                    "LARP_SR_BACKEND",
-                    Some(std::ffi::OsStr::new(v)),
-                    &["ngx", "streamline", "sl"]
-                ),
-                Some("streamline" | "sl")
-            )
-        });
+        let on = std::env::var("LARP_SR_BACKEND")
+            .ok()
+            .as_deref()
+            .is_some_and(|v| {
+                matches!(
+                    larp_core::switch::word_in(
+                        "LARP_SR_BACKEND",
+                        Some(std::ffi::OsStr::new(v)),
+                        &["ngx", "streamline", "sl"]
+                    ),
+                    Some("streamline" | "sl")
+                )
+            });
         if on {
-            tracing::info!("upscaler: Streamline SR backend asked for (LARP_SR_BACKEND=streamline)");
+            tracing::info!(
+                "upscaler: Streamline SR backend asked for (LARP_SR_BACKEND=streamline)"
+            );
         }
         on
     })
@@ -161,7 +166,12 @@ fn motion_extent(vectors_at_output: bool, render: [u32; 2], upscale: [u32; 2]) -
     abi::Extent::sized(if vectors_at_output { upscale } else { render })
 }
 
-fn mvec_scale_for(scale: [f32; 2], vectors_at_output: bool, render: [u32; 2], upscale: [u32; 2]) -> [f32; 2] {
+fn mvec_scale_for(
+    scale: [f32; 2],
+    vectors_at_output: bool,
+    render: [u32; 2],
+    upscale: [u32; 2],
+) -> [f32; 2] {
     let sx = if scale[0] == 0.0 { 1.0 } else { scale[0] };
     let sy = if scale[1] == 0.0 { 1.0 } else { scale[1] };
     let size = if vectors_at_output { upscale } else { render };
@@ -197,7 +207,16 @@ fn clip_to_clip_of(a: &SrView, b: &SrView) -> abi::Float4x4 {
     mul4_chain(&[&a.from_clip, &a.to_world, &b.from_world, &b.to_clip])
 }
 
-fn camera_world(m: [[f32; 4]; 4]) -> (abi::Float4x4, abi::Float4x4, [f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
+fn camera_world(
+    m: [[f32; 4]; 4],
+) -> (
+    abi::Float4x4,
+    abi::Float4x4,
+    [f32; 3],
+    [f32; 3],
+    [f32; 3],
+    [f32; 3],
+) {
     let right = [m[0][0], m[0][1], m[0][2]];
     let up = [m[1][0], m[1][1], m[1][2]];
     let back = [m[2][0], m[2][1], m[2][2]];
@@ -239,76 +258,86 @@ fn sr_constants(
     let mvec_scale = mvec_scale_for(scale, vectors_at_output, render, upscale);
     let aspect_fallback = render[0].max(1) as f32 / render[1].max(1) as f32;
 
-    let (view, near, far, fov, aspect, right, up, forward, at) =
-        if let Some(cam) = crate::dlssfg::camera_now() {
-            NO_CAMERA.store(false, Relaxed);
-            let near = cam.near.min(cam.far).max(1e-4);
-            let far = cam.far.max(cam.near).max(near + 1e-3);
-            let fov = (cam.fov_degrees.to_radians()).clamp(0.05, 3.0);
-            let aspect = if cam.aspect > 0.1 && cam.aspect < 10.0 {
-                cam.aspect
-            } else {
-                aspect_fallback
-            };
-            let sx = 1.0 / ((fov * 0.5).tan() * aspect);
-            let sy = 1.0 / (fov * 0.5).tan();
-            let (a, b) = if depth_inverted {
-                (near / (far - near), near * far / (far - near))
-            } else {
-                (far / (near - far), near * far / (near - far))
-            };
-            let to_clip = f4([
-                [sx as f64, 0.0, 0.0, 0.0],
-                [0.0, sy as f64, 0.0, 0.0],
-                [0.0, 0.0, a as f64, -1.0],
-                [0.0, 0.0, b as f64, 0.0],
-            ]);
-            let from_clip = f4([
-                [1.0 / sx as f64, 0.0, 0.0, 0.0],
-                [0.0, 1.0 / sy as f64, 0.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0 / b as f64],
-                [0.0, 0.0, -1.0, a as f64 / b as f64],
-            ]);
-            let (to_world, from_world, right, up, forward, at) = camera_world(cam.matrix);
-            (
-                SrView { to_clip, from_clip, to_world, from_world },
-                near,
-                far,
-                fov,
-                aspect,
-                right,
-                up,
-                forward,
-                at,
-            )
+    let (view, near, far, fov, aspect, right, up, forward, at) = if let Some(cam) =
+        crate::dlssfg::camera_now()
+    {
+        NO_CAMERA.store(false, Relaxed);
+        let near = cam.near.min(cam.far).max(1e-4);
+        let far = cam.far.max(cam.near).max(near + 1e-3);
+        let fov = (cam.fov_degrees.to_radians()).clamp(0.05, 3.0);
+        let aspect = if cam.aspect > 0.1 && cam.aspect < 10.0 {
+            cam.aspect
         } else {
-            if !NO_CAMERA.swap(true, Relaxed) {
-                tracing::warn!(
-                    "Streamline SR: no camera hook; using identity matrices (said once until a camera is seen)"
-                );
-            }
-            (
-                SrView {
-                    to_clip: identity,
-                    from_clip: identity,
-                    to_world: identity,
-                    from_world: identity,
-                },
-                0.1,
-                10000.0,
-                1.0,
-                aspect_fallback,
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, -1.0],
-                [0.0, 0.0, 0.0],
-            )
+            aspect_fallback
         };
+        let sx = 1.0 / ((fov * 0.5).tan() * aspect);
+        let sy = 1.0 / (fov * 0.5).tan();
+        let (a, b) = if depth_inverted {
+            (near / (far - near), near * far / (far - near))
+        } else {
+            (far / (near - far), near * far / (near - far))
+        };
+        let to_clip = f4([
+            [sx as f64, 0.0, 0.0, 0.0],
+            [0.0, sy as f64, 0.0, 0.0],
+            [0.0, 0.0, a as f64, -1.0],
+            [0.0, 0.0, b as f64, 0.0],
+        ]);
+        let from_clip = f4([
+            [1.0 / sx as f64, 0.0, 0.0, 0.0],
+            [0.0, 1.0 / sy as f64, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0 / b as f64],
+            [0.0, 0.0, -1.0, a as f64 / b as f64],
+        ]);
+        let (to_world, from_world, right, up, forward, at) = camera_world(cam.matrix);
+        (
+            SrView {
+                to_clip,
+                from_clip,
+                to_world,
+                from_world,
+            },
+            near,
+            far,
+            fov,
+            aspect,
+            right,
+            up,
+            forward,
+            at,
+        )
+    } else {
+        if !NO_CAMERA.swap(true, Relaxed) {
+            tracing::warn!(
+                "Streamline SR: no camera hook; using identity matrices (said once until a camera is seen)"
+            );
+        }
+        (
+            SrView {
+                to_clip: identity,
+                from_clip: identity,
+                to_world: identity,
+                from_world: identity,
+            },
+            0.1,
+            10000.0,
+            1.0,
+            aspect_fallback,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, 0.0],
+        )
+    };
 
     let (clip_to_prev, prev_to_clip, force_reset) = {
         let slot = PREV_VIEW.lock().unwrap_or_else(|e| e.into_inner());
         match slot.as_ref() {
-            Some(prev) if !reset => (clip_to_clip_of(&view, prev), clip_to_clip_of(prev, &view), false),
+            Some(prev) if !reset => (
+                clip_to_clip_of(&view, prev),
+                clip_to_clip_of(prev, &view),
+                false,
+            ),
             _ => (identity, identity, true),
         }
     };
@@ -484,7 +513,10 @@ fn evaluate(
     if history_gap {
         static SAID: AtomicU64 = AtomicU64::new(0);
         if SAID.fetch_add(1, Relaxed) < 3 {
-            tracing::info!(dispatch, "Streamline SR: history restarted after a skipped dispatch");
+            tracing::info!(
+                dispatch,
+                "Streamline SR: history restarted after a skipped dispatch"
+            );
         }
         clear_clip_history();
     }
@@ -493,7 +525,11 @@ fn evaluate(
     let mut options = abi::DlssOptions::new(mode, upscale, preset_u32(render, upscale));
     options.color_buffers_hdr = abi::boolean(hdr);
     options.use_auto_exposure = abi::boolean(auto_exposure);
-    options.pre_exposure = if pre_exposure == 0.0 { 1.0 } else { pre_exposure };
+    options.pre_exposure = if pre_exposure == 0.0 {
+        1.0
+    } else {
+        pre_exposure
+    };
     let viewport = abi::ViewportHandle::new(VIEWPORT_SR);
     // SAFETY: Streamline feature function with filled options.
     let code = unsafe { set_options(&viewport, &options) };
@@ -513,14 +549,19 @@ fn evaluate(
     let extent_in = abi::Extent::sized(render);
     let extent_out = abi::Extent::sized(upscale);
     let extent_mv = motion_extent(vectors_at_output, render, upscale);
-    let mut tags = vec![
+    let mut tags = [
         abi::ResourceTag::new(
             &mut color_res,
             abi::BUFFER_SCALING_INPUT_COLOR,
             abi::VALID_UNTIL_EVALUATE,
             extent_in,
         ),
-        abi::ResourceTag::new(&mut depth_res, abi::BUFFER_DEPTH, abi::VALID_UNTIL_EVALUATE, extent_in),
+        abi::ResourceTag::new(
+            &mut depth_res,
+            abi::BUFFER_DEPTH,
+            abi::VALID_UNTIL_EVALUATE,
+            extent_in,
+        ),
         abi::ResourceTag::new(
             &mut mv_res,
             abi::BUFFER_MOTION_VECTORS,
@@ -533,22 +574,39 @@ fn evaluate(
             abi::VALID_UNTIL_EVALUATE,
             extent_out,
         ),
+        // The two optional tags are filled below. They are outside
+        // `tag_count` unless their resources are present.
+        abi::ResourceTag::new(
+            &mut out_res,
+            abi::BUFFER_SCALING_OUTPUT_COLOR,
+            abi::VALID_UNTIL_EVALUATE,
+            extent_out,
+        ),
+        abi::ResourceTag::new(
+            &mut out_res,
+            abi::BUFFER_SCALING_OUTPUT_COLOR,
+            abi::VALID_UNTIL_EVALUATE,
+            extent_out,
+        ),
     ];
+    let mut tag_count = 4;
     if let Some(ref mut exp) = exposure_res {
-        tags.push(abi::ResourceTag::new(
+        tags[tag_count] = abi::ResourceTag::new(
             exp,
             abi::BUFFER_EXPOSURE,
             abi::VALID_UNTIL_EVALUATE,
             abi::Extent::sized([1, 1]),
-        ));
+        );
+        tag_count += 1;
     }
     if let Some(ref mut bias) = reactive_res {
-        tags.push(abi::ResourceTag::new(
+        tags[tag_count] = abi::ResourceTag::new(
             bias,
             abi::BUFFER_BIAS_CURRENT_COLOR_HINT,
             abi::VALID_UNTIL_EVALUATE,
             extent_in,
-        ));
+        );
+        tag_count += 1;
     }
 
     // Built at upscaler dispatch (before present): do not call
@@ -571,14 +629,30 @@ fn evaluate(
         return false;
     }
     let code = unsafe {
-        (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut())
+        (sl.set_tag_for_frame)(
+            token,
+            &viewport,
+            tags.as_ptr(),
+            tag_count as u32,
+            std::ptr::null_mut(),
+        )
     };
     if code != 0 {
         once_sl_fail("slSetTagForFrame", code);
         return false;
     }
-    // SAFETY: command list open for recording; feature DLSS.
-    let code = unsafe { evaluate(abi::FEATURE_DLSS, token, std::ptr::null(), 0, cmd) };
+    let viewport_input = &viewport.base as *const abi::BaseStructure;
+    let inputs = [viewport_input];
+    // SAFETY: command list open for recording; feature DLSS and its viewport input are live.
+    let code = unsafe {
+        evaluate(
+            abi::FEATURE_DLSS,
+            token,
+            inputs.as_ptr(),
+            inputs.len() as u32,
+            cmd,
+        )
+    };
     if code != 0 {
         once_sl_fail("slEvaluateFeature", code);
         EVAL_FAILS.fetch_add(1, Relaxed);
@@ -638,8 +712,14 @@ mod tests {
     #[test]
     fn mode_buckets_match_perf_quality_ratios() {
         assert_eq!(dlss_mode([1920, 1080], [1920, 1080]), abi::DLSS_MODE_DLAA);
-        assert_eq!(dlss_mode([1480, 832], [1920, 1080]), abi::DLSS_MODE_ULTRA_QUALITY); // ≈0.77
-        assert_eq!(dlss_mode([1280, 720], [1920, 1080]), abi::DLSS_MODE_MAX_QUALITY);
+        assert_eq!(
+            dlss_mode([1480, 832], [1920, 1080]),
+            abi::DLSS_MODE_ULTRA_QUALITY
+        ); // ≈0.77
+        assert_eq!(
+            dlss_mode([1280, 720], [1920, 1080]),
+            abi::DLSS_MODE_MAX_QUALITY
+        );
         assert_eq!(dlss_mode([960, 540], [1920, 1080]), abi::DLSS_MODE_MAX_PERF);
     }
 
@@ -652,8 +732,14 @@ mod tests {
     fn motion_extent_follows_display_resolution_flag() {
         let render = [960, 540];
         let upscale = [1920, 1080];
-        assert_eq!(motion_extent(false, render, upscale), abi::Extent::sized(render));
-        assert_eq!(motion_extent(true, render, upscale), abi::Extent::sized(upscale));
+        assert_eq!(
+            motion_extent(false, render, upscale),
+            abi::Extent::sized(render)
+        );
+        assert_eq!(
+            motion_extent(true, render, upscale),
+            abi::Extent::sized(upscale)
+        );
     }
 
     #[test]
@@ -661,9 +747,18 @@ mod tests {
         let scale = [1.0, 1.0];
         let render = [960, 540];
         let upscale = [1920, 1080];
-        assert_eq!(mvec_scale_for(scale, false, render, upscale), [1.0 / 960.0, 1.0 / 540.0]);
-        assert_eq!(mvec_scale_for(scale, true, render, upscale), [1.0 / 1920.0, 1.0 / 1080.0]);
-        assert_eq!(mvec_scale_for([0.0, 0.0], false, render, upscale), [1.0 / 960.0, 1.0 / 540.0]);
+        assert_eq!(
+            mvec_scale_for(scale, false, render, upscale),
+            [1.0 / 960.0, 1.0 / 540.0]
+        );
+        assert_eq!(
+            mvec_scale_for(scale, true, render, upscale),
+            [1.0 / 1920.0, 1.0 / 1080.0]
+        );
+        assert_eq!(
+            mvec_scale_for([0.0, 0.0], false, render, upscale),
+            [1.0 / 960.0, 1.0 / 540.0]
+        );
     }
 
     /// NGX FG/SR keep FFX raw scales (`0→1`); Streamline divides by buffer size.

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 /// `emit/sites/table.rs`): each program's key takes its own entries, not
 /// the translator's.
 const DATA_ENTRIES: &str = "// The entries of ";
+const HISTORICAL_DATA_ENTRIES: &str = "// Historical entries of ";
 
 /// Whether `name` (relative to `src`, `/`-separated) is a module its parent
 /// declares only for tests: `#[cfg(test)]` on the line before `mod <stem>;`.
@@ -20,20 +21,32 @@ const DATA_ENTRIES: &str = "// The entries of ";
 /// translator compiles, `#[cfg(test)]` blocks inside it included, stays listed.
 fn test_only(src: &Path, name: &str) -> bool {
     let path = Path::new(name);
-    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { return false };
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
     let dir = path.parent().unwrap_or(Path::new(""));
     // The parent module: `dir/mod.rs`, or `dir.rs` beside the folder, or
     // `lib.rs` for a file at the top.
     let parents = if dir.as_os_str().is_empty() {
         vec![src.join("lib.rs")]
     } else {
-        vec![src.join(dir).join("mod.rs"), src.join(dir.with_extension("rs"))]
+        vec![
+            src.join(dir).join("mod.rs"),
+            src.join(dir.with_extension("rs")),
+        ]
     };
     let decl = format!("#[cfg(test)]\nmod {stem};");
     parents
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
-        .any(|t| t.replace("\r\n", "\n").lines().map(str::trim).collect::<Vec<_>>().join("\n").contains(&decl))
+        .any(|t| {
+            t.replace("\r\n", "\n")
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .contains(&decl)
+        })
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -48,7 +61,6 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 const SCOPED: &[&str] = &[
-    "emit/alike.rs",
     "emit/bitcode/pairs.rs",
     "emit/counted.rs",
     "emit/intersect.rs",
@@ -87,7 +99,9 @@ fn sources_holds_every_source_but_the_data_entries_once() {
         let in_core = core.iter().any(|s| *s == text);
         let in_scoped = scoped.iter().any(|s| *s == text);
         let in_aux = aux.iter().any(|s| *s == text);
-        if text.starts_with(DATA_ENTRIES) {
+        // Historical allow-lists use a distinct header, but remain per-program
+        // digest data rather than translator source.
+        if text.starts_with(DATA_ENTRIES) || text.starts_with(HISTORICAL_DATA_ENTRIES) {
             assert!(
                 name.starts_with("emit/by_hash/") || name == "emit/sites/table.rs",
                 "{name}: data entries outside `emit/by_hash/` and `emit/sites/table.rs`"
@@ -186,7 +200,7 @@ fn core_reaches_scoped_only_at_known_sites() {
         ("emit/lower.rs", "alike: Option<super::alike::Alike>,"),
         ("emit/lower.rs", "own_bits: super::own_bits::OwnBits,"),
         ("emit/lower.rs", "ray_queries: HashMap<u32, rayquery::OpenQuery>,"),
-        ("emit/lower.rs", "return super::alike::find(p, st, &res.waterfall.reads)?.branches_around(p, st, needs);"),
+        ("emit/lower.rs", "if let Some(a) = super::alike::find(p, st, &res.waterfall.reads) {"),
         ("emit/lower.rs", "let mut alike: Option<super::alike::Alike> = None;"),
         ("emit/lower.rs", "alike = super::alike::find(p, x.st, &x.res.waterfall.reads);"),
         ("emit/lower.rs", "let own_bits: super::own_bits::OwnBits = match &exchange {"),
@@ -241,12 +255,7 @@ fn core_reaches_scoped_only_at_known_sites() {
                         prev_cfg_test = false;
                         continue;
                     }
-                    let sig = rest
-                        .split(['{', '('])
-                        .next()
-                        .unwrap()
-                        .trim()
-                        .to_owned();
+                    let sig = rest.split(['{', '(']).next().unwrap().trim().to_owned();
                     items.push(sig);
                 } else {
                     prev_cfg_test = false;
@@ -278,10 +287,7 @@ fn core_reaches_scoped_only_at_known_sites() {
         extract_exports("emit/bitcode/pairs.rs"),
         vec!["fn dx_code", "fn pair_lanes"]
     );
-    assert_eq!(
-        extract_exports("emit/intersect.rs"),
-        vec!["fn bvh"]
-    );
+    assert_eq!(extract_exports("emit/intersect.rs"), vec!["fn bvh"]);
     assert_eq!(
         extract_exports("emit/lower/perm.rs"),
         vec!["fn perm_constant", "fn perm_dynamic", "fn indexed_read"]
@@ -299,10 +305,18 @@ fn core_reaches_scoped_only_at_known_sites() {
 fn only_modules_declared_for_tests_are_left_out() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     assert!(test_only(&src, "emit/buffer_tests.rs"));
-    for name in ["emit/lower.rs", "emit/mod.rs", "lib.rs", "emit/bitcode/opt.rs"] {
+    for name in [
+        "emit/lower.rs",
+        "emit/mod.rs",
+        "lib.rs",
+        "emit/bitcode/opt.rs",
+    ] {
         assert!(!test_only(&src, name), "{name}");
     }
     let sources = larp_shader::sources();
     let tests = std::fs::read_to_string(src.join("emit/buffer_tests.rs")).unwrap();
-    assert!(!sources.iter().any(|s| *s == tests), "buffer tests in the translator's key");
+    assert!(
+        !sources.iter().any(|s| *s == tests),
+        "buffer tests in the translator's key"
+    );
 }

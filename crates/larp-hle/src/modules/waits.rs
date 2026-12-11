@@ -160,7 +160,11 @@ extern "system" fn WaitForSingleObject_spin(handle: HANDLE, timeout_ms: u32) -> 
 }
 
 /// Spin-only `WaitForSingleObjectEx` (no return-address attribution).
-extern "system" fn WaitForSingleObjectEx_spin(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
+extern "system" fn WaitForSingleObjectEx_spin(
+    handle: HANDLE,
+    timeout_ms: u32,
+    alertable: i32,
+) -> u32 {
     wait_ex_with_spin(
         timeout_ms,
         wait_spin_us(),
@@ -191,7 +195,12 @@ extern "system" fn WaitForSingleObjectEx(_handle: HANDLE, _timeout_ms: u32, _ale
     core::arch::naked_asm!("mov r9, [rsp]", "jmp {from}", from = sym wait_ex_from)
 }
 
-extern "system" fn wait_ex_from(handle: HANDLE, timeout_ms: u32, alertable: i32, caller: usize) -> u32 {
+extern "system" fn wait_ex_from(
+    handle: HANDLE,
+    timeout_ms: u32,
+    alertable: i32,
+    caller: usize,
+) -> u32 {
     let place = caller_place(caller);
     let spin = wait_spin_us();
     larp_gpu::framewaits::title_wait(place, || {

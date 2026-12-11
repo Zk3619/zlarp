@@ -27,7 +27,10 @@ pub fn get(key: &str) -> Option<String> {
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return None,
     };
-    facts.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+    facts
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.clone())
 }
 
 #[cfg(test)]

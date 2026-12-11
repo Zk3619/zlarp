@@ -4,6 +4,10 @@
 //! VIctory and Darner (`painted/*`).
 
 mod canvas;
+
+pub(super) fn text_coverage(text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
+    canvas::text_coverage(text, size)
+}
 mod paint;
 mod small;
 

@@ -316,7 +316,11 @@ pub(crate) struct Frame<'a> {
 fn ui_mode(can_toggle_composition: bool) -> u32 {
     // AUTO lets the SDK choose the composition mode from the inputs actually
     // tagged this frame. BACKBUFFER_HUDLESS requires a tag even with UI composition off.
-    if can_toggle_composition { UI_MODE_AUTO } else { UI_MODE_NONE }
+    if can_toggle_composition {
+        UI_MODE_AUTO
+    } else {
+        UI_MODE_NONE
+    }
 }
 
 #[cfg(test)]
@@ -897,7 +901,10 @@ impl Presentation {
             };
             if code == SUCCESS && ui_changed.is_some() && self.enable(true) {
                 if ui_changed == Some(true) {
-                    let source = input.hudless.filter(|_| has_hudless).map(|(_, _, source)| source);
+                    let source = input
+                        .hudless
+                        .filter(|_| has_hudless)
+                        .map(|(_, _, source)| source);
                     tracing::info!(
                         source = source.unwrap_or("composited back buffer"),
                         "XeFG: UI composition changed"

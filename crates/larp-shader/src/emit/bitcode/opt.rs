@@ -125,7 +125,11 @@ fn inst_key_hash(insts: &[Inst], types: &[TypeDef], i: u32) -> Option<u64> {
             // is the hardware's choice by operand).
             let commutes = matches!(op, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor)
                 && matches!(types[inst.ty.0 as usize], TypeDef::Int(_));
-            let (a, b) = if commutes && b < a { (*b, *a) } else { (*a, *b) };
+            let (a, b) = if commutes && b < a {
+                (*b, *a)
+            } else {
+                (*a, *b)
+            };
             h.add(0);
             h.add(u64::from(*op as u8));
             a.hash(&mut h);
@@ -193,8 +197,16 @@ fn inst_key_eq(insts: &[Inst], types: &[TypeDef], a_idx: u32, b_idx: u32) -> boo
                 && matches!(types[ia.ty.0 as usize], TypeDef::Int(_));
             let c2 = matches!(op2, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor)
                 && matches!(types[ib.ty.0 as usize], TypeDef::Int(_));
-            let (x1, y1) = if c1 && y1 < x1 { (*y1, *x1) } else { (*x1, *y1) };
-            let (x2, y2) = if c2 && y2 < x2 { (*y2, *x2) } else { (*x2, *y2) };
+            let (x1, y1) = if c1 && y1 < x1 {
+                (*y1, *x1)
+            } else {
+                (*x1, *y1)
+            };
+            let (x2, y2) = if c2 && y2 < x2 {
+                (*y2, *x2)
+            } else {
+                (*x2, *y2)
+            };
             x1 == x2 && y1 == y2
         }
         (Op::Cast(op1, v1), Op::Cast(op2, v2)) => op1 == op2 && ia.ty == ib.ty && v1 == v2,
@@ -202,9 +214,7 @@ fn inst_key_eq(insts: &[Inst], types: &[TypeDef], a_idx: u32, b_idx: u32) -> boo
         (Op::Select(c1, t1, f1), Op::Select(c2, t2, f2)) => c1 == c2 && t1 == t2 && f1 == f2,
         (Op::Extract(x1, n1), Op::Extract(x2, n2)) => x1 == x2 && n1 == n2,
         (Op::Call(f1, args1), Op::Call(f2, args2)) => f1 == f2 && args1 == args2,
-        (Op::Gep(ty1, p1, idx1), Op::Gep(ty2, p2, idx2)) => {
-            ty1 == ty2 && p1 == p2 && idx1 == idx2
-        }
+        (Op::Gep(ty1, p1, idx1), Op::Gep(ty2, p2, idx2)) => ty1 == ty2 && p1 == p2 && idx1 == idx2,
         (Op::Load(p1), Op::Load(p2)) => p1 == p2,
         _ => false,
     }
@@ -465,8 +475,8 @@ impl Module {
             // so [`FIXED`]/[`REUSE`] can share them across the loop body.
             while self.hoist_fixed_one_loop() {}
         }
-        let effects = (passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DEAD) != 0)
-            .then(|| self.effects());
+        let effects =
+            (passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DEAD) != 0).then(|| self.effects());
         let mut dead_clean = false;
         if passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
             let effects = effects.as_deref().expect("effects computed");
@@ -1222,9 +1232,10 @@ impl Module {
         if !is_store.iter().any(|&s| s) {
             return false;
         }
-        self.blocks.iter().flat_map(|blk| &blk.body).any(|&i| {
-            matches!(self.insts[i as usize].op, Op::Call(f, _) if is_store[f as usize])
-        })
+        self.blocks
+            .iter()
+            .flat_map(|blk| &blk.body)
+            .any(|&i| matches!(self.insts[i as usize].op, Op::Call(f, _) if is_store[f as usize]))
     }
 
     fn fixed_funcs(&self) -> FixedFuncs {
@@ -1241,7 +1252,11 @@ impl Module {
                 binding = Some(idx as u32);
             }
         }
-        FixedFuncs { buf_load, annotate, binding }
+        FixedFuncs {
+            buf_load,
+            annotate,
+            binding,
+        }
     }
 
     /// [`FIXED`]: whether `i` reads a buffer the program cannot change:
@@ -1281,7 +1296,11 @@ impl Module {
                 _ => None,
             };
             let tables = [SLOT_TABLES, SLOT_SHIFTS, SLOT_STRIDES].map(u64::from);
-            Some(tables.contains(&field(0)?) && field(2)? == u64::from(ROOT_CBV_SPACE) && field(3)? == 0)
+            Some(
+                tables.contains(&field(0)?)
+                    && field(2)? == u64::from(ROOT_CBV_SPACE)
+                    && field(3)? == 0,
+            )
         };
         binding().unwrap_or(false)
     }
@@ -1478,7 +1497,11 @@ impl Module {
             self.blocks[b].body = kept;
             if let Some(Term::CondBr(c, t, f)) = self.blocks[b].term {
                 let c = resolve(&repl, c);
-                let c = if has_bits { known_bit(&facts.bits, c) } else { c };
+                let c = if has_bits {
+                    known_bit(&facts.bits, c)
+                } else {
+                    c
+                };
                 self.blocks[b].term = Some(Term::CondBr(c, t, f));
             }
             steps.push(Step::Leave(known_mark, bits_mark, cmp_mark));
@@ -1567,9 +1590,8 @@ impl Module {
                 pred_count[s] += 1;
             }
         }
-        let resolve_opt = |repl: &[Option<V>], v: V| -> V {
-            if repl.is_empty() { v } else { resolve(repl, v) }
-        };
+        let resolve_opt =
+            |repl: &[Option<V>], v: V| -> V { if repl.is_empty() { v } else { resolve(repl, v) } };
         let mut repl: Vec<Option<V>> = Vec::new();
         let mut phi_marks = vec![0u32; self.insts.len()];
         let mut phi_gen = 0u32;
@@ -1755,8 +1777,10 @@ impl Module {
                         break dest[cur];
                     }
                     if state[cur] == 1 {
-                        let cyc_start =
-                            stack.iter().position(|&b| b == cur).expect("cycle node on stack");
+                        let cyc_start = stack
+                            .iter()
+                            .position(|&b| b == cur)
+                            .expect("cycle node on stack");
                         let rep = stack[cyc_start..]
                             .iter()
                             .copied()
@@ -1859,37 +1883,38 @@ impl Module {
                 }
             }
 
-            let reap_dead_trampolines = |blocks: &mut [super::Block],
-                                         reached: &mut [bool],
-                                         pred_count: &mut [usize],
-                                         thread_next: &[Option<usize>],
-                                         round: &mut bool,
-                                         any_changed: &mut bool| {
-                let mut dead_q = Vec::new();
-                for e in 1..n {
-                    if reached[e] && pred_count[e] == 0 && thread_next[e].is_some() {
-                        dead_q.push(e);
-                    }
-                }
-                let mut qi = 0;
-                while qi < dead_q.len() {
-                    let e = dead_q[qi];
-                    qi += 1;
-                    if !reached[e] {
-                        continue;
-                    }
-                    if let Some(Term::Br(nxt)) = blocks[e].term {
-                        reached[e] = false;
-                        blocks[e].term = None;
-                        pred_count[nxt] -= 1;
-                        if reached[nxt] && pred_count[nxt] == 0 && thread_next[nxt].is_some() {
-                            dead_q.push(nxt);
+            let reap_dead_trampolines =
+                |blocks: &mut [super::Block],
+                 reached: &mut [bool],
+                 pred_count: &mut [usize],
+                 thread_next: &[Option<usize>],
+                 round: &mut bool,
+                 any_changed: &mut bool| {
+                    let mut dead_q = Vec::new();
+                    for e in 1..n {
+                        if reached[e] && pred_count[e] == 0 && thread_next[e].is_some() {
+                            dead_q.push(e);
                         }
-                        *round = true;
-                        *any_changed = true;
                     }
-                }
-            };
+                    let mut qi = 0;
+                    while qi < dead_q.len() {
+                        let e = dead_q[qi];
+                        qi += 1;
+                        if !reached[e] {
+                            continue;
+                        }
+                        if let Some(Term::Br(nxt)) = blocks[e].term {
+                            reached[e] = false;
+                            blocks[e].term = None;
+                            pred_count[nxt] -= 1;
+                            if reached[nxt] && pred_count[nxt] == 0 && thread_next[nxt].is_some() {
+                                dead_q.push(nxt);
+                            }
+                            *round = true;
+                            *any_changed = true;
+                        }
+                    }
+                };
 
             // Phase 3B: reap dead trampolines using live terminators.
             reap_dead_trampolines(
@@ -2120,11 +2145,14 @@ impl Module {
                 let inputs_ok = consumers_ok
                     && match &m.insts[p as usize].op {
                         Op::Phi(inc) => inc.iter().all(|&(v, _)| match v {
-                            V::Inst(src) => is_cand[src as usize] || is_bitcast_f32_to_i32(m, v).is_some(),
+                            V::Inst(src) => {
+                                is_cand[src as usize] || is_bitcast_f32_to_i32(m, v).is_some()
+                            }
                             V::Const(c) => match m.consts[c as usize].1 {
                                 Const::Int(bits) => {
                                     let b32 = bits as u32;
-                                    !((b32 & 0x7fc0_0000) == 0x7f80_0000 && (b32 & 0x003f_ffff) != 0)
+                                    !((b32 & 0x7fc0_0000) == 0x7f80_0000
+                                        && (b32 & 0x003f_ffff) != 0)
                                 }
                                 Const::Undef => true,
                                 _ => false,
@@ -2436,7 +2464,11 @@ mod tests {
             Op::Bin(op, a, b) => {
                 let commutes = matches!(op, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor)
                     && matches!(types[inst.ty.0 as usize], TypeDef::Int(_));
-                let (a, b) = if commutes && b < a { (*b, *a) } else { (*a, *b) };
+                let (a, b) = if commutes && b < a {
+                    (*b, *a)
+                } else {
+                    (*a, *b)
+                };
                 RefKey::Bin(*op as u8, a, b)
             }
             Op::Cast(op, v) => RefKey::Cast(*op as u8, inst.ty, *v),
@@ -2459,30 +2491,88 @@ mod tests {
         // (including commutative int vs non-commutative float Bin, duplicate Calls/Geps)
         // plus unkeyable Phi/Store.
         let mut insts = Vec::new();
-        let vals = [V::Const(0), V::Const(1), V::Const(2), V::Const(3), V::Const(4), V::Const(5)];
+        let vals = [
+            V::Const(0),
+            V::Const(1),
+            V::Const(2),
+            V::Const(3),
+            V::Const(4),
+            V::Const(5),
+        ];
         for round in 0..3 {
             for &a in &vals {
                 for &b in &vals {
                     // Commutative int Add (reversed on round 1 -> must collide!)
                     let (x, y) = if round == 1 { (b, a) } else { (a, b) };
-                    insts.push(Inst { ty: i32t, op: Op::Bin(Bin::Add, x, y) });
+                    insts.push(Inst {
+                        ty: i32t,
+                        op: Op::Bin(Bin::Add, x, y),
+                    });
                     // Non-commutative float Add (reversed -> must NOT collide when a != b!)
-                    insts.push(Inst { ty: f32t, op: Op::Bin(Bin::Add, x, y) });
+                    insts.push(Inst {
+                        ty: f32t,
+                        op: Op::Bin(Bin::Add, x, y),
+                    });
                     // Non-commutative int Sub
-                    insts.push(Inst { ty: i32t, op: Op::Bin(Bin::Sub, x, y) });
+                    insts.push(Inst {
+                        ty: i32t,
+                        op: Op::Bin(Bin::Sub, x, y),
+                    });
                 }
             }
             for k in 0..16u32 {
-                insts.push(Inst { ty: f32t, op: Op::Cast(Cast::Bitcast, vals[(k % 6) as usize]) });
-                insts.push(Inst { ty: i1t, op: Op::Cmp(pred::EQ, vals[(k % 6) as usize], vals[((k + 1) % 6) as usize]) });
-                insts.push(Inst { ty: i32t, op: Op::Select(vals[0], vals[(k % 6) as usize], vals[((k + 2) % 6) as usize]) });
-                insts.push(Inst { ty: i32t, op: Op::Extract(vals[(k % 6) as usize], k % 4) });
-                insts.push(Inst { ty: i32t, op: Op::Call(k % 3, vec![vals[0], vals[(k % 6) as usize], vals[((k + 3) % 6) as usize]]) });
-                insts.push(Inst { ty: i32t, op: Op::Gep(i32t, V::Global(0), vec![vals[0], vals[(k % 6) as usize]]) });
-                insts.push(Inst { ty: i32t, op: Op::Load(vals[(k % 6) as usize]) });
+                insts.push(Inst {
+                    ty: f32t,
+                    op: Op::Cast(Cast::Bitcast, vals[(k % 6) as usize]),
+                });
+                insts.push(Inst {
+                    ty: i1t,
+                    op: Op::Cmp(
+                        pred::EQ,
+                        vals[(k % 6) as usize],
+                        vals[((k + 1) % 6) as usize],
+                    ),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Select(
+                        vals[0],
+                        vals[(k % 6) as usize],
+                        vals[((k + 2) % 6) as usize],
+                    ),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Extract(vals[(k % 6) as usize], k % 4),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Call(
+                        k % 3,
+                        vec![
+                            vals[0],
+                            vals[(k % 6) as usize],
+                            vals[((k + 3) % 6) as usize],
+                        ],
+                    ),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Gep(i32t, V::Global(0), vec![vals[0], vals[(k % 6) as usize]]),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Load(vals[(k % 6) as usize]),
+                });
             }
-            insts.push(Inst { ty: i32t, op: Op::Phi(vec![(vals[0], 0)]) });
-            insts.push(Inst { ty: i32t, op: Op::Store(vals[0], vals[1]) });
+            insts.push(Inst {
+                ty: i32t,
+                op: Op::Phi(vec![(vals[0], 0)]),
+            });
+            insts.push(Inst {
+                ty: i32t,
+                op: Op::Store(vals[0], vals[1]),
+            });
         }
 
         let mut set = InstSet::default();
@@ -2557,20 +2647,44 @@ mod tests {
 
         let f_bind_ty = m.func_ty(handle_ty, vec![i32t, bind_ty, i32t, i1t]);
         m.ptr(f_bind_ty);
-        let f_bind = m.function("dx.op.createHandleFromBinding", f_bind_ty, Some(Attr::ReadNone), false);
+        let f_bind = m.function(
+            "dx.op.createHandleFromBinding",
+            f_bind_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
 
         let f_ann_ty = m.func_ty(handle_ty, vec![i32t, handle_ty, props_ty]);
         m.ptr(f_ann_ty);
-        let f_ann = m.function("dx.op.annotateHandle", f_ann_ty, Some(Attr::ReadNone), false);
+        let f_ann = m.function(
+            "dx.op.annotateHandle",
+            f_ann_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
 
         let f_load_ty = m.func_ty(res_ret, vec![i32t, handle_ty, i32t, i32t, i8t, i32t]);
         m.ptr(f_load_ty);
-        let f_load = m.function("dx.op.rawBufferLoad.i32", f_load_ty, Some(Attr::ReadOnly), false);
+        let f_load = m.function(
+            "dx.op.rawBufferLoad.i32",
+            f_load_ty,
+            Some(Attr::ReadOnly),
+            false,
+        );
 
-        let f_store_ty =
-            m.func_ty(void, vec![i32t, handle_ty, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let f_store_ty = m.func_ty(
+            void,
+            vec![
+                i32t, handle_ty, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t,
+            ],
+        );
         m.ptr(f_store_ty);
-        let f_store = m.function("dx.op.rawBufferStore.i32", f_store_ty, Some(Attr::NoUnwind), false);
+        let f_store = m.function(
+            "dx.op.rawBufferStore.i32",
+            f_store_ty,
+            Some(Attr::NoUnwind),
+            false,
+        );
 
         let b_entry = m.new_block();
         let b_loop = m.new_block();
@@ -2603,8 +2717,14 @@ mod tests {
         m.terminate(b_entry, Term::Br(b_loop));
 
         let l_phi = m.phi(b_loop, i32t);
-        let inv_r = m.call(b_loop, f_load, vec![op_load, h_srv, c0, undef, mask15, four]);
-        let V::Inst(load_id) = inv_r else { panic!("load") };
+        let inv_r = m.call(
+            b_loop,
+            f_load,
+            vec![op_load, h_srv, c0, undef, mask15, four],
+        );
+        let V::Inst(load_id) = inv_r else {
+            panic!("load")
+        };
         let inv_v = m.extract(b_loop, inv_r, 0);
         let l_next = m.bin(b_loop, Bin::Add, l_phi, inv_v);
         let l_cmp = m.cmp(b_loop, pred::IULT, l_next, c16);
@@ -2614,7 +2734,9 @@ mod tests {
         m.call(
             b_exit,
             f_store,
-            vec![op_store, h_uav, c0, undef, l_next, l_next, l_next, l_next, mask15, four],
+            vec![
+                op_store, h_uav, c0, undef, l_next, l_next, l_next, l_next, mask15, four,
+            ],
         );
         m.terminate(b_exit, Term::Ret);
 
@@ -2660,19 +2782,44 @@ mod tests {
 
         let f_bind_ty = m.func_ty(handle_ty, vec![i32t, bind_ty, i32t, i1t]);
         m.ptr(f_bind_ty);
-        let f_bind = m.function("dx.op.createHandleFromBinding", f_bind_ty, Some(Attr::ReadNone), false);
+        let f_bind = m.function(
+            "dx.op.createHandleFromBinding",
+            f_bind_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
 
         let f_ann_ty = m.func_ty(handle_ty, vec![i32t, handle_ty, props_ty]);
         m.ptr(f_ann_ty);
-        let f_ann = m.function("dx.op.annotateHandle", f_ann_ty, Some(Attr::ReadNone), false);
+        let f_ann = m.function(
+            "dx.op.annotateHandle",
+            f_ann_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
 
         let f_load_ty = m.func_ty(res_ret, vec![i32t, handle_ty, i32t, i32t, i8t, i32t]);
         m.ptr(f_load_ty);
-        let f_load = m.function("dx.op.rawBufferLoad.i32", f_load_ty, Some(Attr::ReadOnly), false);
+        let f_load = m.function(
+            "dx.op.rawBufferLoad.i32",
+            f_load_ty,
+            Some(Attr::ReadOnly),
+            false,
+        );
 
-        let f_store_ty = m.func_ty(void, vec![i32t, handle_ty, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let f_store_ty = m.func_ty(
+            void,
+            vec![
+                i32t, handle_ty, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t,
+            ],
+        );
         m.ptr(f_store_ty);
-        let f_store = m.function("dx.op.rawBufferStore.i32", f_store_ty, Some(Attr::NoUnwind), false);
+        let f_store = m.function(
+            "dx.op.rawBufferStore.i32",
+            f_store_ty,
+            Some(Attr::NoUnwind),
+            false,
+        );
 
         let f_bin_ty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
         m.ptr(f_bin_ty);
@@ -2680,7 +2827,12 @@ mod tests {
 
         let f_wave_ty = m.func_ty(i32t, vec![i32t, i32t]);
         m.ptr(f_wave_ty);
-        let f_wave = m.function("dx.op.waveReadLaneFirst.i32", f_wave_ty, Some(Attr::ReadOnly), false);
+        let f_wave = m.function(
+            "dx.op.waveReadLaneFirst.i32",
+            f_wave_ty,
+            Some(Attr::ReadOnly),
+            false,
+        );
 
         // Unused function + unused constant table to exercise DEAD cleanup.
         let f_dead_ty = m.func_ty(i32t, vec![i32t]);
@@ -2732,7 +2884,11 @@ mod tests {
         // Entry: fixed loads, ALU, branch facts (And / Cmp).
         for k in 0..8 {
             let off = m.i32(((next() % 4) as u32) * 4);
-            let r = m.call(b_entry, f_load, vec![op_load, h_srv, off, undef, mask15, four]);
+            let r = m.call(
+                b_entry,
+                f_load,
+                vec![op_load, h_srv, off, undef, mask15, four],
+            );
             let v = m.extract(b_entry, r, (k % 4) as u32);
             pool.push(v);
         }
@@ -2801,7 +2957,11 @@ mod tests {
 
         // Loop with induction phi + invariant table read.
         let l_phi = m.phi(b_loop, i32t);
-        let inv_r = m.call(b_loop, f_load, vec![op_load, h_srv, c0, undef, mask15, four]);
+        let inv_r = m.call(
+            b_loop,
+            f_load,
+            vec![op_load, h_srv, c0, undef, mask15, four],
+        );
         let inv_v = m.extract(b_loop, inv_r, 0);
         let l_next = m.bin(b_loop, Bin::Add, l_phi, inv_v);
         let l_cmp = m.cmp(b_loop, pred::IULT, l_next, c16);
@@ -2817,7 +2977,9 @@ mod tests {
         m.call(
             b_exit,
             f_store,
-            vec![op_store, h_uav, c0, undef, exit_phi, exit_phi, exit_phi, exit_phi, mask15, four],
+            vec![
+                op_store, h_uav, c0, undef, exit_phi, exit_phi, exit_phi, exit_phi, mask15, four,
+            ],
         );
         m.terminate(b_exit, Term::Ret);
         m
@@ -2898,7 +3060,14 @@ mod tests {
             let mut acc = s.m.i32(k);
             for step in 0..400u32 {
                 let off = s.m.i32((step % 32) * 4);
-                let r = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, s.t.res_ret, 139, &[h_srv, off, undef, mask, four]);
+                let r = s.op(
+                    b,
+                    "rawBufferLoad.i32",
+                    Attr::ReadOnly,
+                    s.t.res_ret,
+                    139,
+                    &[h_srv, off, undef, mask, four],
+                );
                 let v0 = s.m.extract(b, r, 0);
                 let v1 = s.m.extract(b, r, 1);
                 let m0 = s.op(b, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[v0, v1]);
@@ -2907,7 +3076,14 @@ mod tests {
                 acc = s.m.bin(b, Bin::Xor, acc, sum);
             }
             let out_off = s.m.i32(0);
-            s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140, &[h_uav, out_off, undef, acc, acc, acc, acc, mask, four]);
+            s.op(
+                b,
+                "rawBufferStore.i32",
+                Attr::NoUnwind,
+                s.t.void,
+                140,
+                &[h_uav, out_off, undef, acc, acc, acc, acc, mask, four],
+            );
             s.m.terminate(b, Term::Ret);
             let dxil = black_box(s.finish());
             if k < 4 {
@@ -3007,7 +3183,10 @@ mod tests {
             .iter()
             .filter(|&&id| matches!(k.m.insts[id as usize].op, Op::Load(_)))
             .count();
-        assert_eq!(load_count, 2, "cross-block duplicate LDS load after store must reuse");
+        assert_eq!(
+            load_count, 2,
+            "cross-block duplicate LDS load after store must reuse"
+        );
         k.m.write();
 
         // 2. Empty dead diamond collapses completely into a single straight-line block.
@@ -3046,8 +3225,12 @@ mod tests {
         let mut k = kit();
         let i32t = k.m.int(32);
         let (k0, k1, k4) = (k.m.i32(0), k.m.i32(1), k.m.i32(4));
-        let (head, pre, dead_cyc, exit) =
-            (k.m.new_block(), k.m.new_block(), k.m.new_block(), k.m.new_block());
+        let (head, pre, dead_cyc, exit) = (
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+        );
         k.m.terminate(k.b, Term::Br(head));
         let iv = k.m.phi(head, i32t);
         let next = k.m.bin(head, Bin::Add, iv, k1);
@@ -3146,7 +3329,10 @@ mod tests {
         assert!(k.m.prune());
         assert!(k.m.simplify_cfg(None));
         let reached = k.m.reached();
-        assert!(!reached[j] && !reached[o], "j must coalesce into entry after prune");
+        assert!(
+            !reached[j] && !reached[o],
+            "j must coalesce into entry after prune"
+        );
         let Some(Term::CondBr(term_c, _, _)) = k.m.blocks[k.b].term else {
             panic!("expected CondBr in entry");
         };
@@ -3159,7 +3345,11 @@ mod tests {
             panic!("expected cmp op");
         };
         assert_eq!(ca, v1, "cmp operand must resolve through repl to v1");
-        assert_eq!(stores(&k.m, alt), [[v1, k2]], "store operand must resolve to v1");
+        assert_eq!(
+            stores(&k.m, alt),
+            [[v1, k2]],
+            "store operand must resolve to v1"
+        );
         let Op::Phi(inc) = &k.m.insts[match succ_phi {
             V::Inst(id) => id as usize,
             _ => panic!("expected phi inst"),
@@ -3168,7 +3358,11 @@ mod tests {
         else {
             panic!("expected phi");
         };
-        assert_eq!(inc, &[(v1, k.b), (k0, alt)], "successor phi must rewrite operand and block");
+        assert_eq!(
+            inc,
+            &[(v1, k.b), (k0, alt)],
+            "successor phi must rewrite operand and block"
+        );
         k.m.write();
     }
 
@@ -3250,7 +3444,10 @@ mod tests {
 
         k.m.optimise(ALL);
         let reached = k.m.reached();
-        assert!(reached[k.b] && reached[b], "loop entry k.b and self-loop b remain distinct");
+        assert!(
+            reached[k.b] && reached[b],
+            "loop entry k.b and self-loop b remain distinct"
+        );
         assert!(matches!(k.m.blocks[b].term, Some(Term::Br(dst)) if dst == b));
         k.m.write();
     }
@@ -3296,7 +3493,10 @@ mod tests {
 
         k.m.optimise(ALL);
         let reached = k.m.reached();
-        assert!(reached[e] && reached[t], "empty edge block e must stay for t's phi");
+        assert!(
+            reached[e] && reached[t],
+            "empty edge block e must stay for t's phi"
+        );
         assert!(matches!(k.m.blocks[k.b].term, Some(Term::CondBr(_, a, b)) if a == e && b == t));
         let Op::Phi(inc) = &k.m.insts[match p {
             V::Inst(id) => id as usize,
@@ -3328,7 +3528,11 @@ mod tests {
         k.m.optimise(ALL);
         let reached = k.m.reached();
         let live_empty: Vec<usize> = [e1, e2].into_iter().filter(|&b| reached[b]).collect();
-        assert_eq!(live_empty.len(), 1, "cycle collapses to a single self-loop block");
+        assert_eq!(
+            live_empty.len(),
+            1,
+            "cycle collapses to a single self-loop block"
+        );
         let rep = live_empty[0];
         assert!(matches!(k.m.blocks[rep].term, Some(Term::Br(dst)) if dst == rep));
         k.m.write();
@@ -3475,8 +3679,13 @@ mod tests {
 
         k.m.optimise(ALL);
         let reached = k.m.reached();
-        assert!(reached[exit_edge], "dedicated loop exit edge must be preserved");
-        assert!(matches!(k.m.blocks[h].term, Some(Term::CondBr(_, back, ex)) if back == h && ex == exit_edge));
+        assert!(
+            reached[exit_edge],
+            "dedicated loop exit edge must be preserved"
+        );
+        assert!(
+            matches!(k.m.blocks[h].term, Some(Term::CondBr(_, back, ex)) if back == h && ex == exit_edge)
+        );
         k.m.write();
     }
 
@@ -3580,7 +3789,8 @@ mod tests {
             let i32t = k.m.int(32);
             let wty = k.m.func_ty(i1, vec![i32t, i1]);
             k.m.ptr(wty);
-            let wave = k.m.function("waveAnyTrue.i1", wty, Some(Attr::ReadOnly), false);
+            let wave =
+                k.m.function("waveAnyTrue.i1", wty, Some(Attr::ReadOnly), false);
             (k, wave)
         };
         let wave_calls = |m: &Module| -> usize {
@@ -3609,7 +3819,11 @@ mod tests {
         k.m.call(b1, k.writes, vec![sum, k0]);
         k.m.terminate(b1, Term::Ret);
         k.m.optimise(ALL);
-        assert_eq!(wave_calls(&k.m), 1, "wave ops must reuse once b -> b1 coalesces");
+        assert_eq!(
+            wave_calls(&k.m),
+            1,
+            "wave ops must reuse once b -> b1 coalesces"
+        );
         k.m.write();
 
         // 2. Across a non-empty diamond join, `join` cannot reuse `b`'s wave op.
@@ -3631,7 +3845,11 @@ mod tests {
         k.m.call(join, k.writes, vec![sum, k1]);
         k.m.terminate(join, Term::Ret);
         k.m.optimise(ALL);
-        assert_eq!(wave_calls(&k.m), 2, "wave op in join must not reuse pre-branch wave op");
+        assert_eq!(
+            wave_calls(&k.m),
+            2,
+            "wave op in join must not reuse pre-branch wave op"
+        );
         k.m.write();
     }
 
@@ -3673,7 +3891,12 @@ mod tests {
         k.m.terminate(head, Term::CondBr(more, head, exit));
         k.m.set_phi(
             idx,
-            vec![(k0, br_nan), (k0, br_denorm), (k0, br_nzero), (next_idx, head)],
+            vec![
+                (k0, br_nan),
+                (k0, br_denorm),
+                (k0, br_nzero),
+                (next_idx, head),
+            ],
         );
         k.m.set_phi(
             f_phi,
@@ -3694,9 +3917,17 @@ mod tests {
 
         k.m.optimise(FOLD | DEAD);
         let V::Inst(idx_id) = idx else { unreachable!() };
-        let V::Inst(f_phi_id) = f_phi else { unreachable!() };
-        assert_eq!(k.m.insts[idx_id as usize].ty, i32t, "integer induction phi stays i32");
-        assert_eq!(k.m.insts[f_phi_id as usize].ty, f32t, "float loop phi must retype to f32");
+        let V::Inst(f_phi_id) = f_phi else {
+            unreachable!()
+        };
+        assert_eq!(
+            k.m.insts[idx_id as usize].ty, i32t,
+            "integer induction phi stays i32"
+        );
+        assert_eq!(
+            k.m.insts[f_phi_id as usize].ty, f32t,
+            "float loop phi must retype to f32"
+        );
         let Op::Phi(inc) = &k.m.insts[f_phi_id as usize].op else {
             panic!()
         };
@@ -3706,10 +3937,19 @@ mod tests {
                 _ => false,
             })
         };
-        assert!(has_bits(0x7fc0_0001), "qNaN payload bit pattern must be preserved");
-        assert!(has_bits(0x0000_0001), "denormal bit pattern must be preserved");
+        assert!(
+            has_bits(0x7fc0_0001),
+            "qNaN payload bit pattern must be preserved"
+        );
+        assert!(
+            has_bits(0x0000_0001),
+            "denormal bit pattern must be preserved"
+        );
         assert!(has_bits(0x8000_0000), "-0.0 bit pattern must be preserved");
-        assert!(inc.iter().any(|&(v, _)| v == f_next), "backedge must take f_next directly");
+        assert!(
+            inc.iter().any(|&(v, _)| v == f_next),
+            "backedge must take f_next directly"
+        );
 
         // 2. Real Shader container validated by dxil.dll.
         let mut s = crate::emit::shader::Shader::new(false);
@@ -3719,7 +3959,14 @@ mod tests {
         let (e, si32, sf32) = (s.entry, s.t.i32, s.t.f32);
         let cbuf_ret = s.m.named_struct("dx.types.CBufRet.f32", vec![sf32; 4]);
         let (sk0, sk1, sk4) = (s.m.i32(0), s.m.i32(1), s.m.i32(4));
-        let seed_cb = s.op(e, "cbufferLoadLegacy.f32", Attr::ReadOnly, cbuf_ret, 59, &[ud, sk0]);
+        let seed_cb = s.op(
+            e,
+            "cbufferLoadLegacy.f32",
+            Attr::ReadOnly,
+            cbuf_ret,
+            59,
+            &[ud, sk0],
+        );
         let seed_f = s.m.extract(e, seed_cb, 0);
         let seed_f_i = s.m.cast(e, Cast::Bitcast, seed_f, si32);
         let head_b = s.m.new_block();
@@ -3747,11 +3994,15 @@ mod tests {
             Attr::NoUnwind,
             s.t.void,
             140,
-            &[uav, sk0, undef, final_f, undef_f, undef_f, undef_f, mask1, sk4],
+            &[
+                uav, sk0, undef, final_f, undef_f, undef_f, undef_f, mask1, sk4,
+            ],
         );
         s.m.terminate(exit_b, Term::Ret);
 
-        let V::Inst(acc_phi_id) = acc_i_phi else { unreachable!() };
+        let V::Inst(acc_phi_id) = acc_i_phi else {
+            unreachable!()
+        };
         s.m.optimise(ALL);
         assert_eq!(s.m.insts[acc_phi_id as usize].ty, sf32);
         let mut dxil = s.finish();
@@ -3820,10 +4071,20 @@ mod tests {
         k.m.terminate(exit, Term::Ret);
 
         k.m.optimise(FOLD | DEAD);
-        let V::Inst(snan_id) = snan_phi else { unreachable!() };
-        let V::Inst(inf_id) = inf_phi else { unreachable!() };
-        assert_eq!(k.m.insts[snan_id as usize].ty, i32t, "sNaN incoming phi must remain i32");
-        assert_eq!(k.m.insts[inf_id as usize].ty, f32t, "Inf incoming phi may retype to f32");
+        let V::Inst(snan_id) = snan_phi else {
+            unreachable!()
+        };
+        let V::Inst(inf_id) = inf_phi else {
+            unreachable!()
+        };
+        assert_eq!(
+            k.m.insts[snan_id as usize].ty, i32t,
+            "sNaN incoming phi must remain i32"
+        );
+        assert_eq!(
+            k.m.insts[inf_id as usize].ty, f32t,
+            "Inf incoming phi may retype to f32"
+        );
         k.m.write();
     }
 
@@ -3940,10 +4201,26 @@ mod tests {
 
         assert!(k.m.retype_float_phis());
         let ty_of = |v: V| -> Ty { k.m.type_of(v) };
-        assert_eq!(ty_of(p_nsnan), i32t, "negative sNaN 0xff80_0001 must stay i32");
-        assert_eq!(ty_of(p_msnan), i32t, "max-payload sNaN 0x7fbf_ffff must stay i32");
-        assert_eq!(ty_of(p_ok), f32t, "0xffc0_0001 / 0xff80_0000 must retype to f32");
-        assert_eq!(ty_of(p_nd), f32t, "0x8000_0001 / 0xffc0_0001 must retype to f32");
+        assert_eq!(
+            ty_of(p_nsnan),
+            i32t,
+            "negative sNaN 0xff80_0001 must stay i32"
+        );
+        assert_eq!(
+            ty_of(p_msnan),
+            i32t,
+            "max-payload sNaN 0x7fbf_ffff must stay i32"
+        );
+        assert_eq!(
+            ty_of(p_ok),
+            f32t,
+            "0xffc0_0001 / 0xff80_0000 must retype to f32"
+        );
+        assert_eq!(
+            ty_of(p_nd),
+            f32t,
+            "0x8000_0001 / 0xffc0_0001 must retype to f32"
+        );
 
         let float_bits_in_phi = |phi: V| -> Vec<u32> {
             let V::Inst(id) = phi else { unreachable!() };
@@ -4048,7 +4325,10 @@ mod tests {
                 panic!()
             };
             assert_eq!(inc.len(), 2);
-            assert_eq!(inc[0], inc[1], "duplicate pred entries must stay identical V");
+            assert_eq!(
+                inc[0], inc[1],
+                "duplicate pred entries must stay identical V"
+            );
         }
         k.m.write();
     }
@@ -4090,7 +4370,10 @@ mod tests {
         k2.m.call(j, k2.writes, vec![k0, sum_i]);
         k2.m.terminate(j, Term::Ret);
         assert!(k2.m.retype_float_phis());
-        assert!(!k2.m.retype_float_phis(), "second retype call must return false");
+        assert!(
+            !k2.m.retype_float_phis(),
+            "second retype call must return false"
+        );
         k2.m.write();
     }
 
@@ -4111,7 +4394,9 @@ mod tests {
         k.m.call(k.b, k.writes, vec![k0, out_i]);
         k.m.terminate(k.b, Term::Ret);
 
-        let V::Inst(sel_id) = bc_sel else { unreachable!() };
+        let V::Inst(sel_id) = bc_sel else {
+            unreachable!()
+        };
         k.m.optimise(FOLD | DEAD);
         assert!(matches!(
             k.m.insts[sel_id as usize].op,
@@ -4133,7 +4418,9 @@ mod tests {
 
         let consts_before = k2.m.consts.len();
         let mut changed = false;
-        let V::Inst(bc_id) = bc_sel else { unreachable!() };
+        let V::Inst(bc_id) = bc_sel else {
+            unreachable!()
+        };
         assert_eq!(k2.m.simplify(bc_id, &mut changed), None);
         assert!(!changed, "sNaN second arm must not fold");
         assert_eq!(

@@ -14,8 +14,8 @@
 //!   whose Rust copy of these functions the tests run). Passes 0 and 1 are
 //!   unchanged: with the bridge off nothing differs.
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -572,7 +572,11 @@ impl Shared {
             hdr,
             nr_format,
         );
-        let pass = if hdr.is_some() { PASS_PREP_HDR } else { PASS_PREP };
+        let pass = if hdr.is_some() {
+            PASS_PREP_HDR
+        } else {
+            PASS_PREP
+        };
         self.dispatch(list, pass, gpu, &constants, size);
     }
 
@@ -633,7 +637,11 @@ impl Shared {
             hdr,
             nr_format,
         );
-        let pass = if hdr.is_some() { PASS_RESOLVE_HDR } else { PASS_RESOLVE };
+        let pass = if hdr.is_some() {
+            PASS_RESOLVE_HDR
+        } else {
+            PASS_RESOLVE
+        };
         self.dispatch(list, pass, gpu, &constants, size);
     }
 
@@ -673,7 +681,11 @@ impl Shared {
 }
 
 /// The bridge's root constants (none without it: the constants stay as before).
-fn with_bridge(mut c: Constants, hdr: Option<&bridge::Params>, nr_format: DXGI_FORMAT) -> Constants {
+fn with_bridge(
+    mut c: Constants,
+    hdr: Option<&bridge::Params>,
+    nr_format: DXGI_FORMAT,
+) -> Constants {
     if let Some(b) = hdr {
         c.paper_white = b.paper_white;
         c.white_rel = b.white_rel;
@@ -711,7 +723,8 @@ mod tests {
         assert!(!prep.is_empty());
         assert!(!resolve.is_empty());
         let prep_hdr = compile_pass(PASS_PREP_HDR).expect("PASS 2 (HDR prep) must compile");
-        let resolve_hdr = compile_pass(PASS_RESOLVE_HDR).expect("PASS 3 (HDR resolve) must compile");
+        let resolve_hdr =
+            compile_pass(PASS_RESOLVE_HDR).expect("PASS 3 (HDR resolve) must compile");
         assert!(!prep_hdr.is_empty());
         assert!(!resolve_hdr.is_empty());
     }
@@ -721,7 +734,9 @@ mod tests {
     #[test]
     fn hlsl_has_the_same_constants() {
         let scalar = |name: &str| -> f32 {
-            let at = SOURCE.find(&format!("static const float {name} = ")).unwrap_or_else(|| panic!("no {name}"));
+            let at = SOURCE
+                .find(&format!("static const float {name} = "))
+                .unwrap_or_else(|| panic!("no {name}"));
             let rest = &SOURCE[at..];
             let value = &rest[rest.find('=').unwrap() + 1..rest.find(';').unwrap()];
             value.trim().parse().unwrap()
@@ -737,11 +752,17 @@ mod tests {
             .split("float3(")
             .skip(1)
             .filter_map(|tail| {
-                let parts: Vec<f32> = tail[..tail.find(')')?].split(',').map(|v| v.trim().parse().ok()).collect::<Option<_>>()?;
+                let parts: Vec<f32> = tail[..tail.find(')')?]
+                    .split(',')
+                    .map(|v| v.trim().parse().ok())
+                    .collect::<Option<_>>()?;
                 <[f32; 3]>::try_from(parts).ok()
             })
             .collect();
-        for (name, m) in [("BT2020_TO_709", &bridge::BT2020_TO_709), ("BT709_TO_2020", &bridge::BT709_TO_2020)] {
+        for (name, m) in [
+            ("BT2020_TO_709", &bridge::BT2020_TO_709),
+            ("BT709_TO_2020", &bridge::BT709_TO_2020),
+        ] {
             for r in m {
                 assert!(rows.contains(r), "SOURCE lacks the {name} row {r:?}");
             }
@@ -751,11 +772,24 @@ mod tests {
     /// Bridge off: passes 0 and 1 with the constants as before (the new fields zero, no new flag).
     #[test]
     fn hdr_bridge_off_leaves_the_constants_as_before() {
-        let base = Constants { width: 8, height: 8, flags: FLAG_MEASURE_DELTA, mix_amount: 1.0, ..Default::default() };
+        let base = Constants {
+            width: 8,
+            height: 8,
+            flags: FLAG_MEASURE_DELTA,
+            mix_amount: 1.0,
+            ..Default::default()
+        };
         let off = with_bridge(base, None, DXGI_FORMAT_R8G8B8A8_UNORM);
         assert_eq!(off.flags, FLAG_MEASURE_DELTA);
         assert_eq!(
-            [off.paper_white, off.white_rel, off.knee, off.fade_lo, off.fade_hi, off.pad],
+            [
+                off.paper_white,
+                off.white_rel,
+                off.knee,
+                off.fade_lo,
+                off.fade_hi,
+                off.pad
+            ],
             [0.0; 6]
         );
         let p = bridge::Params::new(203.0, 1000.0);
@@ -764,7 +798,11 @@ mod tests {
         assert_eq!(on.paper_white, 203.0);
         let fp16 = with_bridge(base, Some(&p), DXGI_FORMAT_R16G16B16A16_FLOAT);
         assert_eq!(fp16.flags, FLAG_MEASURE_DELTA);
-        let max_rgb = with_bridge(base, Some(&bridge::Params { max_rgb: true, ..p }), DXGI_FORMAT_R16G16B16A16_FLOAT);
+        let max_rgb = with_bridge(
+            base,
+            Some(&bridge::Params { max_rgb: true, ..p }),
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+        );
         assert_eq!(max_rgb.flags, FLAG_MEASURE_DELTA | FLAG_MAX_RGB);
         // The HLSL tests the same bit.
         assert!(SOURCE.contains(&format!("(flags & {FLAG_MAX_RGB}u)")));

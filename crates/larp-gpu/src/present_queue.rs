@@ -1,6 +1,6 @@
-//! The swap chain's own queue (`LARP_PRESENT_QUEUE`; unset, on with an
-//! NVIDIA card alone: [`wanted`]; not with Streamline's swap chain, which
-//! is made on its queue proxy).
+//! The swap chain's own queue (`LARP_PRESENT_QUEUE`; unset: off — presents
+//! on the graphics queue; `1` / `fallback` on; not with Streamline's swap
+//! chain, which is made on its queue proxy).
 //!
 //! A present runs on the queue its swap chain was made on, behind every
 //! list sent to that queue before it. On the title's graphics queue, where
@@ -21,13 +21,13 @@
 //! [`PresentQueue::before_copy`]). One present at a time ([`Present`]).
 
 use std::ffi::c_void;
-use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::Interface;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::core::Interface;
 
 /// Pool list helpers (also used by frame generation on this queue upstream).
 fn free_or_new<T>(
@@ -104,7 +104,10 @@ struct Signals(Mutex<u64>);
 
 impl Signals {
     /// Sends the next value's signal with `signal`; that value if it was sent.
-    fn signal(&self, signal: impl FnOnce(u64) -> windows::core::Result<()>) -> windows::core::Result<u64> {
+    fn signal(
+        &self,
+        signal: impl FnOnce(u64) -> windows::core::Result<()>,
+    ) -> windows::core::Result<u64> {
         let mut sent = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let value = *sent + 1;
         signal(value)?;
@@ -155,7 +158,10 @@ impl Presents {
     /// The turn of the next present, once the one before has sent its
     /// signal (or has ended without).
     fn turn(&self) -> PresentTurn<'_> {
-        PresentTurn { presents: self, _held: self.turn.lock().unwrap_or_else(|e| e.into_inner()) }
+        PresentTurn {
+            presents: self,
+            _held: self.turn.lock().unwrap_or_else(|e| e.into_inner()),
+        }
     }
 
     /// The last value whose signal was sent (0: none yet).
@@ -172,7 +178,10 @@ impl PresentTurn<'_> {
 
     /// Sends the signal behind this present with `signal` ([`Signals::signal`]),
     /// and ends the turn.
-    fn signal(self, signal: impl FnOnce(u64) -> windows::core::Result<()>) -> windows::core::Result<u64> {
+    fn signal(
+        self,
+        signal: impl FnOnce(u64) -> windows::core::Result<()>,
+    ) -> windows::core::Result<u64> {
         self.presents.sent.signal(signal)
     }
 }
@@ -222,22 +231,25 @@ unsafe impl Sync for PresentQueue {}
 static QUEUE: OnceLock<Option<PresentQueue>> = OnceLock::new();
 
 /// Whether the swap chain goes on a queue of its own, for
-/// `LARP_PRESENT_QUEUE`'s `value`: unset with an NVIDIA card, or `1` /
-/// `fallback`, yes; `0` never. Streamline never uses this path.
-fn wanted(value: Option<&str>, nvidia: bool) -> bool {
+/// `LARP_PRESENT_QUEUE`'s `value`: unset / `0` → graphics queue; `1` /
+/// `fallback` → own queue. Unset used to default on for NVIDIA; Series X
+/// 1K evidence (`presentq-pair-*-20261210-184650`) showed graphics faster
+/// by ~1.3 ms with ms/1k better under FG-off, so the default is now off.
+/// Classic non-Streamline FG can set `LARP_PRESENT_QUEUE=1`. Streamline
+/// never uses this path. `nvidia` is kept for the call site / log wording.
+fn wanted(value: Option<&str>, _nvidia: bool) -> bool {
     match value.map(str::trim) {
-        None | Some("") => nvidia,
-        Some("0") => false,
+        None | Some("") | Some("0") => false,
         Some(_) => true,
     }
 }
 
 #[cfg(test)]
 #[test]
-fn the_present_queue_is_on_for_nvidia_by_default() {
-    assert!(wanted(None, true));
+fn the_present_queue_is_off_by_default() {
+    assert!(!wanted(None, true));
     assert!(!wanted(None, false));
-    assert!(!wanted(Some(""), false));
+    assert!(!wanted(Some(""), true));
     assert!(!wanted(Some("0"), true));
     for value in ["1", "fallback"] {
         assert!(wanted(Some(value), true), "{value}");
@@ -250,7 +262,8 @@ fn the_present_queue_is_on_for_nvidia_by_default() {
 /// generation's side here cannot be made (to test that fallback).
 pub(crate) fn fallback_forced() -> bool {
     static FORCED: OnceLock<bool> = OnceLock::new();
-    *FORCED.get_or_init(|| std::env::var("LARP_PRESENT_QUEUE").is_ok_and(|v| v.trim() == "fallback"))
+    *FORCED
+        .get_or_init(|| std::env::var("LARP_PRESENT_QUEUE").is_ok_and(|v| v.trim() == "fallback"))
 }
 
 /// The present queue, made the first time (`None`: not wanted, or the host
@@ -263,8 +276,12 @@ pub(crate) fn make(device: &ID3D12Device, nvidia: bool) -> Option<&'static Prese
             if !wanted(value.as_deref(), nvidia) {
                 if value.as_deref().map(str::trim) == Some("0") {
                     tracing::info!("presents: on the graphics queue (LARP_PRESENT_QUEUE=0)");
+                } else if nvidia {
+                    tracing::info!(
+                        "presents: on the graphics queue (default; LARP_PRESENT_QUEUE=1 puts them on a queue of their own)"
+                    );
                 } else {
-                    tracing::info!("presents: on the graphics queue (not an NVIDIA card; LARP_PRESENT_QUEUE=1 puts them on a queue of their own)");
+                    tracing::info!("presents: on the graphics queue (LARP_PRESENT_QUEUE=1 puts them on a queue of their own)");
                 }
                 return None;
             }
@@ -338,7 +355,10 @@ impl PresentQueue {
     /// A present on this queue, once the one before has sent the signal
     /// behind it ([`Present`]).
     pub(crate) fn present(&self) -> Present<'_> {
-        Present { queue: self, turn: self.after_sent.turn() }
+        Present {
+            queue: self,
+            turn: self.after_sent.turn(),
+        }
     }
 
     /// What is sent to `graphics` next (the title's plain copy into the
@@ -357,7 +377,11 @@ impl PresentQueue {
     /// The texture the title's plain present draws into in place of the
     /// swap chain's `buffer` (like it, and a render target); `None` if it
     /// cannot be made.
-    pub(crate) fn staging(&self, device: &ID3D12Device, buffer: &ID3D12Resource) -> Option<ID3D12Resource> {
+    pub(crate) fn staging(
+        &self,
+        device: &ID3D12Device,
+        buffer: &ID3D12Resource,
+    ) -> Option<ID3D12Resource> {
         // SAFETY: a live resource.
         let desc = unsafe { buffer.GetDesc() };
         let key = (desc.Width, desc.Height, desc.Format.0);
@@ -372,11 +396,21 @@ impl PresentQueue {
             Flags: desc.Flags | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
             ..desc
         };
-        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
         let mut made: Option<ID3D12Resource> = None;
         // SAFETY: plain creation of a texture.
         let created = unsafe {
-            device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_PRESENT, None, &mut made)
+            device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_PRESENT,
+                None,
+                &mut made,
+            )
         };
         match (created, made) {
             (Ok(()), Some(made)) => {
@@ -406,7 +440,11 @@ impl PresentQueue {
                 WaitForSingleObject(event, 2000);
             }
         }
-        self.plain.lock().unwrap_or_else(|e| e.into_inner()).old.clear();
+        self.plain
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .old
+            .clear();
     }
 }
 
@@ -460,9 +498,14 @@ impl Present<'_> {
                     Ok((allocator, list, 0))
                 })()
             };
-            made.inspect_err(|e| tracing::warn!(error = %e, "presents: no list for the title's present")).ok()
+            made.inspect_err(
+                |e| tracing::warn!(error = %e, "presents: no list for the title's present"),
+            )
+            .ok()
         };
-        let Some(index) = free_or_new(&mut plain.lists, done, |l| &mut l.2, new) else { return false };
+        let Some(index) = free_or_new(&mut plain.lists, done, |l| &mut l.2, new) else {
+            return false;
+        };
         let (allocator, list, _) = &mut plain.lists[index];
         // SAFETY: the list's last run has finished (`after` passed its
         // value); both textures are in the present state, and this queue
@@ -472,13 +515,29 @@ impl Present<'_> {
                 allocator.Reset()?;
                 list.Reset(&*allocator, None)?;
                 list.ResourceBarrier(&[
-                    crate::host::transition(staging, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                    crate::host::transition(buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST),
+                    crate::host::transition(
+                        staging,
+                        D3D12_RESOURCE_STATE_PRESENT,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    ),
+                    crate::host::transition(
+                        buffer,
+                        D3D12_RESOURCE_STATE_PRESENT,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    ),
                 ]);
                 list.CopyResource(buffer, staging);
                 list.ResourceBarrier(&[
-                    crate::host::transition(staging, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT),
-                    crate::host::transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT),
+                    crate::host::transition(
+                        staging,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_PRESENT,
+                    ),
+                    crate::host::transition(
+                        buffer,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_PRESENT,
+                    ),
                 ]);
                 list.Close()?;
                 self.queue.queue.ExecuteCommandLists(&[Some(list.cast()?)]);

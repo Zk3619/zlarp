@@ -2,6 +2,8 @@
 
 Work in the authoritative local checkout. Record the local HEAD, community repository/ref and exact fetched tip, assessment time, and starting dirty-file inventory before comparing. Preserve concurrent work and assess both newly changed paths and unresolved historical differences. A merge ancestry result alone is not feature coverage.
 
+Current count snapshot (Search, not live): [pr-open-queue-2026-12-09.md](pr-open-queue-2026-12-09.md) / [pr-evaluation-2026-12-07.md](pr-evaluation-2026-12-07.md) record **959** open PRs at **2026-12-10T00:00:34+08:00** (past **900+**). Prefer main-tip functional adaptation over sweeping every open PR. GitHub Search returns at most **1000** hits per query; once open PRs approach that ceiling, split queries (for example by `created:` windows or number ranges) before claiming a full open set.
+
 Use the read-only [PR grouping tool](../tools/pr-groups/README.md) to snapshot related open PRs:
 
 ```powershell

@@ -61,7 +61,9 @@ pub fn configure_intro(skip: bool) {
 
 fn selected_mode(bink: Option<&OsStr>, intro: Option<&OsStr>, saved: bool) -> Mode {
     let mode = parse_mode(bink);
-    if mode != Mode::Off { return mode; }
+    if mode != Mode::Off {
+        return mode;
+    }
     let skip = match intro.and_then(OsStr::to_str).map(str::trim) {
         Some("1") => true,
         Some("0") => false,

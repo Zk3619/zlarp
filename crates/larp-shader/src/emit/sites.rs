@@ -66,7 +66,11 @@ pub(crate) use plan::note;
 /// `p`, the program in `c`, with its sites substituted when it is listed in
 /// [`TABLE`] and every check passes; non-listed programs return `None` before
 /// entering [`plan`].
-pub fn substituted(c: &crate::Container, native: &crate::NativeProgram, p: &Program) -> Option<Program> {
+pub fn substituted(
+    c: &crate::Container,
+    native: &crate::NativeProgram,
+    p: &Program,
+) -> Option<Program> {
     if !listed(super::by_hash::hash(c)) {
         return None;
     }
@@ -123,7 +127,10 @@ pub(crate) enum Meaning {
 impl Meaning {
     /// Whether the query reads the register's value at E (the value it keeps on a miss).
     fn reads_entry(self) -> bool {
-        matches!(self, Meaning::CommittedTOrEntry | Meaning::HitKind | Meaning::BaryI | Meaning::BaryJ)
+        matches!(
+            self,
+            Meaning::CommittedTOrEntry | Meaning::HitKind | Meaning::BaryI | Meaning::BaryJ
+        )
     }
 
     /// A node pointer: read only by the status test and address arithmetic.
@@ -215,7 +222,10 @@ pub(crate) enum Tmin {
     Const(f32),
     /// A VGPR the walk does not write, which the walk's triangle test (the instruction at
     /// `test`, in W) compares t against: its value at E.
-    Reg { reg: u8, test: usize },
+    Reg {
+        reg: u8,
+        test: usize,
+    },
 }
 
 /// One query site of a program.
@@ -279,18 +289,29 @@ impl Site {
 
     /// The outputs whose value at E the query keeps on a miss.
     fn entry_outputs(&self) -> Vec<Reg> {
-        self.outputs.iter().filter(|o| o.1.reads_entry()).map(|o| Reg::V(o.0)).collect()
+        self.outputs
+            .iter()
+            .filter(|o| o.1.reads_entry())
+            .map(|o| Reg::V(o.0))
+            .collect()
     }
 
     /// Whether the query's committed t is an output.
     pub(crate) fn needs_t(&self) -> bool {
-        self.outputs.iter().any(|o| o.1 == Meaning::CommittedTOrEntry)
+        self.outputs
+            .iter()
+            .any(|o| o.1 == Meaning::CommittedTOrEntry)
     }
 
     /// The registers the query reads besides EXEC: the ray, t min's register, and the
     /// outputs whose value at E it gives on a miss.
     fn inputs(&self) -> Vec<Reg> {
-        dedup(self.ray_inputs().into_iter().chain(self.entry_outputs()).collect())
+        dedup(
+            self.ray_inputs()
+                .into_iter()
+                .chain(self.entry_outputs())
+                .collect(),
+        )
     }
 }
 
@@ -356,7 +377,12 @@ pub const USER_RTAS: u32 = 0x105;
 pub fn counter_site(n: usize) -> Option<(u64, usize, usize, usize)> {
     TABLE
         .iter()
-        .flat_map(|e| e.sites.iter().enumerate().map(move |(k, s)| (e.hash, k, e.sites.len(), s.entry)))
+        .flat_map(|e| {
+            e.sites
+                .iter()
+                .enumerate()
+                .map(move |(k, s)| (e.hash, k, e.sites.len(), s.entry))
+        })
         .nth(n)
 }
 
@@ -379,7 +405,9 @@ pub fn listed(hash: u64) -> bool {
 /// Whether the program with this hash has a site with a candidate body: its translation
 /// counts in diagnostics builds ([`counted`]).
 pub fn has_bodies(hash: u64) -> bool {
-    TABLE.iter().any(|e| e.hash == hash && e.sites.iter().any(|s| s.body.is_some()))
+    TABLE
+        .iter()
+        .any(|e| e.hash == hash && e.sites.iter().any(|s| s.body.is_some()))
 }
 
 /// The place in the table (below [`PROGRAMS`]) of the program with this hash.
@@ -405,7 +433,10 @@ pub fn view_slot(n: u32) -> Option<u32> {
         let len = e.sites.len() as u32;
         if n < first + len {
             let views = program_views(e.sites);
-            return views.iter().position(|&v| v == e.sites[(n - first) as usize].view).map(|k| k as u32);
+            return views
+                .iter()
+                .position(|&v| v == e.sites[(n - first) as usize].view)
+                .map(|k| k as u32);
         }
         first += len;
     }
@@ -430,7 +461,11 @@ pub fn is_rtas_slot(slot: u8) -> bool {
 
 /// The ordinal of the first site of the program with this hash.
 fn first_ordinal(hash: u64) -> u32 {
-    TABLE.iter().take_while(|e| e.hash != hash).map(|e| e.sites.len() as u32).sum()
+    TABLE
+        .iter()
+        .take_while(|e| e.hash != hash)
+        .map(|e| e.sites.len() as u32)
+        .sum()
 }
 
 /// Of [`crate::emit::rules_for`]: the sites of the program with this hash as [`plan`] finds
@@ -461,7 +496,22 @@ pub(super) fn table_hashes() -> Vec<u64> {
 }
 
 fn feed_site(f: &mut super::by_hash::Feed, s: &Site) {
-    let Site { entry, exit, test, bottom, ray, view, roots, flags, mask, tmin, outputs, loads, body, pair } = s;
+    let Site {
+        entry,
+        exit,
+        test,
+        bottom,
+        ray,
+        view,
+        roots,
+        flags,
+        mask,
+        tmin,
+        outputs,
+        loads,
+        body,
+        pair,
+    } = s;
     let at = |f: &mut super::by_hash::Feed, at: &Option<usize>| match at {
         None => f.u64(0),
         Some(at) => {
@@ -517,7 +567,14 @@ fn feed_site(f: &mut super::by_hash::Feed, s: &Site) {
     });
     match body {
         None => f.u64(0),
-        Some(Body { c, j, decision, commit, candidates, loads }) => {
+        Some(Body {
+            c,
+            j,
+            decision,
+            commit,
+            candidates,
+            loads,
+        }) => {
             f.u64(1);
             f.usize(*c);
             f.usize(*j);
@@ -609,7 +666,12 @@ impl Synthetic {
             return None;
         }
         let kind = *KINDS.get(w[2] as usize)?;
-        Some(Synthetic { kind, site: w[3], spare: w[4] as u8, fields: w[5] as u8 })
+        Some(Synthetic {
+            kind,
+            site: w[3],
+            spare: w[4] as u8,
+            fields: w[5] as u8,
+        })
     }
 
     fn machine(self, offset: usize) -> Instruction {
@@ -618,7 +680,14 @@ impl Synthetic {
             offset,
             encoding: Encoding::Vop1,
             opcode: 0,
-            words: vec![VNOP, MARK, kind, self.site, u32::from(self.spare), u32::from(self.fields)],
+            words: vec![
+                VNOP,
+                MARK,
+                kind,
+                self.site,
+                u32::from(self.spare),
+                u32::from(self.fields),
+            ],
         }
     }
 
@@ -629,7 +698,9 @@ impl Synthetic {
 
     /// The candidate's field registers.
     pub(crate) fn candidate_fields(self) -> Vec<Reg> {
-        (0..FIELD_REGS).map(|k| Reg::V(self.spare + CANDIDATE_FIELDS + k)).collect()
+        (0..FIELD_REGS)
+            .map(|k| Reg::V(self.spare + CANDIDATE_FIELDS + k))
+            .collect()
     }
 
     /// The committed hit's field registers.
@@ -646,7 +717,9 @@ impl Synthetic {
     /// Registers read and written (the IR's effects; a VGPR written is read too, for the
     /// lanes that keep it).
     pub(crate) fn effects(self, lanes: u8) -> (Vec<Reg>, Vec<Reg>) {
-        let Some(site) = site(self.site) else { return (Vec::new(), Vec::new()) };
+        let Some(site) = site(self.site) else {
+            return (Vec::new(), Vec::new());
+        };
         let outputs: Vec<Reg> = site.outputs.iter().map(|o| Reg::V(o.0)).collect();
         let spares = self.spares();
         let candidates: Vec<Reg> = site
@@ -655,10 +728,25 @@ impl Synthetic {
             .flat_map(|b| b.candidates.iter().map(|c| Reg::V(c.0)))
             .chain(self.candidate_fields())
             .collect();
-        let committed: Vec<Reg> = outputs.iter().copied().chain(self.committed_fields()).collect();
-        let reads_and = |w: &[Reg]| -> Vec<Reg> { self.operand_reads(lanes).into_iter().chain(w.iter().copied()).collect() };
+        let committed: Vec<Reg> = outputs
+            .iter()
+            .copied()
+            .chain(self.committed_fields())
+            .collect();
+        let reads_and = |w: &[Reg]| -> Vec<Reg> {
+            self.operand_reads(lanes)
+                .into_iter()
+                .chain(w.iter().copied())
+                .collect()
+        };
         let (reads, writes) = match self.kind {
-            Kind::Query => (self.operand_reads(lanes).into_iter().chain(outputs.clone()).collect(), outputs),
+            Kind::Query => (
+                self.operand_reads(lanes)
+                    .into_iter()
+                    .chain(outputs.clone())
+                    .collect(),
+                outputs,
+            ),
             // (at the program's start, in every lane: nothing to keep)
             Kind::Init => (Vec::new(), spares),
             Kind::Trace | Kind::Commit => (self.operand_reads(lanes), Vec::new()),
@@ -672,7 +760,9 @@ impl Synthetic {
     /// [`crate::ir::operand_reads`]: its reads without the old value of a register it
     /// only writes.
     pub(crate) fn operand_reads(self, lanes: u8) -> Vec<Reg> {
-        let Some(site) = site(self.site) else { return Vec::new() };
+        let Some(site) = site(self.site) else {
+            return Vec::new();
+        };
         let exec = (0..lanes).map(|i| Reg::S(EXEC + i));
         match self.kind {
             Kind::Query => dedup(site.inputs().into_iter().chain(exec).collect()),

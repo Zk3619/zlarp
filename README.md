@@ -90,6 +90,8 @@ Build and packaging are separate commands. The packager uses existing outputs an
 5. Allow the initial pipeline compilation to complete. Input is held during precompilation; wait until the compilation counter reaches 100% before testing controls.
 6. Press **F10** for settings and live controls configuration; **F9** toggles the performance overlay. F10 or Alt+Tab releases the captured mouse.
 
+The offline trainer is part of the zlarp runtime. **F8** opens its modifications menu and **F6** confirms an action by default; the menu can rebind both keys in `trainer.ini`. F10 remains the zlarp settings and language menu, so the trainer follows the same locale selection and fallback policy. Online features and other non-modification utilities from the upstream trainer projects are not included.
+
 For direct execution in an already configured runtime environment:
 
 ```powershell
@@ -141,6 +143,7 @@ For input presets, use `LARP_CONTROLS=auto|mnk|pad` and `LARP_PROMPTS=auto|keys|
 ## Settings, saves, and optional features
 
 - Use F10 for settings and `controls.ini` for bindings. Some settings apply immediately; startup-only settings apply on the next launch. `options.ini` belongs to the runtime launcher package.
+- Use F8 for the offline modifications menu and F6 to confirm actions by default. Rebind these trainer keys from the menu; trainer text follows the language selected by zlarp in F10.
 - Keep both `saves` and `storage` when migrating saves. Bundled launchers use `Larp\data\7952987A\`; custom/direct launches use the effective `data_dir` shown by `larp.exe config` in the same environment; back up the existing data and avoid accidentally nesting one `7952987A` directory inside another. See [save migration](docs/setup-and-quickstart.md).
 - Preserve the cache between normal launches. If troubleshooting identifies stale or corrupt translation/pipeline cache, back up or rename the relevant cache before rebuilding it. Save data and cache are separate.
 - Streamline can be selected through `LARP_FG_BACKEND=streamline` or the F10 menu, or automatically after MFG Unlocker loads successfully with its required plugins; other backends and DLL paths are described in the [environment-variable reference](docs/environment-variables.md).

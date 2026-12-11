@@ -37,7 +37,9 @@ use windows::core::Interface;
 use crate::dlss::{Map, Params, succeeded};
 use crate::host::{Host, transition};
 
-use self::config::{BlendMode, BuildKey, ColorFormat, Config, DepthMode, MaskBlend, MvecMode, Preset, Style};
+use self::config::{
+    BlendMode, BuildKey, ColorFormat, Config, DepthMode, MaskBlend, MvecMode, Preset, Style,
+};
 use self::runtime::{DiscoveredDll, Runtime};
 
 const FAILURES_TO_DISABLE: u32 = 3;
@@ -85,7 +87,9 @@ pub fn prepare(data_dir: Option<&Path>) -> String {
 
     let summary = match (official_available, &dll) {
         (true, _) => "ready (official driver NGX Feature 18)".to_owned(),
-        (false, Some(info)) if info.build == runtime::KnownBuild::Unknown && !cfg.allow_unverified => {
+        (false, Some(info))
+            if info.build == runtime::KnownBuild::Unknown && !cfg.allow_unverified =>
+        {
             format!(
                 "refused by default (unverified SHA-256 {}… at {}; set allow_unverified=on in dlss5.ini to allow)",
                 &info.sha256[..12],
@@ -100,9 +104,16 @@ pub fn prepare(data_dir: Option<&Path>) -> String {
         ),
         (false, None) => {
             let hint = data_dir
-                .map(|d| d.join("runtime").join("nvngx_dlssnr.dll").display().to_string())
+                .map(|d| {
+                    d.join("runtime")
+                        .join("nvngx_dlssnr.dll")
+                        .display()
+                        .to_string()
+                })
                 .unwrap_or_else(|| "LarpData\\runtime\\nvngx_dlssnr.dll".to_owned());
-            format!("unavailable (place openNR 310.9.16 nvngx_dlssnr.dll at {hint} or set LARP_DLSS_NR_PATH)")
+            format!(
+                "unavailable (place openNR 310.9.16 nvngx_dlssnr.dll at {hint} or set LARP_DLSS_NR_PATH)"
+            )
         }
     };
 
@@ -169,9 +180,7 @@ fn dll_is_usable(
     allow_unverified: bool,
 ) -> bool {
     official_available
-        || dll.is_some_and(|info| {
-            info.build != runtime::KnownBuild::Unknown || allow_unverified
-        })
+        || dll.is_some_and(|info| info.build != runtime::KnownBuild::Unknown || allow_unverified)
 }
 
 #[cfg(test)]
@@ -197,7 +206,11 @@ pub(crate) fn refresh_ready() {
     let usable = dll_is_usable(prep.official, prep.dll.as_ref(), allow);
     let was = READY.swap(usable, Ordering::Relaxed);
     if was != usable {
-        tracing::info!(ready = usable, allow_unverified = allow, "dlssnr: readiness updated");
+        tracing::info!(
+            ready = usable,
+            allow_unverified = allow,
+            "dlssnr: readiness updated"
+        );
     }
 }
 
@@ -234,7 +247,10 @@ pub fn cycle_split() -> f32 {
         next = if c.compare_split > 0.05 { 0.0 } else { 0.5 };
         c.compare_split = next;
     });
-    tracing::info!(compare_split = next, "dlssnr: split-screen A/B toggled (Ctrl+F11)");
+    tracing::info!(
+        compare_split = next,
+        "dlssnr: split-screen A/B toggled (Ctrl+F11)"
+    );
     next
 }
 
@@ -459,7 +475,10 @@ fn make_uav_texture(size: [u32; 2], format: DXGI_FORMAT) -> Option<ID3D12Resourc
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         ..Default::default()
     };
@@ -474,7 +493,10 @@ fn make_zero_guide(format: DXGI_FORMAT) -> Option<ID3D12Resource> {
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Flags: D3D12_RESOURCE_FLAG_NONE,
         ..Default::default()
     };
@@ -492,8 +514,14 @@ impl Surfaces {
             mask: make_uav_texture(size, DXGI_FORMAT_R8G8B8A8_UNORM)?,
             zero_depth: make_zero_guide(DXGI_FORMAT_R32_FLOAT)?,
             zero_mvec: make_zero_guide(DXGI_FORMAT_R16G16_FLOAT)?,
-            out_bare: [make_uav_texture(size, out_format)?, make_uav_texture(size, out_format)?],
-            out_hud: [make_uav_texture(size, out_format)?, make_uav_texture(size, out_format)?],
+            out_bare: [
+                make_uav_texture(size, out_format)?,
+                make_uav_texture(size, out_format)?,
+            ],
+            out_hud: [
+                make_uav_texture(size, out_format)?,
+                make_uav_texture(size, out_format)?,
+            ],
         })
     }
 }
@@ -541,12 +569,18 @@ fn create_nr_feature(
         map.set_resource(c"DLSSNR.UIAlpha", std::ptr::null_mut());
         map.set_resource(c"DLSSNR.Backbuffer", std::ptr::null_mut());
         for zero_key in [
-            c"DLSSNR.UISubrectBaseX", c"DLSSNR.UISubrectBaseY",
-            c"DLSSNR.UISubrectWidth", c"DLSSNR.UISubrectHeight",
-            c"DLSSNR.UIAlphaSubrectBaseX", c"DLSSNR.UIAlphaSubrectBaseY",
-            c"DLSSNR.UIAlphaSubrectWidth", c"DLSSNR.UIAlphaSubrectHeight",
-            c"DLSSNR.BackbufferSubrectBaseX", c"DLSSNR.BackbufferSubrectBaseY",
-            c"DLSSNR.BackbufferSubrectWidth", c"DLSSNR.BackbufferSubrectHeight",
+            c"DLSSNR.UISubrectBaseX",
+            c"DLSSNR.UISubrectBaseY",
+            c"DLSSNR.UISubrectWidth",
+            c"DLSSNR.UISubrectHeight",
+            c"DLSSNR.UIAlphaSubrectBaseX",
+            c"DLSSNR.UIAlphaSubrectBaseY",
+            c"DLSSNR.UIAlphaSubrectWidth",
+            c"DLSSNR.UIAlphaSubrectHeight",
+            c"DLSSNR.BackbufferSubrectBaseX",
+            c"DLSSNR.BackbufferSubrectBaseY",
+            c"DLSSNR.BackbufferSubrectWidth",
+            c"DLSSNR.BackbufferSubrectHeight",
         ] {
             map.set_u32(zero_key, 0);
         }
@@ -638,7 +672,13 @@ pub(crate) fn apply(
         if std::mem::take(&mut s.force_rebuild) {
             s.rebuild_epoch = s.rebuild_epoch.wrapping_add(1);
         }
-        (cfg, s.applied_build, s.eval_epoch, s.rebuild_epoch, force_reset)
+        (
+            cfg,
+            s.applied_build,
+            s.eval_epoch,
+            s.rebuild_epoch,
+            force_reset,
+        )
     };
 
     let shaders = match shaders::shared(&host.device) {
@@ -656,7 +696,9 @@ pub(crate) fn apply(
         init_failed: false,
         feature: None,
         surfaces: None,
-        timer: host.graphics_timestamp_frequency().and_then(|f| timing::GpuTimer::new(&host.device, f)),
+        timer: host
+            .graphics_timestamp_frequency()
+            .and_then(|f| timing::GpuTimer::new(&host.device, f)),
         next_out: 0,
         last_eval_epoch: eval_epoch,
         last_log: Instant::now(),
@@ -734,9 +776,8 @@ pub(crate) fn apply(
 
     let out_slot = session.next_out % 2;
     session.next_out = session.next_out.wrapping_add(1);
-    let reset = force_reset
-        || session.last_eval_epoch != eval_epoch
-        || guides.is_some_and(|g| g.reset);
+    let reset =
+        force_reset || session.last_eval_epoch != eval_epoch || guides.is_some_and(|g| g.reset);
     session.last_eval_epoch = eval_epoch;
 
     let bridge_on = bridge::wanted(
@@ -766,8 +807,12 @@ pub(crate) fn apply(
         }
     }
 
-    let timer_slot = session.timer.as_mut().map(|t| t.begin(list));
-    let delta_uav = session.timer.as_ref().map(|t| t.delta_uav().clone());
+    let timer_sample = session.timer.as_mut().map(|t| t.begin(list));
+    let timer_slot = timer_sample.map(|(slot, _)| slot);
+    let measure_delta = timer_sample.is_some_and(|(_, measure)| measure);
+    let delta_uav = measure_delta
+        .then(|| session.timer.as_ref().map(|t| t.delta_uav().clone()))
+        .flatten();
 
     // PASS 0 (PASS 2 with the HDR bridge): prepare display-encoded SDR input into `surfaces.nr_a`.
     let write_mask = cfg.control_mask_rgb.is_some();
@@ -775,8 +820,16 @@ pub(crate) fn apply(
     unsafe {
         if write_mask {
             list.ResourceBarrier(&[
-                transition(&surfaces.nr_a, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-                transition(&surfaces.mask, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                transition(
+                    &surfaces.nr_a,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                ),
+                transition(
+                    &surfaces.mask,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                ),
             ]);
         } else {
             list.ResourceBarrier(&[transition(
@@ -803,8 +856,16 @@ pub(crate) fn apply(
     unsafe {
         if write_mask {
             list.ResourceBarrier(&[
-                transition(&surfaces.nr_a, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-                transition(&surfaces.mask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                transition(
+                    &surfaces.nr_a,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                ),
+                transition(
+                    &surfaces.mask,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                ),
             ]);
         } else {
             list.ResourceBarrier(&[transition(
@@ -819,7 +880,9 @@ pub(crate) fn apply(
     if let (Some(t), Some(slot)) = (session.timer.as_ref(), timer_slot) {
         t.mark_eval_start(list, slot);
     }
-    let Some(ngx) = crate::dlss::ngx() else { return None };
+    let Some(ngx) = crate::dlss::ngx() else {
+        return None;
+    };
     let mut final_nr_in_b = true;
     let mut eval_error: Option<u32> = None;
 
@@ -868,8 +931,16 @@ pub(crate) fn apply(
                 (MvecMode::Zero, Some(_)) => (&surfaces.zero_mvec, [64, 64], [0.0, 0.0]),
                 (mode, Some(g)) => {
                     let base = [
-                        if g.vectors_scale[0] == 0.0 { 1.0 } else { g.vectors_scale[0] },
-                        if g.vectors_scale[1] == 0.0 { 1.0 } else { g.vectors_scale[1] },
+                        if g.vectors_scale[0] == 0.0 {
+                            1.0
+                        } else {
+                            g.vectors_scale[0]
+                        },
+                        if g.vectors_scale[1] == 0.0 {
+                            1.0
+                        } else {
+                            g.vectors_scale[1]
+                        },
                     ];
                     let sign = match mode {
                         MvecMode::Invert => [-1.0, -1.0],
@@ -932,7 +1003,7 @@ pub(crate) fn apply(
 
     if let Some(code) = eval_error {
         if let (Some(t), Some(slot)) = (session.timer.as_mut(), timer_slot) {
-            t.end(list, slot);
+            t.end(list, slot, false);
         }
         FAILED.fetch_add(1, Ordering::Relaxed);
         session.failures += 1;
@@ -942,7 +1013,9 @@ pub(crate) fn apply(
             "dlssnr: EvaluateFeature(18) failed"
         );
         if session.failures >= FAILURES_TO_DISABLE {
-            tracing::error!("dlssnr: {FAILURES_TO_DISABLE} consecutive failures; disabling DLSS 5 (toggle F11 or F10 to retry)");
+            tracing::error!(
+                "dlssnr: {FAILURES_TO_DISABLE} consecutive failures; disabling DLSS 5 (toggle F11 or F10 to retry)"
+            );
             TRIPPED.store(true, Ordering::Relaxed);
         }
         return None;
@@ -952,7 +1025,11 @@ pub(crate) fn apply(
     EVALUATED.fetch_add(1, Ordering::Relaxed);
 
     // PASS 1: resolve NR output (+ optional single-plane HUD re-composite + split-screen A/B).
-    let nr_result = if final_nr_in_b { &surfaces.nr_b } else { &surfaces.nr_a };
+    let nr_result = if final_nr_in_b {
+        &surfaces.nr_b
+    } else {
+        &surfaces.nr_a
+    };
     let dst_bare = &surfaces.out_bare[out_slot];
     let dst_hud = &surfaces.out_hud[out_slot];
 
@@ -960,8 +1037,16 @@ pub(crate) fn apply(
     unsafe {
         if shown_with_hud.is_some() {
             list.ResourceBarrier(&[
-                transition(dst_bare, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-                transition(dst_hud, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                transition(
+                    dst_bare,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                ),
+                transition(
+                    dst_hud,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                ),
             ]);
         } else {
             list.ResourceBarrier(&[transition(
@@ -995,8 +1080,16 @@ pub(crate) fn apply(
     unsafe {
         if shown_with_hud.is_some() {
             list.ResourceBarrier(&[
-                transition(dst_bare, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-                transition(dst_hud, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                transition(
+                    dst_bare,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                ),
+                transition(
+                    dst_hud,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                ),
             ]);
         } else {
             list.ResourceBarrier(&[transition(
@@ -1008,18 +1101,28 @@ pub(crate) fn apply(
     }
 
     if let (Some(t), Some(slot)) = (session.timer.as_mut(), timer_slot) {
-        t.end(list, slot);
+        t.end(list, slot, measure_delta);
     }
 
     if session.last_log.elapsed() >= std::time::Duration::from_secs(5) {
         session.last_log = Instant::now();
-        let depth_fmt = guides.map(|g| unsafe { g.depth.GetDesc().Format.0 }).unwrap_or(0);
-        let mvec_fmt = guides.map(|g| unsafe { g.vectors.GetDesc().Format.0 }).unwrap_or(0);
+        let depth_fmt = guides
+            .map(|g| unsafe { g.depth.GetDesc().Format.0 })
+            .unwrap_or(0);
+        let mvec_fmt = guides
+            .map(|g| unsafe { g.vectors.GetDesc().Format.0 })
+            .unwrap_or(0);
         tracing::info!(
             evaluated = EVALUATED.load(Ordering::Relaxed),
-            eval_ms = timing::eval_ms().map(|v| format!("{v:.2}")).unwrap_or_else(|| "?".into()),
-            total_ms = timing::total_ms().map(|v| format!("{v:.2}")).unwrap_or_else(|| "?".into()),
-            delta_pct = timing::delta_pct().map(|v| format!("{v:.2}%")).unwrap_or_else(|| "?".into()),
+            eval_ms = timing::eval_ms()
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "?".into()),
+            total_ms = timing::total_ms()
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "?".into()),
+            delta_pct = timing::delta_pct()
+                .map(|v| format!("{v:.2}%"))
+                .unwrap_or_else(|| "?".into()),
             guides = guides.is_some(),
             depth_fmt,
             mvec_fmt,

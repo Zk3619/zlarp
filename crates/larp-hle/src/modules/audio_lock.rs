@@ -9,20 +9,29 @@ const SLACK: usize = 64 << 20;
 fn enabled_value(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         let v = v.trim();
-        !v.is_empty() && !["0", "off", "false", "no"].iter().any(|s| v.eq_ignore_ascii_case(s))
+        !v.is_empty()
+            && !["0", "off", "false", "no"]
+                .iter()
+                .any(|s| v.eq_ignore_ascii_case(s))
     })
 }
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| cfg!(windows) && enabled_value(std::env::var("LARP_AUDIO_LOCK").ok().as_deref()))
+    *ON.get_or_init(|| {
+        cfg!(windows) && enabled_value(std::env::var("LARP_AUDIO_LOCK").ok().as_deref())
+    })
 }
 
 fn page_layout(size: usize, align: usize, page: usize) -> Option<Layout> {
     if !page.is_power_of_two() {
         return None;
     }
-    Layout::from_size_align(size.max(1).checked_next_multiple_of(page)?, align.max(16).max(page)).ok()
+    Layout::from_size_align(
+        size.max(1).checked_next_multiple_of(page)?,
+        align.max(16).max(page),
+    )
+    .ok()
 }
 
 pub(super) fn allocation_layout(size: usize, align: usize) -> Option<Layout> {
@@ -55,9 +64,13 @@ pub(super) fn lock_pages(ptr: *mut u8, layout: Layout) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Memory::VirtualLock;
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessWorkingSetSize, SetProcessWorkingSetSize};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetProcessWorkingSetSize, SetProcessWorkingSetSize,
+        };
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(total) = admitted(*held, layout.size()) else { return false };
+        let Some(total) = admitted(*held, layout.size()) else {
+            return false;
+        };
         let (mut min, mut max) = (0, 0);
         // SAFETY: current process and valid output buffers. A refused quota or
         // lock simply leaves this block pageable, preserving audio playback.
@@ -71,7 +84,9 @@ pub(super) fn lock_pages(ptr: *mut u8, layout: Layout) -> bool {
             }
             if VirtualLock(ptr.cast(), layout.size()) == 0 {
                 static WARNED: OnceLock<()> = OnceLock::new();
-                WARNED.get_or_init(|| tracing::warn!("audio page lock refused; continuing with pageable audio memory"));
+                WARNED.get_or_init(|| {
+                    tracing::warn!("audio page lock refused; continuing with pageable audio memory")
+                });
                 return false;
             }
         }
@@ -79,7 +94,10 @@ pub(super) fn lock_pages(ptr: *mut u8, layout: Layout) -> bool {
         true
     }
     #[cfg(not(windows))]
-    { let _ = (ptr, layout); false }
+    {
+        let _ = (ptr, layout);
+        false
+    }
 }
 
 pub(super) fn unlock_pages(ptr: *mut u8, layout: Layout) {
@@ -92,7 +110,9 @@ pub(super) fn unlock_pages(ptr: *mut u8, layout: Layout) {
         *held = held.saturating_sub(layout.size());
     }
     #[cfg(not(windows))]
-    { let _ = (ptr, layout); }
+    {
+        let _ = (ptr, layout);
+    }
 }
 
 #[cfg(test)]
@@ -101,7 +121,14 @@ mod tests {
 
     #[test]
     fn lock_is_opt_in() {
-        for value in [None, Some(""), Some(" 0 "), Some("OFF"), Some("false"), Some("no")] {
+        for value in [
+            None,
+            Some(""),
+            Some(" 0 "),
+            Some("OFF"),
+            Some("false"),
+            Some("no"),
+        ] {
             assert!(!enabled_value(value));
         }
         assert!(enabled_value(Some("1")));

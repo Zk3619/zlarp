@@ -25,8 +25,10 @@ mod file;
 mod look;
 mod menu;
 mod preset;
+pub mod recommend;
 mod share;
 mod transaction;
+static FRESH: AtomicBool = AtomicBool::new(false);
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -36,8 +38,8 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
-    input_with_state, is_open,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE,
+    UP, from_pad, input_with_state, is_open,
 };
 #[cfg(test)]
 pub(crate) use menu::{SWALLOW_MAX, Swallow};
@@ -45,13 +47,25 @@ pub(crate) use menu::{SWALLOW_MAX, Swallow};
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Selection { Preset(usize), Resolution(u32, u32) }
+enum Selection {
+    Preset(usize),
+    Resolution(u32, u32),
+    Nits(u64),
+}
 impl Selection {
     fn value(self, setting: &Setting) -> f64 {
-        match self { Self::Preset(i) => setting.choices[i].value, Self::Resolution(w, h) => size(w, h) }
+        match self {
+            Self::Preset(i) => setting.choices[i].value,
+            Self::Resolution(w, h) => size(w, h),
+            Self::Nits(bits) => f64::from_bits(bits),
+        }
     }
     fn text(self, setting: &Setting) -> String {
-        match self { Self::Preset(i) => setting.choices[i].text.to_owned(), Self::Resolution(w, h) => format!("{w}x{h}") }
+        match self {
+            Self::Preset(i) => setting.choices[i].text.to_owned(),
+            Self::Resolution(w, h) => format!("{w}x{h}"),
+            Self::Nits(bits) => f64::from_bits(bits).to_string(),
+        }
     }
 }
 type Pick = Option<Selection>;
@@ -103,7 +117,11 @@ impl Opt {
         }
         match self.def.when {
             _ if matches!(self.def.target, Target::OutputSize { .. }) => {
-                let desired = self.wanted.map(|i| i.value(self.def)).or(self.title).map(size_of);
+                let desired = self
+                    .wanted
+                    .map(|i| i.value(self.def))
+                    .or(self.title)
+                    .map(size_of);
                 if LIVE_OUTPUT.load(Ordering::Acquire)
                     && live
                     && desired.is_some_and(live_output_size)
@@ -125,7 +143,10 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
+            When::Reset
+                if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale)
+                    && !larp_gpu::dlss::live() =>
+            {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
             w => w,
@@ -148,8 +169,16 @@ impl Opt {
         match pick {
             Some(i) => display_choice(self.def.target, &i.text(self.def)),
             None if matches!(self.def.key, "frame_rate" | "sync_interval") => {
-                let value = if self.def.key == "frame_rate" { "menu.choice.unlimited" } else { "menu.choice.off" };
-                format!("{} ({})", larp_core::i18n::text("menu.value.default"), larp_core::i18n::text(value))
+                let value = if self.def.key == "frame_rate" {
+                    "menu.choice.unlimited"
+                } else {
+                    "menu.choice.off"
+                };
+                format!(
+                    "{} ({})",
+                    larp_core::i18n::text("menu.value.default"),
+                    larp_core::i18n::text(value)
+                )
             }
             None if let Some(ours) = self.def.target.layer_default() => {
                 let default_word = larp_core::i18n::text("menu.value.default");
@@ -164,7 +193,10 @@ impl Opt {
             None => {
                 let title_word = larp_core::i18n::text("menu.value.title");
                 match self.title {
-                    Some(v) => format!("{title_word} ({})", display_choice(self.def.target, &self.number(v))),
+                    Some(v) => format!(
+                        "{title_word} ({})",
+                        display_choice(self.def.target, &self.number(v))
+                    ),
                     None => title_word.to_owned(),
                 }
             }
@@ -247,8 +279,13 @@ pub unsafe fn output_resetting(video: *mut u8) -> Option<(u32, u32)> {
     let s = guard.as_mut()?;
     let layout = s.manager?;
     let manager = OUTPUT_MANAGER.load(Ordering::Acquire);
-    if !s.applied || manager == 0 || !LIVE_OUTPUT.load(Ordering::Acquire) { return None; }
-    let opt = s.opts.iter_mut().find(|o| matches!(o.def.target, Target::OutputSize { .. }))?;
+    if !s.applied || manager == 0 || !LIVE_OUTPUT.load(Ordering::Acquire) {
+        return None;
+    }
+    let opt = s
+        .opts
+        .iter_mut()
+        .find(|o| matches!(o.def.target, Target::OutputSize { .. }))?;
     // SAFETY: manager identity from the apply hook; table offsets for this build.
     let block = (manager + layout.current_at) as *mut u8;
     let changed = unsafe { commit_output(opt, block) };
@@ -275,14 +312,22 @@ unsafe fn sync_output_video(block: *const u8, video: *mut u8) {
 
 unsafe fn commit_output(opt: &mut Opt, block: *mut u8) -> Option<(u32, u32)> {
     let pick = opt.queued.take()?;
-    let value = opt.env.as_ref().map(|e| e.1)
-        .or_else(|| pick.map(|i| i.value(opt.def))).or(opt.title)?;
+    let value = opt
+        .env
+        .as_ref()
+        .map(|e| e.1)
+        .or_else(|| pick.map(|i| i.value(opt.def)))
+        .or(opt.title)?;
     let output = size_of(value);
-    if !live_output_size(output) { return None; }
+    if !live_output_size(output) {
+        return None;
+    }
     opt.running = pick;
     // SAFETY: the caller supplies a writable, stopped settings block.
     unsafe {
-        if get(block, opt.def.target) == Some(value) { return None; }
+        if get(block, opt.def.target) == Some(value) {
+            return None;
+        }
         put(block, opt.def.target, value);
     }
     Some(output)
@@ -291,9 +336,20 @@ unsafe fn commit_output(opt: &mut Opt, block: *mut u8) -> Option<(u32, u32)> {
 fn reload_resolution(s: &mut State) {
     let Ok(text) = read_text(&s.path) else { return };
     let file = file::File::parse(&text);
-    let Some(o) = s.opts.iter().position(|o| matches!(o.def.target, Target::OutputSize { .. })) else { return };
-    if s.opts[o].env.is_some() || file.get(s.opts[o].def.key) == s.file.get(s.opts[o].def.key) { return; }
-    let Some(pick) = file.get(s.opts[o].def.key).and_then(|v| parse(s.opts[o].def, v)) else {
+    let Some(o) = s
+        .opts
+        .iter()
+        .position(|o| matches!(o.def.target, Target::OutputSize { .. }))
+    else {
+        return;
+    };
+    if s.opts[o].env.is_some() || file.get(s.opts[o].def.key) == s.file.get(s.opts[o].def.key) {
+        return;
+    }
+    let Some(pick) = file
+        .get(s.opts[o].def.key)
+        .and_then(|v| parse(s.opts[o].def, v))
+    else {
         tracing::warn!("resolution: ignoring invalid externally edited dimensions");
         return;
     };
@@ -325,7 +381,9 @@ pub(super) fn menu_open() -> bool {
 fn effective_block_value(key: &str, explicit: Option<f64>) -> Option<f64> {
     explicit.or_else(|| match key {
         "frame_rate" | "sync_interval" => Some(0.0),
-        "async_compute_enabled" => Some(u8::from(larp_game::settings::ASYNC_COMPUTE_DEFAULT) as f64),
+        "async_compute_enabled" => {
+            Some(u8::from(larp_game::settings::ASYNC_COMPUTE_DEFAULT) as f64)
+        }
         _ => None,
     })
 }
@@ -384,6 +442,9 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         let (w, h) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
         return live_output_size((w, h)).then_some(Some(Selection::Resolution(w, h)));
     }
+    if matches!(s.target, Target::HdrPaperWhite | Target::HdrPeakNits) {
+        return hdr_nits(s.target, value).map(|v| Some(Selection::Nits(v.to_bits())));
+    }
     let n = value.parse::<f64>().ok()?;
     s.choices
         .iter()
@@ -395,14 +456,111 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
 // Parse independently of process environment so tests cannot race other threads.
 fn parse_upscaler_scale(s: &Setting, text: &str) -> Option<f64> {
     let text = text.trim();
-    s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text)).map(|c| c.value)
-        .or_else(|| text.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
+    s.choices
+        .iter()
+        .find(|c| c.text.eq_ignore_ascii_case(text))
+        .map(|c| c.value)
+        .or_else(|| {
+            text.parse::<f64>()
+                .ok()
+                .filter(|v| (0.33..=1.0).contains(v))
+        })
+}
+
+/// Describe the accepted forms in an environment-variable warning. Keep the
+/// wording tied to the parser above so invalid values are actionable.
+fn env_values(s: &Setting) -> String {
+    let choices = || {
+        s.choices
+            .iter()
+            .map(|choice| choice.text)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match s.target {
+        Target::HdrOutput
+        | Target::Vignette
+        | Target::FilmGrain
+        | Target::LensFlares
+        | Target::StartupEnv { .. }
+        | Target::NvapiCvv
+        | Target::DlssNr
+        | Target::DlssNrAutoMask => "on, off, 1, 0, true, false, yes, no".to_owned(),
+        Target::UpscalerScale => format!("{}, or a number from 0.33 to 1", choices()),
+        Target::SkipIntro | Target::WindowTopmost | Target::BlockIme | Target::FirstPerson => {
+            format!("{}, or 0 or 1", choices())
+        }
+        Target::Field { .. } => {
+            if s.key == "frame_rate" {
+                "0, uncap, unlimited, or a whole number from 1 to 1000".to_owned()
+            } else {
+                format!("{}, or a whole number from 0 to 1000", choices())
+            }
+        }
+        Target::Upscaler => format!("{}, or 0 to 4", choices()),
+        Target::FrameGenerator => format!("{}, or 0 to 7", choices()),
+        Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
+        Target::Exposure => "off, or a number from -2 to 2".to_owned(),
+        Target::HdrPaperWhite => "a finite number from 80 to 500".to_owned(),
+        Target::HdrPeakNits => "a finite number from 200 to 10000".to_owned(),
+        Target::Fov(_) | Target::HudPlacement | Target::HudScale | Target::Reflex => choices(),
+        Target::FrameGeneration => format!("{}, or 0 to 6, dynamic, or auto", choices()),
+        Target::OutputSize { .. } => format!("{}, 4k, 2160p, 1440p, 1080p, 936p, 720p", choices()),
+        Target::TextureDetail => format!("{}, or 0 to 2", choices()),
+        Target::DlssNrPreset
+        | Target::DlssNrStyle
+        | Target::DlssNrMaskBlend
+        | Target::DlssNrPasses
+        | Target::DlssNrBlend
+        | Target::DlssNrDepth
+        | Target::DlssNrMvec
+        | Target::RecordingWorkers => choices(),
+        Target::DlssNrIntensity | Target::DlssNrLocalTone | Target::DlssNrLocalStructure => {
+            "a number from 0 to 2 or a percentage".to_owned()
+        }
+        Target::DlssNrMix => "a number from 0 to 1 or a percentage".to_owned(),
+        Target::DlssNrSplit => "off, or a number from 0 to 1 or a percentage".to_owned(),
+        Target::DlssNrSkinStructure => "follow, auto, or a number from 0 to 1".to_owned(),
+        Target::Language => format!("auto, system, {}", choices()),
+    }
+}
+
+// Match each consumer's existing contract; weather also accepts false/no.
+fn hdr_nits(target: Target, text: &str) -> Option<f64> {
+    let (min, max) = match target {
+        Target::HdrPaperWhite => (80.0, 500.0),
+        Target::HdrPeakNits => (200.0, 10_000.0),
+        _ => return None,
+    };
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(min, max))
+}
+
+fn startup_env_on(key: &str, default_on: bool, text: &str) -> bool {
+    let text = text.trim();
+    if default_on {
+        text != "0"
+            && !text.eq_ignore_ascii_case("off")
+            && (key != "weather_fix"
+                || (!text.eq_ignore_ascii_case("false") && !text.eq_ignore_ascii_case("no")))
+    } else {
+        text == "1"
+            || ["on", "true", "yes"]
+                .iter()
+                .any(|v| text.eq_ignore_ascii_case(v))
+    }
 }
 
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
     if matches!(s.target, Target::StartupEnv { .. })
-        && STARTUP_FILE_ENVS.lock().unwrap_or_else(|e| e.into_inner()).contains(&var)
+        && STARTUP_FILE_ENVS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&var)
     {
         return None;
     }
@@ -414,32 +572,32 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         std::env::var(var).ok()?
     };
     let value = match s.target {
-        Target::StartupEnv { default_on, .. } => {
-            let text = text.trim();
-            Some(if if default_on {
-                text != "0" && !text.eq_ignore_ascii_case("off")
-            } else {
-                text == "1"
-                    || text.eq_ignore_ascii_case("on")
-                    || text.eq_ignore_ascii_case("true")
-                    || text.eq_ignore_ascii_case("yes")
-            } {
-                1.0
-            } else {
-                0.0
-            })
-        }
+        Target::StartupEnv { default_on, .. } => Some(f64::from(u8::from(startup_env_on(
+            s.key, default_on, &text,
+        )))),
         Target::UpscalerScale => parse_upscaler_scale(s, &text),
         Target::SkipIntro | Target::WindowTopmost | Target::BlockIme => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             _ => None,
         },
-        Target::Field { .. } => s.choices.iter()
+        // frame_rate: 0/uncap/unlimited → title "no limit"; same parser as the
+        // frame clock (`larp_core::pacing`). Other fields keep 1..=1000.
+        Target::Field { .. } if s.key == "frame_rate" => {
+            larp_core::pacing::parse_rate(text.trim()).map(|rate| f64::from(rate.title()))
+        }
+        Target::Field { .. } => s
+            .choices
+            .iter()
             .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
             .map(|c| c.value)
-            .or_else(|| text.trim().parse::<u32>().ok()
-                .filter(|r| *r <= 1000).map(f64::from)),
+            .or_else(|| {
+                text.trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|r| *r <= 1000)
+                    .map(f64::from)
+            }),
         // One of the option's own values, by its text, or its number; off
         // (`off` or `0`) also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
@@ -453,19 +611,28 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "6" if s.target == Target::FrameGenerator => Some(6.0),
             "7" if s.target == Target::FrameGenerator => Some(7.0),
             t if s.target == Target::FrameGenerator && t.eq_ignore_ascii_case("xess") => Some(6.0),
-            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+            t => s
+                .choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
         Target::Sharpening => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
         },
+        Target::HdrPaperWhite | Target::HdrPeakNits => hdr_nits(s.target, &text),
         Target::Exposure => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::Fov(_) | Target::HudPlacement | Target::HudScale | Target::Reflex => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three, 5 four, 6 five.
         Target::FrameGeneration => match text.trim() {
@@ -476,31 +643,50 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "5" => Some(4.0),
             "6" => Some(5.0),
             t if t.eq_ignore_ascii_case("dynamic") || t.eq_ignore_ascii_case("auto") => Some(-1.0),
-            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+            t => s
+                .choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`) or shorthand (`1440p`).
-        Target::OutputSize { .. } => {
-            parse(s, &text).flatten().map(|pick| pick.value(s))
-        }
+        Target::OutputSize { .. } => parse(s, &text).flatten().map(|pick| pick.value(s)),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
         Target::TextureDetail | Target::FirstPerson => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
-            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+            t => s
+                .choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value),
         },
-        Target::NvapiCvv | Target::DlssNr | Target::DlssNrAutoMask => match text.trim().to_ascii_lowercase().as_str() {
+        Target::HdrOutput
+        | Target::Vignette
+        | Target::FilmGrain
+        | Target::LensFlares
+        | Target::NvapiCvv
+        | Target::DlssNr
+        | Target::DlssNrAutoMask => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
         },
-        Target::DlssNrPreset => larp_gpu::dlssnr::config::Preset::parse(&text).map(|p| p as u32 as f64),
-        Target::DlssNrStyle => larp_gpu::dlssnr::config::Style::parse(&text).map(|s| s as u32 as f64),
+        Target::DlssNrPreset => {
+            larp_gpu::dlssnr::config::Preset::parse(&text).map(|p| p as u32 as f64)
+        }
+        Target::DlssNrStyle => {
+            larp_gpu::dlssnr::config::Style::parse(&text).map(|s| s as u32 as f64)
+        }
         Target::DlssNrIntensity | Target::DlssNrLocalTone | Target::DlssNrLocalStructure => {
             let trimmed = text.trim();
             if let Some(pct) = trimmed.strip_suffix('%') {
-                pct.trim().parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 2.0))
+                pct.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .map(|v| (v / 100.0).clamp(0.0, 2.0))
             } else {
                 trimmed.parse::<f64>().ok().map(|v| v.clamp(0.0, 2.0))
             }
@@ -508,7 +694,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::DlssNrMix => {
             let trimmed = text.trim();
             if let Some(pct) = trimmed.strip_suffix('%') {
-                pct.trim().parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
+                pct.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .map(|v| (v / 100.0).clamp(0.0, 1.0))
             } else {
                 trimmed.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0))
             }
@@ -518,7 +707,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             if trimmed.eq_ignore_ascii_case("off") {
                 Some(0.0)
             } else if let Some(pct) = trimmed.strip_suffix('%') {
-                pct.trim().parse::<f64>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
+                pct.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .map(|v| (v / 100.0).clamp(0.0, 1.0))
             } else {
                 trimmed.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0))
             }
@@ -528,14 +720,30 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             if trimmed.eq_ignore_ascii_case("follow") || trimmed.eq_ignore_ascii_case("auto") {
                 Some(-1.0)
             } else {
-                trimmed.parse::<f64>().ok().map(|v| if v < 0.0 { -1.0 } else { v.clamp(0.0, 1.0) })
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .map(|v| if v < 0.0 { -1.0 } else { v.clamp(0.0, 1.0) })
             }
         }
-        Target::DlssNrMaskBlend => larp_gpu::dlssnr::config::MaskBlend::parse(&text).map(|m| m as u32 as f64),
-        Target::DlssNrPasses => text.trim().trim_end_matches('x').parse::<u32>().ok().map(|n| n.clamp(1, 2) as f64),
-        Target::DlssNrBlend => larp_gpu::dlssnr::config::BlendMode::parse(&text).map(|m| m as u32 as f64),
-        Target::DlssNrDepth => larp_gpu::dlssnr::config::DepthMode::parse(&text).map(|m| m as u32 as f64),
-        Target::DlssNrMvec => larp_gpu::dlssnr::config::MvecMode::parse(&text).map(|m| m as u32 as f64),
+        Target::DlssNrMaskBlend => {
+            larp_gpu::dlssnr::config::MaskBlend::parse(&text).map(|m| m as u32 as f64)
+        }
+        Target::DlssNrPasses => text
+            .trim()
+            .trim_end_matches('x')
+            .parse::<u32>()
+            .ok()
+            .map(|n| n.clamp(1, 2) as f64),
+        Target::DlssNrBlend => {
+            larp_gpu::dlssnr::config::BlendMode::parse(&text).map(|m| m as u32 as f64)
+        }
+        Target::DlssNrDepth => {
+            larp_gpu::dlssnr::config::DepthMode::parse(&text).map(|m| m as u32 as f64)
+        }
+        Target::DlssNrMvec => {
+            larp_gpu::dlssnr::config::MvecMode::parse(&text).map(|m| m as u32 as f64)
+        }
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -546,14 +754,21 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                     .map(|c| c.value)
             }
         }
-        Target::RecordingWorkers => s.choices.iter()
+        Target::RecordingWorkers => s
+            .choices
+            .iter()
             .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
             .map(|c| c.value),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
+        // An explicitly blank variable is equivalent to an unset variable.
+        None if text.trim().is_empty() => None,
         None => {
-            tracing::warn!("settings: {var}={text} is not a value this option takes, not used");
+            tracing::warn!(
+                "settings: {var}={text} is not a value this option takes ({}), not used",
+                env_values(s)
+            );
             None
         }
     }
@@ -587,35 +802,70 @@ fn ours(target: Target, value: Option<f64>) {
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
+        Target::HdrOutput => larp_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
+        Target::HdrPaperWhite => larp_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
+        Target::HdrPeakNits => larp_gpu::hdr::ask_max_nits(value.map(|v| v as f32)),
         Target::HudPlacement => larp_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => larp_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
+        Target::Vignette => {
+            crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0))
+        }
+        Target::FilmGrain => {
+            crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0))
+        }
+        Target::LensFlares => {
+            crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0))
+        }
         Target::DlssNr => larp_gpu::dlssnr::ask_enabled(value.is_some_and(|v| v >= 0.5)),
-        Target::DlssNrPreset => larp_gpu::dlssnr::ask_preset(value.map_or(nr.preset as u32, |v| v as u32)),
-        Target::DlssNrStyle => larp_gpu::dlssnr::ask_style(value.map_or(nr.style as u32, |v| v as u32)),
-        Target::DlssNrIntensity => larp_gpu::dlssnr::ask_intensity(value.unwrap_or(f64::from(nr.intensity))),
-        Target::DlssNrLocalTone => larp_gpu::dlssnr::ask_local_tone(value.unwrap_or(f64::from(nr.local_tone))),
+        Target::DlssNrPreset => {
+            larp_gpu::dlssnr::ask_preset(value.map_or(nr.preset as u32, |v| v as u32))
+        }
+        Target::DlssNrStyle => {
+            larp_gpu::dlssnr::ask_style(value.map_or(nr.style as u32, |v| v as u32))
+        }
+        Target::DlssNrIntensity => {
+            larp_gpu::dlssnr::ask_intensity(value.unwrap_or(f64::from(nr.intensity)))
+        }
+        Target::DlssNrLocalTone => {
+            larp_gpu::dlssnr::ask_local_tone(value.unwrap_or(f64::from(nr.local_tone)))
+        }
         Target::DlssNrLocalStructure => {
             larp_gpu::dlssnr::ask_local_structure(value.unwrap_or(f64::from(nr.local_structure)))
         }
-        Target::DlssNrAutoMask => larp_gpu::dlssnr::ask_auto_mask(value.map_or(nr.auto_mask, |v| v >= 0.5)),
+        Target::DlssNrAutoMask => {
+            larp_gpu::dlssnr::ask_auto_mask(value.map_or(nr.auto_mask, |v| v >= 0.5))
+        }
         Target::DlssNrSkinStructure => {
             larp_gpu::dlssnr::ask_skin_structure(value.unwrap_or(f64::from(nr.skin_structure)))
         }
-        Target::DlssNrMaskBlend => larp_gpu::dlssnr::ask_mask_blend(value.map_or(nr.mask_blend as u32, |v| v as u32)),
+        Target::DlssNrMaskBlend => {
+            larp_gpu::dlssnr::ask_mask_blend(value.map_or(nr.mask_blend as u32, |v| v as u32))
+        }
         Target::DlssNrPasses => larp_gpu::dlssnr::ask_passes(value.map_or(nr.passes, |v| v as u32)),
-        Target::DlssNrBlend => larp_gpu::dlssnr::ask_blend_mode(value.map_or(nr.blend_mode as u32, |v| v as u32)),
-        Target::DlssNrMix => larp_gpu::dlssnr::ask_mix_amount(value.unwrap_or(f64::from(nr.mix_amount))),
-        Target::DlssNrDepth => larp_gpu::dlssnr::ask_depth_mode(value.map_or(nr.depth_mode as u32, |v| v as u32)),
-        Target::DlssNrMvec => larp_gpu::dlssnr::ask_mvec_mode(value.map_or(nr.mvec_mode as u32, |v| v as u32)),
-        Target::DlssNrSplit => larp_gpu::dlssnr::ask_compare_split(value.unwrap_or(f64::from(nr.compare_split))),
+        Target::DlssNrBlend => {
+            larp_gpu::dlssnr::ask_blend_mode(value.map_or(nr.blend_mode as u32, |v| v as u32))
+        }
+        Target::DlssNrMix => {
+            larp_gpu::dlssnr::ask_mix_amount(value.unwrap_or(f64::from(nr.mix_amount)))
+        }
+        Target::DlssNrDepth => {
+            larp_gpu::dlssnr::ask_depth_mode(value.map_or(nr.depth_mode as u32, |v| v as u32))
+        }
+        Target::DlssNrMvec => {
+            larp_gpu::dlssnr::ask_mvec_mode(value.map_or(nr.mvec_mode as u32, |v| v as u32))
+        }
+        Target::DlssNrSplit => {
+            larp_gpu::dlssnr::ask_compare_split(value.unwrap_or(f64::from(nr.compare_split)))
+        }
         Target::WindowTopmost => larp_gpu::set_window_topmost(value == Some(1.0)),
         Target::BlockIme => crate::modules::lifecycle::set_block_ime(value != Some(0.0)),
         // Applied before imports are bound; F10 changes are for the next run.
-        Target::SkipIntro => {},
+        Target::SkipIntro => {}
         Target::Language => {
             let tag = match value {
                 Some(v) if v >= 0.0 => LANG_TAGS.get(v as usize).copied(),
@@ -629,12 +879,15 @@ fn ours(target: Target, value: Option<f64>) {
     }
 }
 
-const LANG_TAGS: [&str; 11] =
-    ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
+const LANG_TAGS: [&str; 11] = [
+    "en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it",
+];
 
 fn display_choice(target: Target, text: &str) -> String {
     if target == Target::Language && text != "auto" {
-        return larp_core::i18n::language_name(text).unwrap_or(text).to_owned();
+        return larp_core::i18n::language_name(text)
+            .unwrap_or(text)
+            .to_owned();
     }
     let key = match text {
         "off" => Some("menu.choice.off"),
@@ -703,7 +956,22 @@ fn ours_status(target: Target) -> String {
         | Target::DlssNrDepth
         | Target::DlssNrMvec
         | Target::DlssNrSplit => larp_gpu::dlssnr::status(),
-        Target::Language | Target::RecordingWorkers | Target::StartupEnv { .. } | Target::FirstPerson | Target::SkipIntro | Target::WindowTopmost | Target::BlockIme | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::Language
+        | Target::RecordingWorkers
+        | Target::StartupEnv { .. }
+        | Target::FirstPerson
+        | Target::HdrOutput
+        | Target::HdrPaperWhite
+        | Target::HdrPeakNits
+        | Target::Fov(_)
+        | Target::Vignette
+        | Target::FilmGrain
+        | Target::LensFlares
+        | Target::SkipIntro
+        | Target::WindowTopmost
+        | Target::BlockIme
+        | Target::Field { .. }
+        | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -712,9 +980,14 @@ pub use extra::{set_by_menu, shader_heap_is};
 /// Read the saved intro choice before the title's Bink imports are bound.
 /// Environment overrides are resolved by the Bink wrapper at binding time.
 pub fn skip_intro_at_start(settings: &Path) -> bool {
-    let Some(def) = SETTINGS.iter().find(|s| s.target == Target::SkipIntro) else { return false; };
-    let Ok(text) = read_text(settings) else { return false; };
-    file::File::parse(&text).entries()
+    let Some(def) = SETTINGS.iter().find(|s| s.target == Target::SkipIntro) else {
+        return false;
+    };
+    let Ok(text) = read_text(settings) else {
+        return false;
+    };
+    file::File::parse(&text)
+        .entries()
         .filter(|entry| entry.key == def.key)
         .filter_map(|entry| parse(def, entry.value))
         .last()
@@ -726,9 +999,14 @@ pub fn skip_intro_at_start(settings: &Path) -> bool {
 /// Invalid entries are ignored; a later `default` resets an earlier override.
 pub fn async_compute_at_start(settings: &Path) -> bool {
     let default = larp_game::settings::ASYNC_COMPUTE_DEFAULT;
-    let Some(def) = SETTINGS.iter().find(|s| s.key == "async_compute_enabled") else { return default; };
-    let Ok(text) = read_text(settings) else { return default; };
-    file::File::parse(&text).entries()
+    let Some(def) = SETTINGS.iter().find(|s| s.key == "async_compute_enabled") else {
+        return default;
+    };
+    let Ok(text) = read_text(settings) else {
+        return default;
+    };
+    file::File::parse(&text)
+        .entries()
         .filter(|entry| entry.key == def.key)
         .filter_map(|entry| parse(def, entry.value))
         .last()
@@ -739,9 +1017,17 @@ pub fn async_compute_at_start(settings: &Path) -> bool {
 /// The saved F10 recording-worker choice. `None` selects the maximum this
 /// title build supports; async-compute compatibility is resolved by startup.
 pub fn recording_workers_at_start(settings: &Path) -> Option<usize> {
-    let Some(def) = SETTINGS.iter().find(|s| s.target == Target::RecordingWorkers) else { return None; };
-    let Ok(text) = read_text(settings) else { return None; };
-    file::File::parse(&text).entries()
+    let Some(def) = SETTINGS
+        .iter()
+        .find(|s| s.target == Target::RecordingWorkers)
+    else {
+        return None;
+    };
+    let Ok(text) = read_text(settings) else {
+        return None;
+    };
+    file::File::parse(&text)
+        .entries()
         .filter(|entry| entry.key == def.key)
         .filter_map(|entry| parse(def, entry.value))
         .last()
@@ -753,10 +1039,14 @@ pub fn recording_workers_at_start(settings: &Path) -> Option<usize> {
 /// optimization flags. A process environment value always wins. `default`
 /// leaves the variable unset so the flag's own default remains authoritative.
 pub fn apply_startup_env(settings: &Path) {
-    let Ok(text) = read_text(settings) else { return };
+    let Ok(text) = read_text(settings) else {
+        return;
+    };
     let file = file::File::parse(&text);
     for def in SETTINGS {
-        let Target::StartupEnv { env, .. } = def.target else { continue };
+        let Target::StartupEnv { env, .. } = def.target else {
+            continue;
+        };
         if std::env::var_os(env).is_some() {
             continue;
         }
@@ -769,7 +1059,10 @@ pub fn apply_startup_env(settings: &Path) {
         let value = if choice.value(def) == 0.0 { "0" } else { "1" };
         // SAFETY: run calls this before the title or layer starts worker threads.
         unsafe { std::env::set_var(env, value) };
-        STARTUP_FILE_ENVS.lock().unwrap_or_else(|e| e.into_inner()).push(env);
+        STARTUP_FILE_ENVS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(env);
     }
 }
 
@@ -795,18 +1088,37 @@ fn read_text(path: &Path) -> std::io::Result<String> {
 // Writes and import transactions reject malformed text: lossy read support
 // must never silently replace comments or destination bytes during saving.
 fn decode_text_strict(bytes: &[u8]) -> std::io::Result<String> {
-    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "settings text is not valid UTF-8 or UTF-16");
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "settings text is not valid UTF-8 or UTF-16",
+        )
+    };
     let decoded = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-        if (bytes.len() - 2) % 2 != 0 { return Err(invalid()); }
+        if (bytes.len() - 2) % 2 != 0 {
+            return Err(invalid());
+        }
         let little = bytes[0] == 0xff;
-        let units: Vec<_> = bytes[2..].chunks_exact(2).map(|c| {
-            if little { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }
-        }).collect();
+        let units: Vec<_> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| {
+                if little {
+                    u16::from_le_bytes([c[0], c[1]])
+                } else {
+                    u16::from_be_bytes([c[0], c[1]])
+                }
+            })
+            .collect();
         String::from_utf16(&units).map_err(|_| invalid())?
     } else {
-        std::str::from_utf8(bytes).map_err(|_| invalid())?.to_owned()
+        std::str::from_utf8(bytes)
+            .map_err(|_| invalid())?
+            .to_owned()
     };
-    Ok(decoded.strip_prefix('\u{feff}').unwrap_or(&decoded).to_owned())
+    Ok(decoded
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&decoded)
+        .to_owned())
 }
 
 fn read_text_strict(path: &Path) -> std::io::Result<String> {
@@ -870,13 +1182,19 @@ mod layer_tests {
     #[test]
     fn a_layer_key_is_read_as_written_whatever_its_section() {
         let text = "[picture]\nresolution = default\n\n[layer]\npipeline_cache_dir = D:\\larp cache\\pipelines ; mine\n";
-        assert_eq!(layer_value_in(text, "pipeline_cache_dir").as_deref(), Some(r"D:\larp cache\pipelines"));
+        assert_eq!(
+            layer_value_in(text, "pipeline_cache_dir").as_deref(),
+            Some(r"D:\larp cache\pipelines")
+        );
     }
 
     #[test]
     fn the_last_line_of_a_layer_key_counts_and_a_missing_key_is_none() {
         let text = "pipeline_cache_dir = D:\\a\npipeline_cache_dir = default\n";
-        assert_eq!(layer_value_in(text, "pipeline_cache_dir").as_deref(), Some("default"));
+        assert_eq!(
+            layer_value_in(text, "pipeline_cache_dir").as_deref(),
+            Some("default")
+        );
         assert_eq!(layer_value_in("[picture]\n", "pipeline_cache_dir"), None);
     }
 
@@ -902,7 +1220,11 @@ mod layer_tests {
             layer_value(&settings, "pipeline_cache_dir"),
         );
 
-        std::fs::write(&settings, b"; r\xE9glages\npipeline_cache_dir = D:\\cache\n").unwrap();
+        std::fs::write(
+            &settings,
+            b"; r\xE9glages\npipeline_cache_dir = D:\\cache\n",
+        )
+        .unwrap();
         let beside_a_code_page_comment = layer_value(&settings, "pipeline_cache_dir");
 
         std::fs::write(&settings, b"pipeline_cache_dir = D:\\cach\xE9\n").unwrap();
@@ -912,7 +1234,10 @@ mod layer_tests {
         let menu = menu_value(&settings, "console");
 
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(from_utf16, (Some("0".to_owned()), Some(r"D:\cache".to_owned())));
+        assert_eq!(
+            from_utf16,
+            (Some("0".to_owned()), Some(r"D:\cache".to_owned()))
+        );
         assert_eq!(beside_a_code_page_comment.as_deref(), Some(r"D:\cache"));
         assert_eq!(a_code_page_path, None);
         assert_eq!(menu.as_deref(), Some("series-s"));
@@ -922,8 +1247,15 @@ mod layer_tests {
     fn layer_keys_are_no_menu_options_and_the_default_file_has_each() {
         let text = file::default_text();
         for key in LAYER_KEYS {
-            assert!(SETTINGS.iter().all(|s| s.key != *key), "{key} is also an option");
-            assert_eq!(layer_value_in(&text, key).as_deref(), Some("default"), "{key}");
+            assert!(
+                SETTINGS.iter().all(|s| s.key != *key),
+                "{key} is also an option"
+            );
+            assert_eq!(
+                layer_value_in(&text, key).as_deref(),
+                Some("default"),
+                "{key}"
+            );
         }
     }
 }
@@ -965,12 +1297,15 @@ fn save_checked(path: &Path, text: &str, expected: Option<&str>) -> std::io::Res
     if let Some(expected) = expected {
         let current = read_text_strict(path);
         match current {
-            Ok(current) if current == expected => {},
+            Ok(current) if current == expected => {}
             other => {
                 let _ = std::fs::remove_file(&new);
-                return Err(other.err().unwrap_or_else(|| std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock, "settings changed externally; retry after reviewing the file",
-                )));
+                return Err(other.err().unwrap_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "settings changed externally; retry after reviewing the file",
+                    )
+                }));
             }
         }
     }
@@ -1002,11 +1337,20 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
 
 pub fn load(path: PathBuf) {
     #[cfg(windows)]
-    larp_gpu::on_presenter_message(Some(crate::modules::gameinput::mouse::handle_window_message));
-    if let Err(e) = share::recover(&path) { panic!("Settings import recovery failed; resolve the retained .zlarp-settings-import journal before starting: {e}"); }
+    larp_gpu::on_presenter_message(Some(
+        crate::modules::gameinput::mouse::handle_window_message,
+    ));
+    if let Err(e) = share::recover(&path) {
+        panic!(
+            "Settings import recovery failed; resolve the retained .zlarp-settings-import journal before starting: {e}"
+        );
+    }
+    recommend::recover(&path)
+        .unwrap_or_else(|e| panic!("Settings recommendation recovery failed: {e}"));
     let text = match read_text(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            FRESH.store(true, Ordering::Relaxed);
             let text = file::default_text();
             match save(&path, &text) {
                 Ok(()) => println!(
@@ -1121,7 +1465,10 @@ pub fn load(path: PathBuf) {
             format!("; fixed by the environment: {}", fixed.join(", "))
         }
     );
-    for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
+    for o in opts
+        .iter()
+        .filter(|o| matches!(o.def.target, Target::OutputSize { .. }))
+    {
         if let Some(value) = o.written() {
             let (width, height) = size_of(value);
             larp_gpu::set_present_size(width, height);
@@ -1133,7 +1480,7 @@ pub fn load(path: PathBuf) {
         };
         println!("resolution     the title's output size this run: {given}");
     }
-        larp_gpu::dlssnr::set_settings_path(&path);
+    larp_gpu::dlssnr::set_settings_path(&path);
     *state() = Some(State {
         path,
         file,
@@ -1360,7 +1707,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
     unsafe {
         match target {
             Target::Field { at, kind } => Some(read(block, at, kind)),
-            Target::OutputSize { width_at, height_at } => Some(size(
+            Target::OutputSize {
+                width_at,
+                height_at,
+            } => Some(size(
                 read(block, width_at, Kind::U32) as u32,
                 read(block, height_at, Kind::U32) as u32,
             )),
@@ -1377,6 +1727,13 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::HdrOutput
+            | Target::HdrPaperWhite
+            | Target::HdrPeakNits
+            | Target::Fov(_)
+            | Target::Vignette
+            | Target::FilmGrain
+            | Target::LensFlares
             | Target::DlssNr
             | Target::DlssNrPreset
             | Target::DlssNrStyle
@@ -1411,7 +1768,10 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
     unsafe {
         match target {
             Target::Field { at, kind } => write(block, at, kind, v),
-            Target::OutputSize { width_at, height_at } => {
+            Target::OutputSize {
+                width_at,
+                height_at,
+            } => {
                 let (w, h) = size_of(v);
                 write(block, width_at, Kind::U32, f64::from(w));
                 write(block, height_at, Kind::U32, f64::from(h));
@@ -1429,6 +1789,13 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::HdrOutput
+            | Target::HdrPaperWhite
+            | Target::HdrPeakNits
+            | Target::Fov(_)
+            | Target::Vignette
+            | Target::FilmGrain
+            | Target::LensFlares
             | Target::DlssNr
             | Target::DlssNrPreset
             | Target::DlssNrStyle
@@ -1477,16 +1844,24 @@ pub unsafe fn applying(block: *mut u8) {
         // Preserve the original console default when returning from an override.
         // A later copied block already contains our previous resolution.
         let written = o.written().or_else(|| {
-            if !first && matches!(o.def.target, Target::OutputSize { .. }) { o.title } else { None }
+            if !first && matches!(o.def.target, Target::OutputSize { .. }) {
+                o.title
+            } else {
+                None
+            }
         });
         let effective = effective_block_value(o.def.key, written)
             .or_else(|| (!first && o.def.key == "taa").then_some(o.title).flatten());
         if o.def.key == "sync_interval" {
             larp_gpu::set_sync_interval(effective.unwrap_or(was) as u32);
         }
+        if o.def.key == "frame_rate" {
+            // Drive larp's frame clock from F10 / settings.ini (unlimited = uncut).
+            larp_core::pacing::set_settings_rate(effective.unwrap_or(was));
+        }
         match effective {
             None if first || o.def.key != "taa" => o.title = Some(was),
-            None => {},
+            None => {}
             Some(v) => {
                 if first {
                     o.title = Some(was);
@@ -1528,7 +1903,8 @@ pub unsafe fn applying(block: *mut u8) {
 static RUN_OUTPUT: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
 
 /// Called when a committed output size changes, before target allocation.
-static ON_OUTPUT: std::sync::OnceLock<Box<dyn Fn(u32, u32) + Send + Sync>> = std::sync::OnceLock::new();
+static ON_OUTPUT: std::sync::OnceLock<Box<dyn Fn(u32, u32) + Send + Sync>> =
+    std::sync::OnceLock::new();
 
 /// `f` receives the initial size and later committed sizes at the frame
 /// reset, before the title allocates its UI pool and back buffers.
@@ -1551,7 +1927,10 @@ pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
 /// `block` must be the title's settings block, writable.
 unsafe fn ui_layout(block: *mut u8, first: bool) {
     let Some((width_at, height_at)) = SETTINGS.iter().find_map(|d| match d.target {
-        Target::OutputSize { width_at, height_at } => Some((width_at, height_at)),
+        Target::OutputSize {
+            width_at,
+            height_at,
+        } => Some((width_at, height_at)),
         _ => None,
     }) else {
         return;
@@ -1559,7 +1938,10 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
     let mut run = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: inside the block (the table), by the caller.
     unsafe {
-        let output = (read(block, width_at, Kind::U32) as u32, read(block, height_at, Kind::U32) as u32);
+        let output = (
+            read(block, width_at, Kind::U32) as u32,
+            read(block, height_at, Kind::U32) as u32,
+        );
         if first || *run != output {
             *run = output;
             if LIVE_OUTPUT.load(Ordering::Acquire) {
@@ -1582,7 +1964,8 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
             (3840, 2160) => write(block, 0x638, Kind::Bool, 0.0),
             _ => {
                 write(block, 0x638, Kind::Bool, 1.0);
-                let active = if std::env::var("LARP_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") {
+                let active = if std::env::var("LARP_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1")
+                {
                     larp_gpu::hud_layout::active_virtual_size()
                 } else {
                     None
@@ -1664,17 +2047,16 @@ pub unsafe fn asking(manager: usize) {
     for o in &mut s.opts {
         // A simultaneous ordinary settings transaction must not consume
         // the resolution reserved for the stopped render-frame boundary.
-        if matches!(o.def.target, Target::OutputSize { .. }) { continue; }
+        if matches!(o.def.target, Target::OutputSize { .. }) {
+            continue;
+        }
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = effective_block_value(
-                o.def.key,
-                pick.map(|i| i.value(o.def)),
-            )
-            .or(o.title)
+            && let Some(v) =
+                effective_block_value(o.def.key, pick.map(|i| i.value(o.def))).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1730,12 +2112,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn weather_startup_switch_matches_hook_disable_values() {
+        let def = SETTINGS.iter().find(|s| s.key == "weather_fix").unwrap();
+        assert!(matches!(
+            def.target,
+            Target::StartupEnv {
+                env: "LARP_WEATHER_FIX",
+                default_on: true
+            }
+        ));
+        assert!(matches!(def.when, larp_game::settings::When::Start(_)));
+        assert_eq!(parse(def, "off").unwrap().unwrap().value(def), 0.0);
+        assert_eq!(parse(def, "on").unwrap().unwrap().value(def), 1.0);
+        assert_eq!(parse(def, "default"), Some(None));
+        for value in ["0", " OFF ", "False", "no"] {
+            assert!(!startup_env_on(def.key, true, value), "{value}");
+        }
+        for value in ["1", "on", "true", "yes", ""] {
+            assert!(startup_env_on(def.key, true, value), "{value}");
+        }
+        // Existing performance flags retain their original 0/off-only contract.
+        assert!(startup_env_on("other", true, "false"));
+    }
+
+    #[test]
+    fn weather_menu_saves_without_changing_running_hooks_or_user_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-weather-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        let initial = "[picture]\nweather_fix = on\n; keep user comments\n";
+        std::fs::write(&path, initial).unwrap();
+        let backup = dir.join("settings.ini.bak");
+        std::fs::write(&backup, "user's own backup").unwrap();
+        let def = SETTINGS.iter().find(|s| s.key == "weather_fix").unwrap();
+        let running = parse(def, "on").unwrap();
+        let mut s = State {
+            path: path.clone(),
+            file: file::File::parse(initial),
+            opts: vec![Opt {
+                def,
+                wanted: running,
+                running,
+                queued: None,
+                title: None,
+                env: None,
+            }],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: true,
+            applied: true,
+        };
+        for choice in ["off", "default", "on"] {
+            let pick = parse(def, choice).unwrap();
+            menu::change(&mut s, 0, pick);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(file::File::parse(&text).get(def.key), Some(choice));
+            assert_eq!(s.opts[0].wanted, pick);
+            assert_eq!(
+                s.opts[0].running, running,
+                "installed hooks change only on restart"
+            );
+            assert_eq!(s.opts[0].queued, None);
+            assert!(text.contains("; keep user comments"));
+            assert_eq!(
+                std::fs::read_to_string(&backup).unwrap(),
+                "user's own backup"
+            );
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
     fn switching_to_or_from_xefg_requires_a_restart() {
-        let def = SETTINGS.iter().find(|s| s.target == Target::FrameGenerator).unwrap();
-        let fsr = def.choices.iter().position(|choice| choice.text == "fsr").map(Selection::Preset);
-        let xefg = def.choices.iter().position(|choice| choice.text == "xefg").map(Selection::Preset);
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::FrameGenerator)
+            .unwrap();
+        let fsr = def
+            .choices
+            .iter()
+            .position(|choice| choice.text == "fsr")
+            .map(Selection::Preset);
+        let xefg = def
+            .choices
+            .iter()
+            .position(|choice| choice.text == "xefg")
+            .map(Selection::Preset);
         assert!(fsr.is_some() && xefg.is_some());
-        let mut opt = Opt { def, wanted: xefg, running: fsr, queued: None, title: None, env: None };
+        let mut opt = Opt {
+            def,
+            wanted: xefg,
+            running: fsr,
+            queued: None,
+            title: None,
+            env: None,
+        };
         assert!(matches!(opt.when(true), When::Start(_)));
         assert_eq!(opt.when_value(true, fsr), When::Now);
         opt.running = xefg;
@@ -1746,9 +2226,15 @@ mod tests {
 
     fn resolution_opt() -> Opt {
         Opt {
-            def: SETTINGS.iter().find(|s| matches!(s.target, Target::OutputSize { .. })).unwrap(),
-            wanted: None, running: None, queued: None,
-            title: Some(size(3840, 2160)), env: None,
+            def: SETTINGS
+                .iter()
+                .find(|s| matches!(s.target, Target::OutputSize { .. }))
+                .unwrap(),
+            wanted: None,
+            running: None,
+            queued: None,
+            title: Some(size(3840, 2160)),
+            env: None,
         }
     }
 
@@ -1763,12 +2249,21 @@ mod tests {
         opt.queued = Some(hd);
         opt.queued = Some(qhd);
         assert_eq!(opt.running, None);
-        assert_eq!(unsafe { get(block, opt.def.target) }, Some(size(3840, 2160)));
-        assert_eq!(unsafe { commit_output(&mut opt, block) }, Some((2560, 1440)));
+        assert_eq!(
+            unsafe { get(block, opt.def.target) },
+            Some(size(3840, 2160))
+        );
+        assert_eq!(
+            unsafe { commit_output(&mut opt, block) },
+            Some((2560, 1440))
+        );
         assert_eq!(opt.running, qhd);
         assert_eq!(unsafe { commit_output(&mut opt, block) }, None);
         opt.queued = Some(None);
-        assert_eq!(unsafe { commit_output(&mut opt, block) }, Some((3840, 2160)));
+        assert_eq!(
+            unsafe { commit_output(&mut opt, block) },
+            Some((3840, 2160))
+        );
         assert_eq!(opt.running, None);
         assert_eq!(opt.title, Some(size(3840, 2160)));
     }
@@ -1778,13 +2273,21 @@ mod tests {
         let mut block = vec![0u8; BLOCK_SIZE];
         let mut video = vec![0xa5u8; 0x20c];
         block[0x638] = 1;
-        for (at, value) in [(0x63c, 3840u32), (0x640, 2160), (0x654, 2560), (0x658, 1440)] {
+        for (at, value) in [
+            (0x63c, 3840u32),
+            (0x640, 2160),
+            (0x654, 2560),
+            (0x658, 1440),
+        ] {
             block[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
         unsafe { sync_output_video(block.as_ptr(), video.as_mut_ptr()) };
         for (i, &byte) in video.iter().enumerate() {
             let offset = i + 0x450;
-            if offset == 0x638 || (0x63c..0x644).contains(&offset) || (0x654..0x65c).contains(&offset) {
+            if offset == 0x638
+                || (0x63c..0x644).contains(&offset)
+                || (0x654..0x65c).contains(&offset)
+            {
                 assert_eq!(byte, block[offset]);
             } else {
                 assert_eq!(byte, 0xa5);
@@ -1799,20 +2302,36 @@ mod tests {
         let block = storage.as_mut_ptr().cast::<u8>();
         unsafe { put(block, opt.def.target, opt.title.unwrap()) };
         opt.queued = Some(parse(opt.def, "3440x1440").unwrap());
-        assert_eq!(unsafe { commit_output(&mut opt, block) }, Some((3440, 1440)));
-        assert_eq!(unsafe { get(block, opt.def.target) }, Some(size(3440, 1440)));
+        assert_eq!(
+            unsafe { commit_output(&mut opt, block) },
+            Some((3440, 1440))
+        );
+        assert_eq!(
+            unsafe { get(block, opt.def.target) },
+            Some(size(3440, 1440))
+        );
         opt.env = Some(("1080p".into(), size(1920, 1080)));
         opt.queued = Some(parse(opt.def, "1440p").unwrap());
-        assert_eq!(unsafe { commit_output(&mut opt, block) }, Some((1920, 1080)));
+        assert_eq!(
+            unsafe { commit_output(&mut opt, block) },
+            Some((1920, 1080))
+        );
         for output in [(0, 0), (319, 200), (320, 199), (16385, 2160)] {
             assert!(!live_output_size(output));
         }
     }
 
     #[test]
-    fn reopening_menu_imports_custom_file_resolution_without_rewriting_or_accepting_invalid_values() {
-        let dir = std::env::temp_dir().join(format!("zlarp-resolution-reload-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    fn reopening_menu_imports_custom_file_resolution_without_rewriting_or_accepting_invalid_values()
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-resolution-reload-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("settings.ini");
         let initial = "[picture]\nresolution = 1080p\n; keep user comments\n";
@@ -1821,8 +2340,13 @@ mod tests {
         opt.running = opt.wanted;
         let running = opt.running;
         let mut s = State {
-            path: path.clone(), file: file::File::parse(initial), opts: vec![opt],
-            menu: menu::Menu::default(), manager: None, live: false, applied: true,
+            path: path.clone(),
+            file: file::File::parse(initial),
+            opts: vec![opt],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: true,
         };
         let custom = initial.replace("1080p", "2560x1600");
         std::fs::write(&path, &custom).unwrap();
@@ -1848,28 +2372,56 @@ mod tests {
 
     #[test]
     fn intro_menu_choice_is_saved_for_next_start_only() {
-        let dir = std::env::temp_dir().join(format!("zlarp-intro-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-intro-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("settings.ini");
         assert!(!skip_intro_at_start(&path));
         let initial = "[picture]\nskip_intro = default\n; keep user comments\n";
         std::fs::write(&path, initial).unwrap();
-        let def = SETTINGS.iter().find(|s| s.target == Target::SkipIntro).unwrap();
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::SkipIntro)
+            .unwrap();
         let mut s = State {
-            path: path.clone(), file: file::File::parse(initial),
-            opts: vec![Opt { def, wanted: None, running: None, queued: None, title: None, env: None }],
-            menu: menu::Menu::default(), manager: None, live: false, applied: true,
+            path: path.clone(),
+            file: file::File::parse(initial),
+            opts: vec![Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            }],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: true,
         };
         for choice in ["on", "off", "on", "default"] {
             menu::change(&mut s, 0, parse(def, choice).unwrap());
             assert_eq!(skip_intro_at_start(&path), choice == "on");
             assert_eq!(s.opts[0].running, None);
             assert_eq!(s.opts[0].queued, None);
-            assert!(std::fs::read_to_string(&path).unwrap().contains("; keep user comments"));
+            assert!(
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("; keep user comments")
+            );
         }
-        for (text, expected) in [("skip_intro=1", true), ("skip_intro=0", false),
-            ("skip_intro=ON\nskip_intro=invalid", true), ("skip_intro=on\nskip_intro=off", false)] {
+        for (text, expected) in [
+            ("skip_intro=1", true),
+            ("skip_intro=0", false),
+            ("skip_intro=ON\nskip_intro=invalid", true),
+            ("skip_intro=on\nskip_intro=off", false),
+        ] {
             std::fs::write(&path, text).unwrap();
             assert_eq!(skip_intro_at_start(&path), expected);
         }
@@ -1879,28 +2431,67 @@ mod tests {
 
     #[test]
     fn async_compute_menu_choice_is_saved_for_next_start_only() {
-        let dir = std::env::temp_dir().join(format!("zlarp-async-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-async-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("settings.ini");
         let initial = "[untested]\nasync_compute_enabled = off\n; keep user comments\n";
         std::fs::write(&path, initial).unwrap();
-        let def = SETTINGS.iter().find(|s| s.key == "async_compute_enabled").unwrap();
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.key == "async_compute_enabled")
+            .unwrap();
         let running = parse(def, "off").unwrap();
         let mut s = State {
-            path: path.clone(), file: file::File::parse(initial),
-            opts: vec![Opt { def, wanted: running, running, queued: None, title: None, env: None }],
-            menu: menu::Menu::default(), manager: None, live: true, applied: true,
+            path: path.clone(),
+            file: file::File::parse(initial),
+            opts: vec![Opt {
+                def,
+                wanted: running,
+                running,
+                queued: None,
+                title: None,
+                env: None,
+            }],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: true,
+            applied: true,
         };
         menu::change(&mut s, 0, parse(def, "on").unwrap());
         assert!(async_compute_at_start(&path));
-        assert_eq!(s.opts[0].running, running, "queue topology must stay fixed until restart");
-        assert_eq!(s.opts[0].queued, None, "must not enqueue a live settings-block change");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("; keep user comments"));
-        for (text, expected) in [("async_compute_enabled=1", true), ("async_compute_enabled=0", false),
-            ("async_compute_enabled=ON\nasync_compute_enabled=invalid", true),
+        assert_eq!(
+            s.opts[0].running, running,
+            "queue topology must stay fixed until restart"
+        );
+        assert_eq!(
+            s.opts[0].queued, None,
+            "must not enqueue a live settings-block change"
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("; keep user comments")
+        );
+        for (text, expected) in [
+            ("async_compute_enabled=1", true),
+            ("async_compute_enabled=0", false),
+            (
+                "async_compute_enabled=ON\nasync_compute_enabled=invalid",
+                true,
+            ),
             ("async_compute_enabled=on\nasync_compute_enabled=off", false),
-            ("async_compute_enabled=on\nasync_compute_enabled=default", larp_game::settings::ASYNC_COMPUTE_DEFAULT)] {
+            (
+                "async_compute_enabled=on\nasync_compute_enabled=default",
+                larp_game::settings::ASYNC_COMPUTE_DEFAULT,
+            ),
+        ] {
             std::fs::write(&path, text).unwrap();
             assert_eq!(async_compute_at_start(&path), expected);
         }
@@ -1909,25 +2500,52 @@ mod tests {
 
     #[test]
     fn recording_worker_choice_defaults_to_auto_and_is_saved_for_next_start() {
-        let dir = std::env::temp_dir().join(format!("zlarp-workers-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-workers-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("settings.ini");
         assert_eq!(recording_workers_at_start(&path), None);
         let initial = "[untested]\nrecording_workers = default\n; keep user comments\n";
         std::fs::write(&path, initial).unwrap();
-        let def = SETTINGS.iter().find(|s| s.target == Target::RecordingWorkers).unwrap();
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::RecordingWorkers)
+            .unwrap();
         let mut s = State {
-            path: path.clone(), file: file::File::parse(initial),
-            opts: vec![Opt { def, wanted: None, running: None, queued: None, title: None, env: None }],
-            menu: menu::Menu::default(), manager: None, live: false, applied: true,
+            path: path.clone(),
+            file: file::File::parse(initial),
+            opts: vec![Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            }],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: true,
         };
         menu::change(&mut s, 0, parse(def, "6").unwrap());
         assert_eq!(recording_workers_at_start(&path), Some(6));
-        assert_eq!(s.opts[0].running, None, "worker pools are fixed until restart");
+        assert_eq!(
+            s.opts[0].running, None,
+            "worker pools are fixed until restart"
+        );
         menu::change(&mut s, 0, parse(def, "default").unwrap());
         assert_eq!(recording_workers_at_start(&path), None);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("; keep user comments"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("; keep user comments")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1944,7 +2562,10 @@ mod tests {
     }
 
     fn scale_from_env(value: &str) -> Option<(String, f64)> {
-        let def = SETTINGS.iter().find(|s| s.target == Target::UpscalerScale).unwrap();
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::UpscalerScale)
+            .unwrap();
         parse_upscaler_scale(def, value).map(|v| (value.trim().to_owned(), v))
     }
 
@@ -1968,6 +2589,42 @@ mod tests {
     }
 
     #[test]
+    fn environment_warnings_describe_accepted_values() {
+        let upscaler = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::Upscaler)
+            .unwrap();
+        let warning = env_values(upscaler);
+        assert!(warning.contains("or 0 to 4"));
+        assert!(warning.contains(upscaler.choices[0].text));
+
+        let frame_rate = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        assert!(env_values(frame_rate).contains("uncap"));
+    }
+
+    #[test]
+    fn blank_environment_value_is_treated_as_unset() {
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::Upscaler)
+            .unwrap();
+        let var: &'static str =
+            Box::leak(format!("LARP_TEST_ENV_{}", def.key.to_ascii_uppercase()).into_boxed_str());
+        let isolated = Setting {
+            env: Some(var),
+            ..*def
+        };
+
+        // SAFETY: this test owns its unique variable name and removes it before returning.
+        unsafe { std::env::set_var(var, " ") };
+        let got = env(&isolated);
+        // SAFETY: see above.
+        unsafe { std::env::remove_var(var) };
+
+        assert_eq!(got, None);
+    }
+
+    #[test]
     fn output_size_parses_exact_and_shorthand_presets() {
         let res = SETTINGS
             .iter()
@@ -1986,11 +2643,22 @@ mod tests {
         assert_eq!(parsed_dims("4k"), Some((3840, 2160)));
         assert_eq!(parsed_dims("2160p"), Some((3840, 2160)));
         assert_eq!(parse(res, "default"), Some(None));
-        for (text, expected) in [("800x600", (800, 600)), ("2560X1600", (2560, 1600)),
-            (" 3440 × 1440 ", (3440, 1440)), ("5120x1440", (5120, 1440))] {
+        for (text, expected) in [
+            ("800x600", (800, 600)),
+            ("2560X1600", (2560, 1600)),
+            (" 3440 × 1440 ", (3440, 1440)),
+            ("5120x1440", (5120, 1440)),
+        ] {
             assert_eq!(parsed_dims(text), Some(expected));
         }
-        for invalid in ["0x1080", "319x200", "320x199", "16385x2160", "NaNx600", "1920x1080x2"] {
+        for invalid in [
+            "0x1080",
+            "319x200",
+            "320x199",
+            "16385x2160",
+            "NaNx600",
+            "1920x1080x2",
+        ] {
             assert_eq!(parse(res, invalid), None, "{invalid}");
         }
     }
@@ -2076,29 +2744,50 @@ mod tests {
         };
         assert_eq!(apply(None), (Some(TITLE), Some(TITLE)));
         for (i, c) in taa.choices.iter().enumerate() {
-            assert_eq!(apply(Some(Selection::Preset(i))), (Some(c.value), Some(TITLE)), "taa {}", c.text);
+            assert_eq!(
+                apply(Some(Selection::Preset(i))),
+                (Some(c.value), Some(TITLE)),
+                "taa {}",
+                c.text
+            );
         }
     }
-
 }
 
 #[cfg(test)]
 mod encoding_regressions {
     use super::*;
     pub(in crate::settings) fn utf16(text: &str, little: bool) -> Vec<u8> {
-        let mut bytes = if little { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
+        let mut bytes = if little {
+            vec![0xff, 0xfe]
+        } else {
+            vec![0xfe, 0xff]
+        };
         for unit in text.encode_utf16() {
-            bytes.extend(if little { unit.to_le_bytes() } else { unit.to_be_bytes() });
+            bytes.extend(if little {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
         }
         bytes
     }
     #[test]
     fn supported_encodings_round_trip_unicode_and_reject_malformed_input() {
         let text = "; 语言 🎮\nlanguage = it\n";
-        for bytes in [text.as_bytes().to_vec(), [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat(), utf16(text, true), utf16(text, false)] {
+        for bytes in [
+            text.as_bytes().to_vec(),
+            [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat(),
+            utf16(text, true),
+            utf16(text, false),
+        ] {
             assert_eq!(decode_text_strict(&bytes).unwrap(), text);
         }
-        for bytes in [&[0xff][..], &[0xff, 0xfe, 0][..], &[0xfe, 0xff, 0xd8, 0][..]] {
+        for bytes in [
+            &[0xff][..],
+            &[0xff, 0xfe, 0][..],
+            &[0xfe, 0xff, 0xd8, 0][..],
+        ] {
             assert!(decode_text_strict(bytes).is_err());
         }
     }
@@ -2114,7 +2803,12 @@ mod encoding_regressions {
             save_checked(&path, after, Some(before)).unwrap();
             assert_eq!(read_text_strict(&path).unwrap(), after);
         }
-        assert_eq!(save_checked(&path, before, Some(before)).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            save_checked(&path, before, Some(before))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         assert_eq!(read_text_strict(&path).unwrap(), after);
         assert!(!path.with_extension("ini.new").exists());
         std::fs::write(&path, [0xff, 0xfe, 0]).unwrap();
@@ -2126,7 +2820,10 @@ mod encoding_regressions {
     }
     #[test]
     fn language_runtime_indices_match_every_menu_choice() {
-        let def = SETTINGS.iter().find(|s| s.target == Target::Language).unwrap();
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::Language)
+            .unwrap();
         assert_eq!(def.choices.len(), LANG_TAGS.len());
         for (i, choice) in def.choices.iter().enumerate() {
             assert_eq!(choice.text, LANG_TAGS[i]);
@@ -2141,7 +2838,11 @@ mod encoding_regressions {
         let before = "; 用户注释\nupscaler_mode = quality\ntexture_detail = default\n";
         std::fs::write(&path, utf16(before, true)).unwrap();
         let mut state = preset::tests::state_for(path.clone(), before);
-        let i = state.opts.iter().position(|o| o.def.key == "upscaler_mode").unwrap();
+        let i = state
+            .opts
+            .iter()
+            .position(|o| o.def.key == "upscaler_mode")
+            .unwrap();
         let balanced = parse(state.opts[i].def, "balanced").unwrap();
         menu::change(&mut state, i, balanced);
         assert_eq!(state.file.get("upscaler_mode"), Some("balanced"));
@@ -2149,7 +2850,10 @@ mod encoding_regressions {
         let fresh = state.file.text();
         std::fs::write(&path, utf16(&fresh, false)).unwrap();
         preset::set(&mut state, true);
-        assert_eq!(state.file.get("performance_backup_upscaler_mode"), Some("balanced"));
+        assert_eq!(
+            state.file.get("performance_backup_upscaler_mode"),
+            Some("balanced")
+        );
         preset::set(&mut state, false);
         assert_eq!(state.file.get("upscaler_mode"), Some("balanced"));
         assert!(!preset::active(&state.file));
@@ -2163,5 +2867,37 @@ mod encoding_regressions {
         assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, 0]);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hdr_regressions {
+    use super::*;
+    #[test]
+    fn hdr_custom_nits_round_trip_and_reject_nonfinite_values() {
+        for (key, value) in [("hdr_paper_white", "203.5"), ("hdr_peak_nits", "1450")] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let selection = parse(def, value).unwrap().unwrap();
+            assert_eq!(selection.text(def), value);
+            assert_eq!(parse(def, &selection.text(def)), Some(Some(selection)));
+            for invalid in ["NaN", "inf", "-inf", "garbage"] {
+                assert!(parse(def, invalid).is_none());
+            }
+        }
+    }
+    #[test]
+    fn hdr_nits_limits_match_output_and_paper_white_is_live() {
+        assert_eq!(hdr_nits(Target::HdrPaperWhite, "1"), Some(80.0));
+        assert_eq!(hdr_nits(Target::HdrPaperWhite, "9999"), Some(500.0));
+        assert_eq!(hdr_nits(Target::HdrPeakNits, "1"), Some(200.0));
+        assert_eq!(hdr_nits(Target::HdrPeakNits, "99999"), Some(10000.0));
+        for key in ["hdr", "hdr_paper_white", "hdr_peak_nits"] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            if key == "hdr_paper_white" {
+                assert!(matches!(def.when, When::Now));
+            } else {
+                assert!(matches!(def.when, When::Start(_)));
+            }
+        }
     }
 }

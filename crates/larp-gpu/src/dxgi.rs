@@ -208,6 +208,7 @@ static FACTORY_FUNCTIONS: Table<32> = {
 /// A display mode as the console lists it: size, refresh rate (numerator,
 /// denominator), format, scanline order, scaling, flags.
 #[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Mode {
     width: u32,
     height: u32,
@@ -219,8 +220,64 @@ struct Mode {
 }
 const _: () = assert!(size_of::<Mode>() == 32);
 
-/// Report the native mode selected at startup. Other profiles keep the
-/// console's default 4K display. The title enumerates one mode at 60 Hz.
+/// The primary display's active refresh in Hz (60 if it cannot be read).
+fn host_refresh() -> u32 {
+    use std::sync::OnceLock;
+    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    use windows::core::PCWSTR;
+
+    static HZ: OnceLock<u32> = OnceLock::new();
+    *HZ.get_or_init(|| {
+        // SAFETY: plain query of the primary display; zeroed DEVMODEW is valid
+        // before dmSize is set.
+        let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
+        mode.dmSize = size_of::<DEVMODEW>() as u16;
+        let ok = unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode) };
+        let hz = mode.dmDisplayFrequency;
+        if ok.as_bool() && (60..=1000).contains(&hz) {
+            hz
+        } else {
+            60
+        }
+    })
+}
+
+/// Native size at 60 Hz first; rates above 60 / uncap also offer 120 Hz and
+/// the host refresh when higher.
+fn display_modes(
+    width: u32,
+    height: u32,
+    asked: Option<larp_core::pacing::Rate>,
+    host_hz: u32,
+) -> Vec<Mode> {
+    use larp_core::pacing::Rate;
+    let fast = match asked {
+        Some(Rate::Uncut) => true,
+        Some(Rate::Fps(fps)) => fps > 60,
+        None => false,
+    };
+    let mut hz = vec![60u32];
+    if fast {
+        hz.push(120);
+        if host_hz > 120 {
+            hz.push(host_hz);
+        }
+    }
+    hz.into_iter()
+        .map(|refresh| Mode {
+            width,
+            height,
+            refresh: [refresh, 1],
+            format: 0,
+            scanlines: 1, // progressive
+            scaling: 0,
+            flags: 0,
+        })
+        .collect()
+}
+
+/// Report the modes the title may run at (`LARP_FRAME_RATE` / F10 decide
+/// whether high-refresh ones are listed).
 extern "system" fn modes(
     _: This,
     _format: u32,
@@ -232,26 +289,25 @@ extern "system" fn modes(
     let Some(count) = (unsafe { count.as_mut() }) else {
         return E_INVALIDARG;
     };
-    if out.is_null() {
-        *count = 1;
-        return S_OK;
-    }
-    if *count < 1 {
-        return MORE_DATA;
-    }
-    *count = 1;
     let (width, height) = larp_core::NATIVE_OUTPUT.get().unwrap_or((3840, 2160));
-    let mode = Mode {
+    let modes = display_modes(
         width,
         height,
-        refresh: [60, 1],
-        format: 0,
-        scanlines: 1, // progressive
-        scaling: 0,
-        flags: 0,
-    };
-    // SAFETY: checked non-null; room for `count` >= 1 modes.
-    unsafe { out.write(mode) };
+        larp_core::pacing::asked_rate(),
+        host_refresh(),
+    );
+    if out.is_null() {
+        *count = modes.len() as u32;
+        return S_OK;
+    }
+    let have = *count as usize;
+    if have < modes.len() {
+        *count = modes.len() as u32;
+        return MORE_DATA;
+    }
+    *count = modes.len() as u32;
+    // SAFETY: caller gave room for have >= modes.len() modes.
+    unsafe { std::ptr::copy_nonoverlapping(modes.as_ptr(), out, modes.len()) };
     S_OK
 }
 
@@ -263,3 +319,37 @@ static OUTPUT_FUNCTIONS: Table<32> = {
     f[21] = modes as *const (); // 0xa8
     Table(f)
 };
+
+#[cfg(test)]
+mod tests {
+    use super::{Mode, display_modes};
+    use larp_core::pacing::Rate;
+
+    fn refresh_rates(modes: &[Mode]) -> Vec<u32> {
+        modes.iter().map(|m| m.refresh[0]).collect()
+    }
+
+    #[test]
+    fn high_refresh_modes_only_when_a_rate_above_60_is_asked_for() {
+        assert_eq!(
+            refresh_rates(&display_modes(3840, 2160, None, 240)),
+            vec![60]
+        );
+        assert_eq!(
+            refresh_rates(&display_modes(3840, 2160, Some(Rate::Fps(60)), 240)),
+            vec![60]
+        );
+        assert_eq!(
+            refresh_rates(&display_modes(3840, 2160, Some(Rate::Fps(120)), 240)),
+            vec![60, 120, 240]
+        );
+        assert_eq!(
+            refresh_rates(&display_modes(3840, 2160, Some(Rate::Uncut), 240)),
+            vec![60, 120, 240]
+        );
+        assert_eq!(
+            refresh_rates(&display_modes(3840, 2160, Some(Rate::Uncut), 120)),
+            vec![60, 120]
+        );
+    }
+}

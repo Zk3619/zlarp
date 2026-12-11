@@ -78,6 +78,12 @@ pub(crate) fn watch(on: bool) {
     WATCHING.store(on, Relaxed);
 }
 
+/// Stop watching and drop the last G-buffer note (leaving Ray Reconstruction).
+pub(crate) fn clear() {
+    watch(false);
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Whether render target binds are to be shown to [`targets_bound`].
 pub(crate) fn watching() -> bool {
     WATCHING.load(Relaxed)

@@ -171,6 +171,21 @@ fn tabular(weight: i32, wide: &[u16]) -> bool {
         && !wide.iter().any(|u| (0xD800..0xE000).contains(u))
 }
 
+/// Coverage of `text` in Verdana at `size` pixels, the face the panels use for words.
+/// `(width, height, row-major mask)`. `None` when GDI cannot draw it.
+pub(super) fn text_coverage(text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
+    if text.is_empty() || !size.is_finite() || size < 1.0 {
+        return None;
+    }
+    GDI.with(|g| {
+        let mut g = g.borrow_mut();
+        let g = g.get_or_insert_with(Gdi::new);
+        g.choose(Face::Plain);
+        let found = g.cached(size, 400, text)?;
+        Some((found.0, found.1, found.2.clone()))
+    })
+}
+
 thread_local! {
     static GDI: RefCell<Option<Gdi>> = const { RefCell::new(None) };
 }

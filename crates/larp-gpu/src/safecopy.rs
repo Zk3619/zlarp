@@ -371,8 +371,11 @@ fn read_with<const UPLOAD: bool>(src: *const u8, dst: *mut u8, len: usize) -> bo
             // title's for the run (a fault goes to the failure return).
             let done = crate::vmcalls::timed(
                 || unsafe {
-                    if UPLOAD { upload::copy(src, dst, len) }
-                    else { larp_read_in_place(dst, src, len) == 0 }
+                    if UPLOAD {
+                        upload::copy(src, dst, len)
+                    } else {
+                        larp_read_in_place(dst, src, len) == 0
+                    }
                 },
                 |_| crate::vmcalls::Vm::ReadInPlace,
             );
@@ -407,8 +410,11 @@ fn read_with<const UPLOAD: bool>(src: *const u8, dst: *mut u8, len: usize) -> bo
         // committed while `_held` is held.
         let done = crate::vmcalls::timed(
             || unsafe {
-                if UPLOAD { upload::copy(src, dst, len) }
-                else { larp_read_in_place(dst, src, len) == 0 }
+                if UPLOAD {
+                    upload::copy(src, dst, len)
+                } else {
+                    larp_read_in_place(dst, src, len) == 0
+                }
             },
             |_| crate::vmcalls::Vm::ReadInPlace,
         );

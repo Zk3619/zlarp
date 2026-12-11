@@ -8,7 +8,11 @@ pub(super) struct Outside {
 
 impl Outside {
     pub(super) fn new(from: usize, to: usize) -> Self {
-        Self { at: from, end: to, skip: 0 }
+        Self {
+            at: from,
+            end: to,
+            skip: 0,
+        }
     }
 
     /// `skip` stays sorted and disjoint for this walk. Borrow it only for
@@ -45,7 +49,10 @@ mod tests {
         // All subsets of this address space, including adjacent exclusions;
         // compare the emitted spans against an independent byte mask.
         for mask in 0u32..256 {
-            let skip: Vec<_> = (0..8).filter(|i| mask & (1 << i) != 0).map(|i| (i, i + 1)).collect();
+            let skip: Vec<_> = (0..8)
+                .filter(|i| mask & (1 << i) != 0)
+                .map(|i| (i, i + 1))
+                .collect();
             for from in 0..=9 {
                 for to in 0..=9 {
                     let mut spans = Outside::new(from, to);
@@ -54,7 +61,9 @@ mod tests {
                         assert!(a < b && a >= from && b <= to);
                         bytes.extend(a..b);
                     }
-                    let expected: Vec<_> = (from..to).filter(|i| *i >= 8 || mask & (1 << i) == 0).collect();
+                    let expected: Vec<_> = (from..to)
+                        .filter(|i| *i >= 8 || mask & (1 << i) == 0)
+                        .collect();
                     assert_eq!(bytes, expected, "mask={mask} range={from}..{to}");
                     assert_eq!(spans.next(&skip), None);
                 }

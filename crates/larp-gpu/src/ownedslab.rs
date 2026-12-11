@@ -204,8 +204,13 @@ fn make() -> Option<ID3D12Heap> {
 // A Shadow can disappear before its resource (descriptors and submitted
 // work may retain COM references). Tie both accounting and heap ownership to
 // the resource itself, rather than to the Rust Shadow wrapper.
-pub(crate) fn hold(resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, heap: &ID3D12Heap, placed: Placed) -> bool {
-    const KEY: windows::core::GUID = windows::core::GUID::from_u128(0xa3b127c6_c84b_40b2_a4cb_471de35977e1);
+pub(crate) fn hold(
+    resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    heap: &ID3D12Heap,
+    placed: Placed,
+) -> bool {
+    const KEY: windows::core::GUID =
+        windows::core::GUID::from_u128(0xa3b127c6_c84b_40b2_a4cb_471de35977e1);
     let lease = Lease::unknown(Some(heap.clone()), placed);
     // SAFETY: the live resource takes its own reference on success. On failure
     // the caller destroys the unsubmitted resource; the local lease releases.
@@ -231,28 +236,55 @@ struct Lease {
 
 #[repr(C)]
 struct LeaseMethods {
-    query: unsafe extern "system" fn(*mut std::ffi::c_void, *const windows::core::GUID, *mut *mut std::ffi::c_void) -> windows::core::HRESULT,
+    query: unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *const windows::core::GUID,
+        *mut *mut std::ffi::c_void,
+    ) -> windows::core::HRESULT,
     add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
     release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
 }
-static LEASE_METHODS: LeaseMethods = LeaseMethods { query: Lease::query, add_ref: Lease::add_ref, release: Lease::release };
+static LEASE_METHODS: LeaseMethods = LeaseMethods {
+    query: Lease::query,
+    add_ref: Lease::add_ref,
+    release: Lease::release,
+};
 
 impl Lease {
     fn unknown(heap: Option<ID3D12Heap>, placed: Placed) -> windows::core::IUnknown {
         use windows::core::Interface;
-        let lease = Box::new(Self { methods: &LEASE_METHODS,
-            refs: std::sync::atomic::AtomicU32::new(1), _heap: heap, _placed: placed });
+        let lease = Box::new(Self {
+            methods: &LEASE_METHODS,
+            refs: std::sync::atomic::AtomicU32::new(1),
+            _heap: heap,
+            _placed: placed,
+        });
         // SAFETY: COM IUnknown layout with one owned reference.
         unsafe { windows::core::IUnknown::from_raw(Box::into_raw(lease).cast()) }
     }
-    unsafe extern "system" fn query(this: *mut std::ffi::c_void, iid: *const windows::core::GUID, out: *mut *mut std::ffi::c_void) -> windows::core::HRESULT {
+    unsafe extern "system" fn query(
+        this: *mut std::ffi::c_void,
+        iid: *const windows::core::GUID,
+        out: *mut *mut std::ffi::c_void,
+    ) -> windows::core::HRESULT {
         use windows::core::{HRESULT, IUnknown, Interface};
-        if out.is_null() { return HRESULT(0x80004003u32 as i32); }
+        if out.is_null() {
+            return HRESULT(0x80004003u32 as i32);
+        }
         // SAFETY: COM callers provide writable output and a valid IID.
-        unsafe { out.write(std::ptr::null_mut()); }
-        if iid.is_null() { return HRESULT(0x80004003u32 as i32); }
-        if unsafe { *iid } != IUnknown::IID { return HRESULT(0x80004002u32 as i32); }
-        unsafe { Self::add_ref(this); out.write(this); }
+        unsafe {
+            out.write(std::ptr::null_mut());
+        }
+        if iid.is_null() {
+            return HRESULT(0x80004003u32 as i32);
+        }
+        if unsafe { *iid } != IUnknown::IID {
+            return HRESULT(0x80004002u32 as i32);
+        }
+        unsafe {
+            Self::add_ref(this);
+            out.write(this);
+        }
         HRESULT(0)
     }
     unsafe extern "system" fn add_ref(this: *mut std::ffi::c_void) -> u32 {
@@ -261,8 +293,15 @@ impl Lease {
     }
     unsafe extern "system" fn release(this: *mut std::ffi::c_void) -> u32 {
         // SAFETY: each caller releases exactly one live COM reference.
-        let left = unsafe { &*this.cast::<Self>() }.refs.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) - 1;
-        if left == 0 { unsafe { drop(Box::from_raw(this.cast::<Self>())); } }
+        let left = unsafe { &*this.cast::<Self>() }
+            .refs
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+            - 1;
+        if left == 0 {
+            unsafe {
+                drop(Box::from_raw(this.cast::<Self>()));
+            }
+        }
         left
     }
 }
@@ -406,7 +445,12 @@ mod lease_tests {
         assert_eq!(counts.live.load(Relaxed), ALIGN);
         assert_eq!(counts.kept.load(Relaxed), HEAP);
         let mut queried = std::ptr::null_mut();
-        assert!(unsafe { (LEASE_METHODS.query)(descriptor_lease.as_raw(), &IUnknown::IID, &mut queried) }.is_ok());
+        assert!(
+            unsafe {
+                (LEASE_METHODS.query)(descriptor_lease.as_raw(), &IUnknown::IID, &mut queried)
+            }
+            .is_ok()
+        );
         drop(descriptor_lease);
         assert_eq!(counts.live.load(Relaxed), ALIGN);
         drop(unsafe { IUnknown::from_raw(queried) });
@@ -436,9 +480,17 @@ mod lease_tests {
         let (_, _, placed) = slabs.place(ALIGN, || Some(1)).unwrap();
         let lease = Lease::unknown(None, placed);
         let mut out = std::ptr::dangling_mut::<std::ffi::c_void>();
-        assert!(unsafe { (LEASE_METHODS.query)(lease.as_raw(), &windows::core::GUID::zeroed(), &mut out) }.is_err());
+        assert!(
+            unsafe {
+                (LEASE_METHODS.query)(lease.as_raw(), &windows::core::GUID::zeroed(), &mut out)
+            }
+            .is_err()
+        );
         assert!(out.is_null());
-        assert!(unsafe { (LEASE_METHODS.query)(lease.as_raw(), &IUnknown::IID, std::ptr::null_mut()) }.is_err());
+        assert!(
+            unsafe { (LEASE_METHODS.query)(lease.as_raw(), &IUnknown::IID, std::ptr::null_mut()) }
+                .is_err()
+        );
         drop(lease);
         slabs.now = None;
         assert_eq!(counts.live.load(Relaxed), 0);

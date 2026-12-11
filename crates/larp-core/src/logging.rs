@@ -61,11 +61,10 @@ const DEFAULT: &str = if cfg!(feature = "diagnostics") {
 };
 
 pub fn init() {
-    let filter = std::env::var("LARP_LOG")
-        .or_else(|_| std::env::var("RUST_LOG"))
-        .ok()
-        .and_then(|v| EnvFilter::try_new(v).ok())
-        .unwrap_or_else(|| EnvFilter::new(DEFAULT));
+    let filter = filter(
+        std::env::var("LARP_LOG").ok(),
+        std::env::var("RUST_LOG").ok(),
+    );
     let _ = tracing_subscriber::registry()
         .with(CAP)
         .with(filter)
@@ -75,4 +74,52 @@ pub fn init() {
                 .with_writer(std::io::stderr),
         )
         .try_init();
+}
+
+fn filter(larp: Option<String>, rust: Option<String>) -> EnvFilter {
+    [larp, rust]
+        .into_iter()
+        .flatten()
+        .map(|value| value.trim().to_owned())
+        .find(|value| !value.is_empty())
+        .and_then(|value| EnvFilter::try_new(value).ok())
+        .unwrap_or_else(|| EnvFilter::new(DEFAULT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT, filter};
+    use tracing_subscriber::filter::LevelFilter;
+
+    fn read(larp: Option<&str>, rust: Option<&str>) -> String {
+        filter(larp.map(str::to_owned), rust.map(str::to_owned)).to_string()
+    }
+
+    #[test]
+    fn empty_filter_values_fall_back_without_silencing_logs() {
+        assert_eq!(read(Some(""), None), DEFAULT);
+        assert_eq!(read(Some("  "), None), DEFAULT);
+        assert_eq!(read(Some(""), Some("warn")), "warn");
+        assert_ne!(
+            filter(Some(String::new()), None).max_level_hint(),
+            Some(LevelFilter::OFF)
+        );
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_removed() {
+        assert_eq!(read(Some("info "), None), "info");
+        assert_eq!(
+            read(Some("larp_loader=trace,info "), None),
+            "larp_loader=trace,info"
+        );
+        assert_eq!(read(None, Some(" debug\r")), "debug");
+    }
+
+    #[test]
+    fn larp_log_precedes_rust_log() {
+        assert_eq!(read(Some("warn"), Some("trace")), "warn");
+        assert_eq!(read(None, Some("trace")), "trace");
+        assert_eq!(read(None, None), DEFAULT);
+    }
 }

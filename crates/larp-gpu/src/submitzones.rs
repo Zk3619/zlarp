@@ -12,8 +12,8 @@
 //! began.
 //! A reader of the trace finds the frames by "the title's present".
 
-use std::cell::RefCell;
 use larp_tracy::Zone;
+use std::cell::RefCell;
 
 /// A place or stage that has a zone.
 #[derive(Clone, Copy)]
@@ -137,27 +137,57 @@ pub(crate) struct Opened {
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
     let cpu = crate::cputimes::measure(crate::cputimes::Phase::Submit(place));
-    let outer_cpu = if crate::cputimes::enabled() { CPU_STAGE.with(|s| s.take()) } else { None };
+    let outer_cpu = if crate::cputimes::enabled() {
+        CPU_STAGE.with(|s| s.take())
+    } else {
+        None
+    };
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None, _cpu: cpu, outer_cpu };
+        return Opened {
+            zone: None,
+            outer: None,
+            _cpu: cpu,
+            outer_cpu,
+        };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer, _cpu: cpu, outer_cpu }
+    Opened {
+        zone: Some(zone),
+        outer,
+        _cpu: cpu,
+        outer_cpu,
+    }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
     let cpu = crate::cputimes::measure(crate::cputimes::Phase::Submission);
     let outer_cpu = if crate::cputimes::enabled() {
-        CPU_STAGE.with(|s| s.replace(Some(crate::cputimes::measure(crate::cputimes::Phase::Submit(Place::Lock)))))
-    } else { None };
+        CPU_STAGE.with(|s| {
+            s.replace(Some(crate::cputimes::measure(
+                crate::cputimes::Phase::Submit(Place::Lock),
+            )))
+        })
+    } else {
+        None
+    };
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None, _cpu: cpu, outer_cpu };
+        return Opened {
+            zone: None,
+            outer: None,
+            _cpu: cpu,
+            outer_cpu,
+        };
     }
     let zone = larp_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer, _cpu: cpu, outer_cpu }
+    Opened {
+        zone: Some(zone),
+        outer,
+        _cpu: cpu,
+        outer_cpu,
+    }
 }
 
 impl Drop for Opened {
@@ -182,7 +212,11 @@ impl Drop for Opened {
 pub(crate) fn to(place: Place) {
     if crate::cputimes::enabled() {
         drop(CPU_STAGE.with(|s| s.take()));
-        CPU_STAGE.with(|s| *s.borrow_mut() = Some(crate::cputimes::measure(crate::cputimes::Phase::Submit(place))));
+        CPU_STAGE.with(|s| {
+            *s.borrow_mut() = Some(crate::cputimes::measure(crate::cputimes::Phase::Submit(
+                place,
+            )))
+        });
     }
     if !larp_tracy::ON {
         return;
@@ -199,20 +233,28 @@ pub(crate) struct Within {
 
 /// A wait or host call, a zone until it goes.
 pub(crate) fn within(kind: Kind) -> Within {
-    use larp_tracy::location as at;
     use crate::cputimes::Phase;
+    use larp_tracy::location as at;
     let cpu = crate::cputimes::measure(match kind {
-        Kind::Landings => Phase::WaitLandings, Kind::Lock => Phase::WaitSubmit, Kind::Host => Phase::HostCall,
+        Kind::Landings => Phase::WaitLandings,
+        Kind::Lock => Phase::WaitSubmit,
+        Kind::Host => Phase::HostCall,
     });
     if !larp_tracy::connected() {
-        return Within { _zone: Zone::off(), _cpu: cpu };
+        return Within {
+            _zone: Zone::off(),
+            _cpu: cpu,
+        };
     }
     let zone = Zone::at(match kind {
         Kind::Landings => at!("wait: landings or the card"),
         Kind::Lock => at!("wait: the submission lock"),
         Kind::Host => at!("host call"),
     });
-    Within { _zone: zone, _cpu: cpu }
+    Within {
+        _zone: zone,
+        _cpu: cpu,
+    }
 }
 
 /// `f`, a host call of the layer's own ([`Kind::Host`]).

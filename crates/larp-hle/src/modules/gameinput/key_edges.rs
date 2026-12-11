@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) struct KeyEdges([AtomicU64; 4]);
 
 impl KeyEdges {
-    pub(super) const fn new() -> Self { Self([const { AtomicU64::new(0) }; 4]) }
+    pub(super) const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; 4])
+    }
 
     pub(super) fn down(&self, vk: usize) {
         if (0x08..=0xfe).contains(&vk) && !(0x10..=0x12).contains(&vk) {
@@ -33,7 +35,9 @@ mod tests {
     #[test]
     fn mouse_generic_modifiers_and_invalid_messages_are_not_keys() {
         let keys = KeyEdges::new();
-        for key in [0, 1, 7, 0x10, 0x11, 0x12, 255, usize::MAX] { keys.down(key); }
+        for key in [0, 1, 7, 0x10, 0x11, 0x12, 255, usize::MAX] {
+            keys.down(key);
+        }
         assert_eq!(keys.take(), [0; 4]);
     }
 }

@@ -2,8 +2,8 @@
 //! identities, and the hooks we place in its code (located by per-build
 //! offsets or byte-pattern signatures).
 
-pub mod hooks;
 pub mod controls;
+pub mod hooks;
 pub mod mips;
 pub mod prompts;
 pub mod settings;

@@ -216,7 +216,10 @@ fn two_same_page_directory_reuse_dxil() {
     let mut pending = vec![("0", 0usize, 0usize, 0usize)];
     let mut saw_reuse = false;
     while let Some((label, mut directory_reads, mut data_loads, depth)) = pending.pop() {
-        assert!(depth < blocks.len() * 2, "expected an acyclic path bound\n{dump}");
+        assert!(
+            depth < blocks.len() * 2,
+            "expected an acyclic path bound\n{dump}"
+        );
         let (terminator, body) = blocks[label].split_last().expect("nonempty block");
         for line in body {
             if let Some(args) = call_arguments(line, "rawBufferLoad") {

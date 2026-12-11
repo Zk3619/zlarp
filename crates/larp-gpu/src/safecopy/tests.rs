@@ -137,8 +137,8 @@ fn upload_faults_return_failure_on_vector_tail_and_large_copy_paths() {
 #[test]
 fn checked_upload_preserves_view_checks_and_kernel_fallback() {
     use windows_sys::Win32::System::Memory::{
-        VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_RELEASE,
-        MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, PAGE_WRITECOMBINE,
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, PAGE_WRITECOMBINE,
+        VirtualAlloc, VirtualFree, VirtualProtect,
     };
     struct Mapping(*mut u8, bool);
     impl Drop for Mapping {
@@ -146,47 +146,90 @@ fn checked_upload_preserves_view_checks_and_kernel_fallback() {
             if self.1 {
                 crate::titleviews::views_gone(self.0 as usize, 8192);
             }
-            unsafe { VirtualFree(self.0.cast(), 0, MEM_RELEASE); }
+            unsafe {
+                VirtualFree(self.0.cast(), 0, MEM_RELEASE);
+            }
         }
     }
     unsafe {
-        let source = Mapping(VirtualAlloc(std::ptr::null(), 8192,
-            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).cast::<u8>(), true);
-        let destination = Mapping(VirtualAlloc(std::ptr::null(), 8192,
-            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE | PAGE_WRITECOMBINE).cast::<u8>(), false);
+        let source = Mapping(
+            VirtualAlloc(
+                std::ptr::null(),
+                8192,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+            .cast::<u8>(),
+            true,
+        );
+        let destination = Mapping(
+            VirtualAlloc(
+                std::ptr::null(),
+                8192,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE | PAGE_WRITECOMBINE,
+            )
+            .cast::<u8>(),
+            false,
+        );
         assert!(!source.0.is_null() && !destination.0.is_null());
         let from = source.0.add(1);
         let to = destination.0.add(16);
         let bytes = 2048;
-        for i in 0..8192 { source.0.add(i).write((i ^ (i >> 8)) as u8); }
+        for i in 0..8192 {
+            source.0.add(i).write((i ^ (i >> 8)) as u8);
+        }
 
         // Readable but not registered as title memory: the checked fast
         // path must refuse it, and the host must still read via the kernel.
         assert!(!super::read_upload(from, to, bytes));
-        assert!(crate::host::read_title_upload(from, std::slice::from_raw_parts_mut(to, bytes)));
+        assert!(crate::host::read_title_upload(
+            from,
+            std::slice::from_raw_parts_mut(to, bytes)
+        ));
         std::arch::x86_64::_mm_sfence();
-        assert_eq!(std::slice::from_raw_parts(to, bytes), std::slice::from_raw_parts(from, bytes));
+        assert_eq!(
+            std::slice::from_raw_parts(to, bytes),
+            std::slice::from_raw_parts(from, bytes)
+        );
 
         crate::titleviews::title_memory_view(source.0 as usize, 8192, source.0 as usize, 0);
         {
             let _changing = crate::watch::title_memory_remapping(source.0 as usize, 8192);
             assert!(!super::read_upload(from, to, bytes));
-            assert!(crate::host::read_title_upload(from, std::slice::from_raw_parts_mut(to, bytes)));
+            assert!(crate::host::read_title_upload(
+                from,
+                std::slice::from_raw_parts_mut(to, bytes)
+            ));
         }
         for len in [1, 15, 16, 17, 63, 64, 65, 256, 1024, 2048, 2049, 4096] {
             assert!(super::read_upload(from, to, len));
             std::arch::x86_64::_mm_sfence();
-            assert_eq!(std::slice::from_raw_parts(to, len), std::slice::from_raw_parts(from, len));
+            assert_eq!(
+                std::slice::from_raw_parts(to, len),
+                std::slice::from_raw_parts(from, len)
+            );
         }
 
         // A stale view can still fault: both vector and large copies must
         // return failure, with the same kernel fallback failure as before.
         let mut previous = 0;
-        assert_ne!(VirtualProtect(source.0.add(4096).cast(), 4096, PAGE_NOACCESS, &mut previous), 0);
+        assert_ne!(
+            VirtualProtect(
+                source.0.add(4096).cast(),
+                4096,
+                PAGE_NOACCESS,
+                &mut previous
+            ),
+            0
+        );
         for len in [16, 65, 2048, 4096] {
             let crossing = source.0.add(4096 - len / 2);
             assert!(!super::read_upload(crossing, to, len));
-            assert!(!crate::host::read_title_upload(crossing, std::slice::from_raw_parts_mut(to, len)));
+            assert!(!crate::host::read_title_upload(
+                crossing,
+                std::slice::from_raw_parts_mut(to, len)
+            ));
         }
         assert!(super::read_upload(from, to, bytes));
         crate::titleviews::views_gone(source.0 as usize, 8192);

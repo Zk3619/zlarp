@@ -1,4 +1,4 @@
-//! Three-file import transaction. Never publish RAM before all replacements succeed.
+//! Journaled settings transaction (three-file imports and two-file recommendations). Never publish RAM before all replacements succeed.
 //! A prepared journal is rolled back on restart; a committed one is only removed.
 use std::{
     fs,
@@ -25,7 +25,7 @@ fn durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
     f.write_all(bytes)?;
     f.sync_all()
 }
-fn manifest(paths: &[PathBuf; 3]) -> Result<Vec<u8>, String> {
+fn manifest<const N: usize>(paths: &[PathBuf; N]) -> Result<Vec<u8>, String> {
     let mut ids = Vec::new();
     for p in paths
         .iter()
@@ -81,9 +81,9 @@ fn replace(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
         }
     }
 }
-fn remove(j: &Path) -> io::Result<()> {
+fn remove<const N: usize>(j: &Path) -> io::Result<()> {
     // Only our fixed manifest files; never recursively delete a computed path.
-    for i in 0..3 {
+    for i in 0..N {
         for suffix in ["before", "after", "absent"] {
             let _ = fs::remove_file(j.join(format!("{i}.{suffix}")));
         }
@@ -94,12 +94,18 @@ fn remove(j: &Path) -> io::Result<()> {
     fs::remove_dir(j)
 }
 pub(super) fn recover(paths: &[PathBuf; 3]) -> Result<(), String> {
-    let j = journal(&paths[0]);
+    recover_named(paths, ".zlarp-settings-import")
+}
+pub(super) fn recover_named<const N: usize>(
+    paths: &[PathBuf; N],
+    name: &str,
+) -> Result<(), String> {
+    let j = paths[0].with_file_name(name);
     if !j.exists() {
         return Ok(());
     }
     if !j.join("prepared").exists() || j.join("committed").exists() {
-        return remove(&j).map_err(|e| e.to_string());
+        return remove::<N>(&j).map_err(|e| e.to_string());
     }
     if fs::read(j.join("paths")).map_err(|e| e.to_string())? != manifest(paths)? {
         return Err("Import journal belongs to different file paths; retained for recovery".into());
@@ -147,16 +153,26 @@ pub(super) fn recover(paths: &[PathBuf; 3]) -> Result<(), String> {
             replace(path, before.as_deref()).map_err(|e| e.to_string())?;
         }
     }
-    remove(&j).map_err(|e| e.to_string())
+    remove::<N>(&j).map_err(|e| e.to_string())
 }
 pub(super) fn commit(writes: [Write; 3]) -> Result<(), String> {
     commit_with(writes, |_| Ok(()))
 }
 fn commit_with(
     writes: [Write; 3],
+    before_replace: impl FnMut(usize) -> io::Result<()>,
+) -> Result<(), String> {
+    commit_named_with(writes, ".zlarp-settings-import", before_replace)
+}
+pub(super) fn commit_named<const N: usize>(writes: [Write; N], name: &str) -> Result<(), String> {
+    commit_named_with(writes, name, |_| Ok(()))
+}
+fn commit_named_with<const N: usize>(
+    writes: [Write; N],
+    name: &str,
     mut before_replace: impl FnMut(usize) -> io::Result<()>,
 ) -> Result<(), String> {
-    let paths = std::array::from_fn(|i| writes[i].path.clone());
+    let paths: [PathBuf; N] = std::array::from_fn(|i| writes[i].path.clone());
     let ids = manifest(&paths)?;
     for p in &paths {
         if temporary(p).exists() {
@@ -166,9 +182,17 @@ fn commit_with(
             ));
         }
     }
-    let j = journal(&paths[0]);
+    let j = paths[0].with_file_name(name);
     fs::create_dir(&j)
         .map_err(|e| format!("Cannot reserve import journal {}: {e}", j.display()))?;
+    // Reserve our journal first, then check the other transaction kind. If both
+    // start together, at least one sees the other's reservation before any write.
+    for other in [".zlarp-settings-import", ".zlarp-settings-recommend"] {
+        if other != name && paths[0].with_file_name(other).exists() {
+            let _ = remove::<N>(&j);
+            return Err("Another settings transaction is active or needs recovery".into());
+        }
+    }
     let prepare = (|| -> io::Result<()> {
         durable(&j.join("paths"), &ids)?;
         for (i, w) in writes.iter().enumerate() {
@@ -188,7 +212,7 @@ fn commit_with(
         durable(&j.join("prepared"), b"1")
     })();
     if let Err(e) = prepare {
-        let _ = remove(&j);
+        let _ = remove::<N>(&j);
         return Err(e.to_string());
     }
     let apply = (|| -> io::Result<()> {
@@ -207,13 +231,13 @@ fn commit_with(
         durable(&j.join("committed"), b"1")
     })();
     if let Err(e) = apply {
-        return match recover(&paths) {
+        return match recover_named(&paths, name) {
             Ok(()) => Err(format!("Import rolled back: {e}")),
             Err(r) => Err(format!("{e}; {r}")),
         };
     }
     // A cleanup failure is not a failed commit; startup retries committed cleanup.
-    if let Err(e) = remove(&j) {
+    if let Err(e) = remove::<N>(&j) {
         tracing::warn!("settings import journal cleanup: {e}");
     }
     Ok(())
@@ -377,5 +401,58 @@ mod tests {
             fs::remove_file(p).unwrap();
         }
         fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn recommendation_two_file_failure_and_restart_roll_back() {
+        for interrupted in [false, true] {
+            let (root, w) = fixture();
+            let [first, second, third] = w;
+            let paths = [first.path.clone(), second.path.clone()];
+            let result = std::panic::catch_unwind(|| {
+                commit_named_with([first, second], ".zlarp-settings-recommend", |i| {
+                    if i == 1 {
+                        if interrupted {
+                            panic!("simulated termination");
+                        }
+                        return Err(io::Error::other("second file failed"));
+                    }
+                    Ok(())
+                })
+            });
+            if interrupted {
+                assert!(result.is_err());
+            } else {
+                assert!(result.unwrap().is_err());
+            }
+            recover_named(&paths, ".zlarp-settings-recommend").unwrap();
+            for p in paths.into_iter().chain([third.path]) {
+                assert_eq!(fs::read(&p).unwrap(), b"old");
+                fs::remove_file(p).unwrap();
+            }
+            fs::remove_dir(root).unwrap();
+        }
+    }
+    #[test]
+    fn transaction_kinds_refuse_each_others_reservation() {
+        for (name, other) in [
+            (".zlarp-settings-import", ".zlarp-settings-recommend"),
+            (".zlarp-settings-recommend", ".zlarp-settings-import"),
+        ] {
+            let (root, w) = fixture();
+            fs::create_dir(root.join(other)).unwrap();
+            assert!(
+                commit_named(w, name)
+                    .unwrap_err()
+                    .contains("Another settings transaction")
+            );
+            assert!(!root.join(name).exists());
+            fs::remove_dir(root.join(other)).unwrap();
+            for i in 0..3 {
+                let p = root.join(format!("{i}.ini"));
+                assert_eq!(fs::read(&p).unwrap(), b"old");
+                fs::remove_file(p).unwrap();
+            }
+            fs::remove_dir(root).unwrap();
+        }
     }
 }

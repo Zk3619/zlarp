@@ -201,7 +201,11 @@ mod tests {
         let complete = "123456789abcdef0123456789abcdef0";
         let suffix = "ffffffffffffffffffffffffffffffff";
         for (newline, tail) in [("\n", suffix), ("\n", &suffix[..16]), ("\r\n", suffix)] {
-            std::fs::write(dir.join(FILE), format!("{TAG}{newline}{complete}{newline}{tail}")).unwrap();
+            std::fs::write(
+                dir.join(FILE),
+                format!("{TAG}{newline}{complete}{newline}{tail}"),
+            )
+            .unwrap();
             let h = History::read(&dir);
             assert!(h.keys.contains(complete));
             assert_eq!(h.keys.len(), 1);

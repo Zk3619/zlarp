@@ -4,11 +4,13 @@
 //! * [`policy`]: the runtime half of rule #1, refusing to write
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
+//! * [`pacing`]: the frame rate asked for (`LARP_FRAME_RATE` / F10).
 //! * [`runinfo`]: facts about the run that the log's summaries repeat.
 
 pub mod config;
 pub mod i18n;
 pub mod logging;
+pub mod pacing;
 pub mod pad;
 pub mod policy;
 pub mod runinfo;
@@ -25,8 +27,11 @@ impl NativeOutput {
         (pair != 0).then_some((pair as u32, (pair >> 32) as u32))
     }
     pub fn store(&self, output: (u32, u32)) {
-        let pair = if u64::from(output.0) * 9 == u64::from(output.1) * 16 { 0 }
-            else { u64::from(output.0) | u64::from(output.1) << 32 };
+        let pair = if u64::from(output.0) * 9 == u64::from(output.1) * 16 {
+            0
+        } else {
+            u64::from(output.0) | u64::from(output.1) << 32
+        };
         self.0.store(pair, std::sync::atomic::Ordering::Release);
     }
 }

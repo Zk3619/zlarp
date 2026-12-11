@@ -50,20 +50,34 @@ fn source_commit() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
-    let commit = std::env::var("LARP_COMMIT").ok().filter(|c| !c.trim().is_empty()).or_else(|| {
-        let commit = git(&["rev-parse", "--short=12", "HEAD"])?;
-        let dirty = Command::new("git").args(["diff", "--quiet", "HEAD"]).status().is_ok_and(|s| !s.success());
-        Some(if dirty { format!("{commit}-dirty") } else { commit })
-    });
+    let commit = std::env::var("LARP_COMMIT")
+        .ok()
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| {
+            let commit = git(&["rev-parse", "--short=12", "HEAD"])?;
+            let dirty = Command::new("git")
+                .args(["diff", "--quiet", "HEAD"])
+                .status()
+                .is_ok_and(|s| !s.success());
+            Some(if dirty {
+                format!("{commit}-dirty")
+            } else {
+                commit
+            })
+        });
     let commit = commit.unwrap_or_else(|| "unknown".to_owned());
-    let commit: String = commit.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')).collect();
+    let commit: String = commit
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        .collect();
     println!("cargo:rustc-env=LARP_COMMIT_BUILT={commit}");
 }
 
-#[path = "build_support/shader_sources.rs"]
-mod shader_sources;
 #[path = "build_support/dxc_path.rs"]
 mod dxc_path;
+#[path = "build_support/shader_sources.rs"]
+mod shader_sources;
 use shader_sources::source_files;
 
 fn main() {
@@ -85,13 +99,22 @@ fn main() {
 }
 
 /// A replacement's stage names and dxc's target profiles.
-const STAGES: [(&str, &str); 4] = [("compute", "cs_6_6"), ("pixel", "ps_6_6"), ("vertex", "vs_6_6"), ("mesh", "ms_6_6")];
+const STAGES: [(&str, &str); 4] = [
+    ("compute", "cs_6_6"),
+    ("pixel", "ps_6_6"),
+    ("vertex", "vs_6_6"),
+    ("mesh", "ms_6_6"),
+];
 
 /// The target profile of a file named `<16 hex>.<stage>` (without its
 /// extension); `None` for any other name.
 fn profile(name: &str) -> Option<&'static str> {
     let (hash, stage) = name.split_once('.')?;
-    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if hash.len() != 16
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return None;
     }
     STAGES.iter().find(|(s, _)| *s == stage).map(|(_, p)| *p)
@@ -148,7 +171,8 @@ fn dxc() -> PathBuf {
     let name = named.unwrap_or_else(|| "dxc".into());
     let path = std::env::var_os("PATH").unwrap_or_default();
     let pathext = cfg!(windows).then(|| std::env::var("PATHEXT").unwrap_or_default());
-    dxc_path::on_path(&name, &path, pathext.as_deref(), Path::is_file).unwrap_or_else(|| name.into())
+    dxc_path::on_path(&name, &path, pathext.as_deref(), Path::is_file)
+        .unwrap_or_else(|| name.into())
 }
 
 /// One file compiled; written beside the output and renamed, so a reader
@@ -163,7 +187,18 @@ fn compile(
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
-    command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt_flag, "-Qstrip_reflect", "-Qstrip_debug"]);
+    command.args([
+        "-nologo",
+        "-T",
+        profile,
+        "-E",
+        "main",
+        "-HV",
+        "2021",
+        opt_flag,
+        "-Qstrip_reflect",
+        "-Qstrip_debug",
+    ]);
     if let Some(size) = heap_size {
         // No -validator-version pin: dxc 1.8 (the current Windows SDK) rejects
         // 1.9, and the DXIL it emits is what every existing replacement uses.
@@ -174,9 +209,18 @@ fn compile(
         .arg("-Fo")
         .arg(&part)
         .output()
-        .map_err(|e| format!("dxc ({}) did not start: {e}; name the compiler in DXC", dxc.display()))?;
+        .map_err(|e| {
+            format!(
+                "dxc ({}) did not start: {e}; name the compiler in DXC",
+                dxc.display()
+            )
+        })?;
     if !run.status.success() {
-        return Err(format!("{}:\n{}", from.display(), String::from_utf8_lossy(&run.stderr)));
+        return Err(format!(
+            "{}:\n{}",
+            from.display(),
+            String::from_utf8_lossy(&run.stderr)
+        ));
     }
     std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
@@ -203,7 +247,10 @@ fn replacements() {
     if compiler.is_file() {
         println!("cargo:rerun-if-changed={}", compiler.display());
     } else {
-        println!("cargo:warning=dxc ({}) is not a file; compiler replacement will not be cache-tracked; set DXC to its path", compiler.display());
+        println!(
+            "cargo:warning=dxc ({}) is not a file; compiler replacement will not be cache-tracked; set DXC to its path",
+            compiler.display()
+        );
     }
     let mut files = source_files(&sources).unwrap_or_else(|e| {
         panic!(
@@ -212,7 +259,10 @@ fn replacements() {
     });
     for path in &files {
         if path.is_dir() {
-            panic!("{}: subdirectories under shaders/replace are not compiled", path.display());
+            panic!(
+                "{}: subdirectories under shaders/replace are not compiled",
+                path.display()
+            );
         }
     }
     files.sort();
@@ -225,23 +275,31 @@ fn replacements() {
     let mut failed: Vec<String> = Vec::new();
     let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str)> = Vec::new();
     for path in &files {
-        let (Some(name), Some(kind)) =
-            (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
-        else {
+        let (Some(name), Some(kind)) = (
+            path.file_stem().and_then(|s| s.to_str()),
+            path.extension().and_then(|e| e.to_str()),
+        ) else {
             continue;
         };
         if !matches!(kind, "hlsl" | "views" | "interface") {
             continue;
         }
         let Some(profile) = profile(name) else {
-            failed.push(format!("{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}", path.display()));
+            failed.push(format!(
+                "{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}",
+                path.display()
+            ));
             continue;
         };
         let from = modified(path);
         if kind != "hlsl" {
             let source = sources.join(format!("{name}.hlsl"));
             if !source.is_file() {
-                failed.push(format!("{}: no source named {}", path.display(), source.display()));
+                failed.push(format!(
+                    "{}: no source named {}",
+                    path.display(),
+                    source.display()
+                ));
                 continue;
             }
             let to = out.join(format!("{name}.{kind}"));
@@ -252,21 +310,31 @@ fn replacements() {
             }
             continue;
         }
-        let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let source =
+            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let uses_layout = source.lines().any(|line| {
             line.trim_start().starts_with("#include") && line.contains("view_heap_layout.hlsli")
         });
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
-        let variants: Vec<(PathBuf, Option<u32>, &str)> = [
-            (out.clone(), uses_layout.then_some(1_000_000), "-O3"),
-        ]
-        .into_iter()
-        .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3")))
-        .chain(needs_nvidia_od.then(|| (out.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od")))
-        .chain((needs_nvidia_od && uses_layout).then(|| {
-            (out.join("nvidia-od").join("heap-2097152"), Some(2_097_152), "-Od")
-        }))
-        .collect();
+        let variants: Vec<(PathBuf, Option<u32>, &str)> =
+            [(out.clone(), uses_layout.then_some(1_000_000), "-O3")]
+                .into_iter()
+                .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3")))
+                .chain(needs_nvidia_od.then(|| {
+                    (
+                        out.join("nvidia-od"),
+                        uses_layout.then_some(1_000_000),
+                        "-Od",
+                    )
+                }))
+                .chain((needs_nvidia_od && uses_layout).then(|| {
+                    (
+                        out.join("nvidia-od").join("heap-2097152"),
+                        Some(2_097_152),
+                        "-Od",
+                    )
+                }))
+                .collect();
         for (dir, heap_size, opt_flag) in variants {
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
             let to = dir.join(format!("{name}.dxil"));
@@ -282,7 +350,9 @@ fn replacements() {
         // on a cold rebuild and matched a >150 KiB serial schedule byte for
         // byte in about a third of the time. `LARP_DXC_JOBS=1` runs the pool
         // one job at a time; the cap stays 16.
-        jobs.sort_by_cached_key(|(from, ..)| std::cmp::Reverse(std::fs::metadata(from).map_or(0, |m| m.len())));
+        jobs.sort_by_cached_key(|(from, ..)| {
+            std::cmp::Reverse(std::fs::metadata(from).map_or(0, |m| m.len()))
+        });
         let workers = parallel_jobs().min(jobs.len());
         let next = AtomicUsize::new(0);
         let compile_failed = Mutex::new(Vec::new());
@@ -291,7 +361,8 @@ fn replacements() {
                 scope.spawn(|| {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(from, ref to, profile, heap_size, opt_flag)) = jobs.get(index) else {
+                        let Some(&(from, ref to, profile, heap_size, opt_flag)) = jobs.get(index)
+                        else {
                             break;
                         };
                         if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag) {
@@ -305,5 +376,9 @@ fn replacements() {
         compile_failed.sort_by_key(|(index, _)| *index);
         failed.extend(compile_failed.into_iter().map(|(_, e)| e));
     }
-    assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "replacement shaders:\n{}",
+        failed.join("\n")
+    );
 }

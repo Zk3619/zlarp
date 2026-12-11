@@ -1,4 +1,4 @@
-# Integration tests: PowerShell/.NET/Git and checked-in DLLs; no game/system changes.
+﻿# Integration tests: PowerShell/.NET/Git and checked-in DLLs; no game/system changes.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -127,6 +127,9 @@ try {
                 foreach ($document in @('Larp/README.txt', 'Larp/BUILD.txt')) {
                     Assert ((Entry-Text $archive $document).Contains("v$version")) "Stale version in $document"
                 }
+                Assert ($names -contains 'Larp/PERF-SELFTEST.zh-CN.md') 'Missing PERF-SELFTEST.zh-CN.md'
+                Assert ((Entry-Text $archive 'Larp/PERF-SELFTEST.zh-CN.md') -match 'zip-logs') 'Self-test guide missing zip-logs steps'
+                Assert ((Entry-Text $archive 'Larp/README.txt') -match 'PERF-SELFTEST|zip-logs|self-test') 'README omits self-test / zip-logs pointer'
             }
             Assert ($null -ne $full.GetEntry('Larp/options.ini')) 'FULL missing default options'
             Assert ((Entry-Text $full 'Larp/options.ini') -notmatch '(?m)^\s*frame_rate\s*=') 'Default options still configure a launcher cap'

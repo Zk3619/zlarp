@@ -20,7 +20,9 @@ const HEARTBEAT: usize = 0x71b6338;
 /// The address of the title's watchdog heartbeat ([`HEARTBEAT`]) in the
 /// image at `base` whose original BLAKE3 is `hash`; `None` for another build.
 pub fn watchdog_heartbeat(base: usize, hash: &blake3::Hash) -> Option<usize> {
-    hash.to_hex().starts_with(BUILD_1_0_2_1).then_some(base + HEARTBEAT)
+    hash.to_hex()
+        .starts_with(BUILD_1_0_2_1)
+        .then_some(base + HEARTBEAT)
 }
 
 /// The watchdog's quit flag (bit 0 of the byte at title+0x71b6340): set,
@@ -30,7 +32,9 @@ const WATCHDOG_QUIT: usize = 0x71b6340;
 /// Where the watchdog kills the process (title+0x23cf683):
 /// `mov dword ptr [0], 0x4d8bd421`.
 const WATCHDOG_TRAP: usize = 0x23cf683;
-const WATCHDOG_TRAP_BYTES: [u8; 11] = [0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x21, 0xd4, 0x8b, 0x4d];
+const WATCHDOG_TRAP_BYTES: [u8; 11] = [
+    0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x21, 0xd4, 0x8b, 0x4d,
+];
 
 /// The address of the title's watchdog quit flag ([`WATCHDOG_QUIT`]) in the
 /// image at `base` whose original BLAKE3 is `hash`, when the watchdog's trap
@@ -42,7 +46,133 @@ pub fn watchdog_quit_flag(base: usize, hash: &blake3::Hash) -> Option<usize> {
     // SAFETY: inside the mapped image of the build the offsets were read
     // from; code is readable.
     let found = unsafe {
-        std::slice::from_raw_parts((base + WATCHDOG_TRAP) as *const u8, WATCHDOG_TRAP_BYTES.len())
+        std::slice::from_raw_parts(
+            (base + WATCHDOG_TRAP) as *const u8,
+            WATCHDOG_TRAP_BYTES.len(),
+        )
     };
     (found == WATCHDOG_TRAP_BYTES).then_some(base + WATCHDOG_QUIT)
+}
+
+/// A title address with a documented cause and troubleshooting action.
+pub(crate) struct KnownEnd {
+    pub rvas: &'static [usize],
+    pub cause: &'static str,
+    pub what_helps: &'static str,
+}
+
+const KNOWN_ENDS: &[KnownEnd] = &[
+    KnownEnd {
+        rvas: &[0x3e42541],
+        cause: "the game folder has no data\\ttdb\\graphics\\ttdb_graphics.ttpf (34,411,776 bytes), so the title's lookup in the graphics texture database fails as it enters the world",
+        what_helps: "restore that file from a complete game package, and check that game-dir.txt names the complete game folder",
+    },
+    KnownEnd {
+        rvas: &[0x247af2d],
+        cause: "the title's check of its UI render-target pool, after `resolution` was set to an output size this build has no pool for",
+        what_helps: "delete the `resolution` line from data\\7952987A\\settings.ini, or pick one of the sizes F10 lists under Picture, Resolution",
+    },
+    KnownEnd {
+        rvas: &[0x2473e88],
+        cause: "the title's render-target alias pool is full: the render targets it needs at one step (rax) are more than the pool holds (rcx)",
+        what_helps: "lower the internal render size with `upscaler_mode = quality` or `balanced`; restore experimental quality options to `default`",
+    },
+    KnownEnd {
+        rvas: &[0x2219650],
+        cause: "on the reported Series S configuration, the title's render setup did not have room for native 1920x1080 DLAA (`upscaler_mode = native`)",
+        what_helps: "set `upscaler_mode` to `quality` or `performance` in data\\7952987A\\settings.ini, or start with series-x.cmd",
+    },
+    KnownEnd {
+        rvas: &[0x2237178, 0x2237320],
+        cause: "the title could not mount its packages: appdata0.rpf is missing, damaged or renamed, or game_scarlett_master.exe is not in the folder of the .rpf files",
+        what_helps: "keep game_scarlett_master.exe in the same folder as appdata0.rpf and the other .rpf files, then run configure.cmd again",
+    },
+    KnownEnd {
+        rvas: &[0x1ce6e13, 0x29defb1],
+        cause: "an .rpf file of the game is cut short or filled with zeros (an interrupted copy or extraction can leave one at its full size)",
+        what_helps: "check the game's files again and copy the damaged .rpf files anew from your backup",
+    },
+    KnownEnd {
+        rvas: &[0x4dcbc9d],
+        cause: "the title could not set up the default playback device, went on without an audio output, and one of its audio command buffers filled",
+        what_helps: "set Spatial sound on the playback device once in Windows Settings, then start again; include the audio setup lines from play.log in a report",
+    },
+    KnownEnd {
+        rvas: &[0x2279daa],
+        cause: "the title's streaming deadlock check: it was paused for a scripted prestream while its stream pool was full, reported on systems with a low stream budget",
+        what_helps: "remove a custom `stream_budget` from options.ini to restore the automatic value; on low-memory GPUs, lower Texture Detail in F10",
+    },
+    KnownEnd {
+        rvas: &[0x2215c35, WATCHDOG_TRAP],
+        cause: "the title's 30-second watchdog ended the run because its main loop stood still (usually pipelines compiling for the first time, or a slow disk)",
+        what_helps: "start again: pipelines compiled so far are kept. LARP_STACKS_AT_KILL=1 shows what stood still; LARP_TITLE_WATCHDOG=0 tells the watchdog to quit",
+    },
+];
+
+/// Match only the known title image build and an exact documented RVA.
+pub(crate) fn known_end(image: &str, rva: usize) -> Option<&'static KnownEnd> {
+    let build = image
+        .to_ascii_lowercase()
+        .strip_prefix("larp-image-")?
+        .strip_suffix(".dll")?
+        .to_owned();
+    if build != BUILD_1_0_2_1 {
+        return None;
+    }
+    KNOWN_ENDS.iter().find(|end| end.rvas.contains(&rva))
+}
+
+#[cfg(test)]
+mod known_end_tests {
+    use super::*;
+
+    const IMAGE: &str = "larp-image-b99f876b74d4a77f.dll";
+
+    #[test]
+    fn known_end_requires_exact_title_build_and_address() {
+        assert!(known_end(IMAGE, 0x2279daa).is_some());
+        assert!(known_end("LARP-IMAGE-B99F876B74D4A77F.DLL", WATCHDOG_TRAP).is_some());
+        assert!(known_end("larp.exe", 0x2279daa).is_none());
+        assert!(known_end("ntdll.dll", 0x2279daa).is_none());
+        assert!(known_end("larp-image-0000000000000000.dll", 0x2279daa).is_none());
+        assert!(known_end("larp-image-b99f876b74d4a77f.dll.bak", 0x2279daa).is_none());
+        assert!(known_end(IMAGE, 0x2279dab).is_none());
+    }
+
+    #[test]
+    fn each_known_end_has_a_unique_address_and_action() {
+        let mut seen = Vec::new();
+        for end in KNOWN_ENDS {
+            assert!(!end.rvas.is_empty());
+            assert!(!end.cause.is_empty() && !end.what_helps.is_empty());
+            for rva in end.rvas {
+                assert!(!seen.contains(rva), "{rva:#x} is listed twice");
+                seen.push(*rva);
+            }
+        }
+    }
+
+    fn documented() -> Vec<usize> {
+        let page = include_str!("../../../docs/troubleshooting-and-crashes.md");
+        let mut rvas = Vec::new();
+        for heading in page.lines().filter(|line| line.starts_with("### `+0x")) {
+            let title = heading.split('\u{2014}').next().unwrap();
+            for part in title.split('`').filter_map(|part| part.strip_prefix("+0x")) {
+                rvas.push(usize::from_str_radix(part, 16).expect(heading));
+            }
+        }
+        rvas
+    }
+
+    #[test]
+    fn documented_addresses_and_known_end_addresses_match() {
+        let mut documented = documented();
+        let mut known: Vec<usize> = KNOWN_ENDS
+            .iter()
+            .flat_map(|end| end.rvas.iter().copied())
+            .collect();
+        documented.sort_unstable();
+        known.sort_unstable();
+        assert_eq!(known, documented);
+    }
 }

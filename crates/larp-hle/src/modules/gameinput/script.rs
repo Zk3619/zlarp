@@ -377,13 +377,26 @@ mod tests {
 
     struct NoPad;
     impl Source for NoPad {
-        fn pad(&mut self, _: usize) -> Option<PadState> { None }
-        fn keys(&mut self) -> Vec<super::super::KeyState> { Vec::new() }
-        fn rumbler(&self) -> super::super::Rumbler { Box::new(|_, _, _| {}) }
+        fn pad(&mut self, _: usize) -> Option<PadState> {
+            None
+        }
+        fn keys(&mut self) -> Vec<super::super::KeyState> {
+            Vec::new()
+        }
+        fn rumbler(&self) -> super::super::Rumbler {
+            Box::new(|_, _, _| {})
+        }
     }
     fn scripted(text: &str) -> Scripted {
-        Scripted { host: Box::new(NoPad), started: Instant::now(), pending: parse(text).unwrap(),
-            buttons: 0, releases: Vec::new(), sticks: [None; 2], triggers: [None; 2] }
+        Scripted {
+            host: Box::new(NoPad),
+            started: Instant::now(),
+            pending: parse(text).unwrap(),
+            buttons: 0,
+            releases: Vec::new(),
+            sticks: [None; 2],
+            triggers: [None; 2],
+        }
     }
     fn tick(s: &mut Scripted, ms: u64, frame: u64) {
         s.advance_at(s.started + Duration::from_millis(ms), frame);
@@ -413,7 +426,14 @@ mod tests {
         tick(&mut s, 50, 2);
         assert_eq!(s.buttons, 0);
         // Script releases never erase the host's own button state.
-        assert_eq!(s.over(PadState { buttons: A, ..Default::default() }).buttons, A);
+        assert_eq!(
+            s.over(PadState {
+                buttons: A,
+                ..Default::default()
+            })
+            .buttons,
+            A
+        );
     }
 
     #[test]

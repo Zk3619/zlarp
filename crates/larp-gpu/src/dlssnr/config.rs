@@ -392,7 +392,10 @@ impl Config {
         if let Some(v) = get("LARP_DLSS_NR").and_then(|s| parse_bool(&s)) {
             self.enabled = v;
         }
-        if let Some(v) = get("LARP_DLSS_NR_PATH").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        if let Some(v) = get("LARP_DLSS_NR_PATH")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
             self.dll_path = Some(PathBuf::from(v));
         }
         if let Some(v) = get("LARP_DLSS_NR_HDR").and_then(|s| parse_bool(&s)) {
@@ -409,46 +412,150 @@ impl Config {
         let mut force_rebuild = false;
         let mut force_reset = false;
         for raw in text.lines() {
-            let line = raw.split('#').next().unwrap_or("").split(';').next().unwrap_or("").trim();
+            let line = raw
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim();
             if line.is_empty() || (line.starts_with('[') && line.ends_with(']')) {
                 continue;
             }
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
-            if val.is_empty() || val.eq_ignore_ascii_case("default") && matches!(key.as_str(), "dll_path" | "control_mask_rgb") {
+            if val.is_empty()
+                || val.eq_ignore_ascii_case("default")
+                    && matches!(key.as_str(), "dll_path" | "control_mask_rgb")
+            {
                 continue;
             }
             match key.as_str() {
-                "enabled" => if let Some(b) = parse_bool(val) { self.enabled = b; },
-                "backend" => if let Some(b) = Backend::parse(val) { self.backend = b; },
+                "enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.enabled = b;
+                    }
+                }
+                "backend" => {
+                    if let Some(b) = Backend::parse(val) {
+                        self.backend = b;
+                    }
+                }
                 "dll_path" => {
                     let trimmed = val.trim_matches('"');
                     if !trimmed.is_empty() {
                         self.dll_path = Some(PathBuf::from(trimmed));
                     }
                 }
-                "allow_unverified" => if let Some(b) = parse_bool(val) { self.allow_unverified = b; },
-                "preset" => if let Some(p) = Preset::parse(val) { self.preset = p; },
-                "style" => if let Some(s) = Style::parse(val) { self.style = s; },
-                "intensity" => if let Some(f) = parse_strength(val) { self.intensity = f; },
-                "local_tone" => if let Some(f) = parse_strength(val) { self.local_tone = f; },
-                "local_structure" => if let Some(f) = parse_strength(val) { self.local_structure = f; },
-                "auto_mask" => if let Some(b) = parse_bool(val) { self.auto_mask = b; },
-                "skin_structure" => if let Some(f) = parse_skin(val) { self.skin_structure = f; },
-                "mask_blend" => if let Some(m) = MaskBlend::parse(val) { self.mask_blend = m; },
-                "passes" => if let Some(n) = val.parse::<u32>().ok() { self.passes = n.clamp(1, 2); },
-                "color_format" => if let Some(f) = ColorFormat::parse(val) { self.color_format = f; },
-                "blend_mode" => if let Some(m) = BlendMode::parse(val) { self.blend_mode = m; },
-                "mix_amount" => if let Some(f) = parse_unit(val) { self.mix_amount = f; },
-                "depth_mode" => if let Some(m) = DepthMode::parse(val) { self.depth_mode = m; },
-                "mvec_mode" => if let Some(m) = MvecMode::parse(val) { self.mvec_mode = m; },
-                "mvec_scale_x" => if let Some(f) = parse_finite(val) { self.mvec_scale_mul[0] = f.clamp(-16.0, 16.0); },
-                "mvec_scale_y" => if let Some(f) = parse_finite(val) { self.mvec_scale_mul[1] = f.clamp(-16.0, 16.0); },
-                "compare_split" => if let Some(f) = parse_unit(val) { self.compare_split = f; },
-                "hud_delta_gain" => if let Some(f) = parse_finite(val) { self.hud_delta_gain = f.clamp(1.0, 256.0); },
-                "hdr_bridge" => if let Some(b) = parse_bool(val) { self.hdr_bridge = b; },
-                "hdr_bridge_curve" => if let Some(b) = parse_curve(val) { self.hdr_bridge_max_rgb = b; },
+                "allow_unverified" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.allow_unverified = b;
+                    }
+                }
+                "preset" => {
+                    if let Some(p) = Preset::parse(val) {
+                        self.preset = p;
+                    }
+                }
+                "style" => {
+                    if let Some(s) = Style::parse(val) {
+                        self.style = s;
+                    }
+                }
+                "intensity" => {
+                    if let Some(f) = parse_strength(val) {
+                        self.intensity = f;
+                    }
+                }
+                "local_tone" => {
+                    if let Some(f) = parse_strength(val) {
+                        self.local_tone = f;
+                    }
+                }
+                "local_structure" => {
+                    if let Some(f) = parse_strength(val) {
+                        self.local_structure = f;
+                    }
+                }
+                "auto_mask" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.auto_mask = b;
+                    }
+                }
+                "skin_structure" => {
+                    if let Some(f) = parse_skin(val) {
+                        self.skin_structure = f;
+                    }
+                }
+                "mask_blend" => {
+                    if let Some(m) = MaskBlend::parse(val) {
+                        self.mask_blend = m;
+                    }
+                }
+                "passes" => {
+                    if let Some(n) = val.parse::<u32>().ok() {
+                        self.passes = n.clamp(1, 2);
+                    }
+                }
+                "color_format" => {
+                    if let Some(f) = ColorFormat::parse(val) {
+                        self.color_format = f;
+                    }
+                }
+                "blend_mode" => {
+                    if let Some(m) = BlendMode::parse(val) {
+                        self.blend_mode = m;
+                    }
+                }
+                "mix_amount" => {
+                    if let Some(f) = parse_unit(val) {
+                        self.mix_amount = f;
+                    }
+                }
+                "depth_mode" => {
+                    if let Some(m) = DepthMode::parse(val) {
+                        self.depth_mode = m;
+                    }
+                }
+                "mvec_mode" => {
+                    if let Some(m) = MvecMode::parse(val) {
+                        self.mvec_mode = m;
+                    }
+                }
+                "mvec_scale_x" => {
+                    if let Some(f) = parse_finite(val) {
+                        self.mvec_scale_mul[0] = f.clamp(-16.0, 16.0);
+                    }
+                }
+                "mvec_scale_y" => {
+                    if let Some(f) = parse_finite(val) {
+                        self.mvec_scale_mul[1] = f.clamp(-16.0, 16.0);
+                    }
+                }
+                "compare_split" => {
+                    if let Some(f) = parse_unit(val) {
+                        self.compare_split = f;
+                    }
+                }
+                "hud_delta_gain" => {
+                    if let Some(f) = parse_finite(val) {
+                        self.hud_delta_gain = f.clamp(1.0, 256.0);
+                    }
+                }
+                "hdr_bridge" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.hdr_bridge = b;
+                    }
+                }
+                "hdr_bridge_curve" => {
+                    if let Some(b) = parse_curve(val) {
+                        self.hdr_bridge_max_rgb = b;
+                    }
+                }
                 "control_mask_rgb" => {
                     if matches!(val.to_ascii_lowercase().as_str(), "off" | "none" | "0") {
                         self.control_mask_rgb = None;
@@ -456,8 +563,16 @@ impl Config {
                         self.control_mask_rgb = Some(rgb);
                     }
                 }
-                "force_rebuild" => if parse_bool(val) == Some(true) { force_rebuild = true; },
-                "force_reset" => if parse_bool(val) == Some(true) { force_reset = true; },
+                "force_rebuild" => {
+                    if parse_bool(val) == Some(true) {
+                        force_rebuild = true;
+                    }
+                }
+                "force_reset" => {
+                    if parse_bool(val) == Some(true) {
+                        force_reset = true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -619,7 +734,13 @@ impl Store {
         self.record_diff(&before, now, false, false);
     }
 
-    fn record_diff(&mut self, before: &Config, now: Instant, force_rebuild: bool, force_reset: bool) {
+    fn record_diff(
+        &mut self,
+        before: &Config,
+        now: Instant,
+        force_rebuild: bool,
+        force_reset: bool,
+    ) {
         if self.config.eval_changed(before) || force_reset {
             self.eval_epoch = self.eval_epoch.wrapping_add(1);
             self.force_reset |= force_reset;
@@ -651,7 +772,9 @@ impl Store {
     /// Must run even while NR is off so a create-time edit made while disabled
     /// can settle its 250 ms window before the next On.
     pub(crate) fn poll(&mut self, now: Instant) {
-        let should_poll = self.last_poll.is_none_or(|t| now.duration_since(t) >= INI_POLL_INTERVAL);
+        let should_poll = self
+            .last_poll
+            .is_none_or(|t| now.duration_since(t) >= INI_POLL_INTERVAL);
         if should_poll {
             self.last_poll = Some(now);
             self.reload_ini_if_changed(now);
@@ -692,13 +815,19 @@ impl Store {
     }
 
     fn reload_ini_if_changed(&mut self, now: Instant) {
-        let Some(path) = self.ini_path.clone() else { return };
-        let Ok(meta) = std::fs::metadata(&path) else { return };
+        let Some(path) = self.ini_path.clone() else {
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return;
+        };
         let Ok(mtime) = meta.modified() else { return };
         if self.ini_mtime == Some(mtime) {
             return;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
         self.ini_mtime = Some(mtime);
         let before = self.config.clone();
         let (force_rebuild, force_reset) = self.config.apply_ini_text(&text);
@@ -882,7 +1011,10 @@ mod tests {
         cfg.apply_env_with(|k| (k == "LARP_DLSS_NR_HDR_CURVE").then(|| "MaxRGB".into()));
         assert!(cfg.hdr_bridge_max_rgb);
         cfg.apply_env_with(|k| (k == "LARP_DLSS_NR_HDR_CURVE").then(|| "bogus".into()));
-        assert!(cfg.hdr_bridge_max_rgb, "an unreadable value leaves it as it was");
+        assert!(
+            cfg.hdr_bridge_max_rgb,
+            "an unreadable value leaves it as it was"
+        );
         cfg.apply_ini_text("[dlss5]\nhdr_bridge_curve = channel\n");
         assert!(!cfg.hdr_bridge_max_rgb);
         assert!(INI_TEMPLATE.contains("# hdr_bridge_curve = channel"));

@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes([f[1], f[2]]), 0b11_1110_0000);
         assert_eq!(
             u32::from_le_bytes(f[3..7].try_into().unwrap()),
-            (5..10).map(|z| 2u32 << (3 * z)).sum()
+            (5..10).map(|z| 2u32 << (3 * z)).sum::<u32>()
         );
         // Per zone, as the title's multi-position effects send it.
         let m = encode(Trigger::MultiFeedback([0, 0, 0, 0, 0, 0, 2, 3, 2, 2]));
@@ -341,7 +341,11 @@ mod tests {
         v[..3].copy_from_slice(&[2, 6, 8]);
         assert_eq!(
             decode(4, &v),
-            Some(Trigger::Weapon { start: 2, end: 6, strength: 8 })
+            Some(Trigger::Weapon {
+                start: 2,
+                end: 6,
+                strength: 8
+            })
         );
         let mut mv = [0u8; 16];
         mv[0] = 30;
@@ -369,7 +373,11 @@ mod tests {
         assert_eq!(Intensity::parse(Some("0 ")), Intensity::Off);
 
         // Weapon strength 8 (encoded 7): Strong=7, Medium=4 (strength 5), Weak=2 (strength 3), Off=released.
-        let weapon = encode(Trigger::Weapon { start: 2, end: 6, strength: 8 });
+        let weapon = encode(Trigger::Weapon {
+            start: 2,
+            end: 6,
+            strength: 8,
+        });
         assert_eq!(scale_encoded(weapon, Intensity::Strong), weapon);
         assert_eq!(scale_encoded(weapon, Intensity::Medium)[3], 4);
         assert_eq!(scale_encoded(weapon, Intensity::Weak)[3], 2);

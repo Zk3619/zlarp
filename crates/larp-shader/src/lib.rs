@@ -39,7 +39,6 @@ pub enum ShaderError {
 
 /// Subsystem sources included per-program via [`emit::rules_for`] rather than
 /// hashing them into every shader's global key.
-pub(crate) const SCOPED_ALIKE: &str = include_str!("emit/alike.rs");
 pub(crate) const SCOPED_OWN_BITS: &str = include_str!("emit/own_bits.rs");
 pub(crate) const SCOPED_RAYQUERY: &str = include_str!("emit/rayquery.rs");
 pub(crate) const SCOPED_SITES_PLAN: &str = include_str!("emit/sites/plan.rs");
@@ -47,6 +46,9 @@ pub(crate) const SCOPED_PAIRS: &str = include_str!("emit/bitcode/pairs.rs");
 pub(crate) const SCOPED_INTERSECT: &str = include_str!("emit/intersect.rs");
 pub(crate) const SCOPED_PERM: &str = include_str!("emit/lower/perm.rs");
 pub(crate) const SCOPED_COUNTED: &str = include_str!("emit/counted.rs");
+/// Source for the alike rule. It is also part of the global key because core
+/// branch analysis calls it for every shader.
+pub(crate) const ALIKE_SOURCE: &str = include_str!("emit/alike.rs");
 
 /// The translator's core sources, by which translations kept on disk tell
 /// whether this translator made them (`larp-gpu` `shader_cache`): a
@@ -68,6 +70,9 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode.rs"),
         include_str!("emit/bitcode/opt.rs"),
         include_str!("emit/by_hash.rs"),
+        // `lower.rs` consults `alike::find` for branch analysis on every
+        // shader, so edits here affect translations beyond the alike rule.
+        ALIKE_SOURCE,
         include_str!("emit/container.rs"),
         include_str!("emit/halves.rs"),
         include_str!("emit/lower.rs"),
@@ -96,7 +101,6 @@ pub fn sources() -> &'static [&'static str] {
 /// rather than globally in [`sources`].
 pub fn scoped_sources() -> &'static [&'static str] {
     &[
-        SCOPED_ALIKE,
         SCOPED_OWN_BITS,
         SCOPED_RAYQUERY,
         SCOPED_SITES_PLAN,
@@ -114,6 +118,7 @@ pub fn aux_sources() -> &'static [&'static str] {
         include_str!("emit/buffer_tests.rs"),
         include_str!("emit/host.rs"),
         include_str!("emit/lowering_probe.rs"),
+        include_str!("emit/amp.rs"),
         include_str!("emit/rect.rs"),
         include_str!("emit/validator.rs"),
         include_str!("ir/tests.rs"),
@@ -126,6 +131,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_ISA_EXACT",
     "LARP_LOOP_REPORT",
     "LARP_MESH_EDGE_FLAGS",
+    "LARP_OPT_MESH_TIGHT_COUNTS",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
     "LARP_W32_DST_READS",

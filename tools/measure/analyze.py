@@ -48,19 +48,40 @@ CRASH_MARKERS = (
     "unhandled exception",
     "title main thread panicked",
     "panicked",
+    # abort exits with 3 on the CRT, which is otherwise not recognized as a crash code.
+    "title: aborts",
+    "title: calls terminate",
+    "title: passed an invalid parameter",
+    "host abort (",
 )
 DEVICE_REMOVED_MARKERS = (
     "device removed",
+    "device removal:",
+    "host device: removed",
     "dxgi_error_device_removed",
     "0x887a0005",
     "0x887a0006",
+    # DEVICE_REMOVED and DEVICE_HUNG. 0x887A0004 is UNSUPPORTED.
     "-2005270523",
-    "-2005270524",
+    "-2005270522",
 )
-CRASH_EXIT_CODES = frozenset((-1073740791, -1073741819, -2147483645, -1073740940))
-DEVICE_REMOVED_EXIT_CODES = frozenset((-2005270523, -2005270524))
+# Windows fatal exception statuses: fail-fast, access violation, breakpoint,
+# heap corruption, illegal instruction, integer divide-by-zero, privileged
+# instruction, and stack overflow.
+CRASH_EXIT_CODES = frozenset((
+    -1073740791,
+    -1073741819,
+    -2147483645,
+    -1073740940,
+    -1073741795,
+    -1073741676,
+    -1073741674,
+    -1073741571,
+))
+DEVICE_REMOVED_EXIT_CODES = frozenset((-2005270523, -2005270522))
 STALE_SECONDS = 24 * 60 * 60
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _LEVEL_RE = re.compile(r"(?:^|\s)(INFO|WARN|WARNING|ERROR|DEBUG|TRACE)(?=\s|$)", re.IGNORECASE | re.MULTILINE)
 _KNOWN_LINES = (
     "fps,",
@@ -115,7 +136,9 @@ def _hostname() -> str | None:
 
 # The rest of a path: everything up to the end of the line, a quote, or the next command-line option: a word
 # that starts with "-" or "--" and holds no "/" or "\", so a folder named "-b" inside a path does not end it.
-_PATH_END = r"""(?:[^"'\r\n](?!\s+--?[A-Za-z][^\s\\/=]*(?:[\s=]|$)))*[^"'\r\n]?"""
+# An apostrophe followed by a word character is part of a name, not a quote.
+_PATH_CHAR = r"""(?:[^"'\r\n]|'(?=\w))"""
+_PATH_END = rf"""(?:{_PATH_CHAR}(?!\s+--?[A-Za-z][^\s\\/=]*(?:[\s=]|$)))*{_PATH_CHAR}?"""
 
 
 def redact(text: str, *, redact_ip: bool = True) -> str:
@@ -344,9 +367,15 @@ def parse_log_text(text: str) -> dict:
     crash = [marker for marker in CRASH_MARKERS if marker in lower]
     device = [marker for marker in DEVICE_REMOVED_MARKERS if marker in lower]
     exit_code = None
-    match = re.search(r"title exited with(?: code)?\s+(-?\d+)", lower)
-    if match:
-        exit_code = int(match.group(1))
+    # Current tracing fields can be ANSI-colored between their name and value.
+    plain = _ANSI_RE.sub("", lower)
+    matches = re.findall(
+        r"title: (?:exits|terminates the process) code=(-?\d+)|title exited with(?: code)?\s+(-?\d+)", plain
+    )
+    if matches:
+        exit_code = int("".join(matches[-1]))
+        if 2**31 <= exit_code < 2**32:
+            exit_code -= 2**32
         if exit_code in CRASH_EXIT_CODES:
             crash.append(str(exit_code))
         if exit_code in DEVICE_REMOVED_EXIT_CODES:
@@ -825,6 +854,7 @@ def _run(argv: list[str]) -> int:
     summary = summary or {}
 
     intervals: list[float] = []
+    times: list[float] = []
     csv_seconds: float | None = None
     csv_error = None
     if csv_path.is_file():

@@ -1,28 +1,53 @@
+# 社区 PR 评估清单更新（2026-12-09／10 交接）
+
+本次 Search 目录采集完成于 **2026-12-10T00:00:34.4544422+08:00**：社区开放 PR 由 12-08 下午 **648** 增至 **959**（已过 **900+**）。当前仓库为 [larpcity/larp](https://github.com/larpcity/larp/pulls)，仓库 ID 仍为 `1484590534`。以下数字描述本次保存结果，不代表之后的实时计数。
+
+本工作区权威树为 `E:/Sources/gta6/larp/zlarp`，本地 HEAD `79fab8a`。社区功能同步文档已写到 `f9d8aee`；更早「已适配止于 `bcbd0f1`」的叙述仍作历史基线。**本轮只刷新开放 PR 计数与轻量编号／标题目录**，未采集 Git PR head／补丁／SHA-256，未跑 `pr-groups` 全量分组，未以本任务名义暂存／提交／推送。
+
+## 权威文件
+
+- **2026-12-10 rc.3 累计功能补齐**：源码比较基线更新到固定 `e142346`，推荐设置、外部 FG/OptiScaler、HDR、session watch、输入路径及 11 种语言的接线、结构性差异取舍和验证边界见 [本轮兼容整合报告](community-rc3-compat-2026-12-10.zh-CN.md)。这些变更位于未提交工作树；本次不刷新下述 PR 目录、计数或逐 PR 审阅结论，也不以功能单元测试代替真实游戏验收。
+- [开放 PR 轻量队列](pr-open-queue-2026-12-09.md)：**959** 项（编号／标题／时间；文首含维护边界与最新采样）。
+- [结构化目录](pr-inventory-2026-12-09.json)：**2037** 项 Search 合计口径（开 959／合 479／关未合 599）；`open_prs` 含 959 行元数据。
+- DLSS 覆盖裁定：[dlss-pr-compat-2026-12-08.zh-CN.md](dlss-pr-compat-2026-12-08.zh-CN.md)（**不因开放数膨胀自动重开已收口项**）。
+- RR／NR 状态：[rr-nr-kickoff](rr-nr-kickoff-2026-12-08.zh-CN.md)、[RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)。
+- 性能结构分析（非逐 PR 覆盖）：[hotspot](performance-hotspot-mining-2026-12-08.zh-CN.md)、[shader](performance-shader-layer-2026-12-08.zh-CN.md)、[原生 4K 60 方向](performance-native-4k60-directions-2026-12-08.zh-CN.md)。
+- 旧文件名跳转：[12-08 stub](pr-open-queue-2026-12-08.md)、[12-07](pr-open-queue-2026-12-07.md)、[12-07 inventory](pr-inventory-2026-12-07.json)。
+
+原始旁注见本机 [采集目录](../../pr-refresh-2026-12-09/metadata.json)。
+
+## 相对 2026-12-08 下午快照
+
+- 开放 **648 → 959**（Search `incomplete_results=false`；分页采完时总数曾自 956 微涨至 959）。
+- 自该快照 UTC 时刻起：新建仍开放约 **375**，关闭约 **140**（时间窗查询，与净增 +311 不是同一集合运算）。
+- 社区 main tip `ceab5d1ce13d` — ziplogs: take controls.ini from the settings.ini folder too (#3593)。
+- 最新开放采样见队列文首（含 #4796／#4794／#4715／#4737／#4749 等）；**未**对本轮 300+ 新建项做优先级初筛或补丁审阅。
+- Search 单查询结果上限 **1000**：当前开放 959，再涨需分片查询；维护约定见 [backlog-maintenance](backlog-maintenance.md)。
+
+## 评估策略（900+ 开放）
+
+- 继续以 **社区 main 固定 tip 的功能子集适配** 为主线，不以「扫完全部开放 PR」为完成定义。
+- DLSS／FG／RR／NR／XeSS／MAKO 等大功能以对照表为准；标题含相关词不等于待移植。
+- 正确性／生命周期／安全边界类窄修复优先于大包性能与仿真栈。
+- 分组工具与旧逐项补丁队列仍是辅助；**旧 open 数不得冒充今日计数**。
+
+---
+
+## 历史记录：2026-12-08 下午快照（648 开放）
+
+以下为 12-08 下午原文摘要；开放 PR 现状以本文件开头与 [2026-12-09 队列](pr-open-queue-2026-12-09.md) 为准。当时声称的 648 逐项补丁队列／完整 inventory 未保存在本工作区（仅留 stub）。
+
 # 社区 PR 评估清单更新（2026-12-08 下午）
 
 本次固定目录采集完成于 **2026-12-08T15:27:43.644105+08:00**：社区开放 PR 由中午 **618** 增至 **648**。当前仓库为 [larpcity/larp](https://github.com/larpcity/larp/pulls)，仓库 ID 仍为 `1484590534`。以下数字描述本次保存结果，不代表之后的实时计数。
 
 本工作区权威树为 `D:/Projects/Rust/zlarp`。社区已适配记录仍止于短 SHA `bcbd0f1` 的历史叙述；**本轮刷新评估材料并把今日 DLSS／性能文档中的 PR 裁定补进清单**，未以本任务名义暂存／提交／推送。
 
-## 权威文件
+### 当时目录（历史）
 
-- [开放 PR 逐项队列](pr-open-queue-2026-12-08.md)：648 项；文首含对照／定向摘要。
-- [完整结构化目录](pr-inventory-2026-12-08.json)：**1587** 项（开 648／合 418／关未合 516／未知 4）。
-- DLSS 覆盖裁定：[dlss-pr-compat-2026-12-08.zh-CN.md](dlss-pr-compat-2026-12-08.zh-CN.md)（**补齐此前队列与对照表不一致的缺口**）。
-- RR／NR 状态：[rr-nr-kickoff](rr-nr-kickoff-2026-12-08.zh-CN.md)、[RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)。
-- 性能结构分析（非逐 PR 覆盖）：[hotspot](performance-hotspot-mining-2026-12-08.zh-CN.md)、[shader](performance-shader-layer-2026-12-08.zh-CN.md)、[原生 4K 60 方向](performance-native-4k60-directions-2026-12-08.zh-CN.md)。
-- 旧 12-07 文件名跳转仍有效：[queue stub](pr-open-queue-2026-12-07.md)、[inventory stub](pr-inventory-2026-12-07.json)。
-
-原始响应见本机 [下午采集目录](../../pr-refresh-2026-12-08-afternoon/metadata.json)。
-
-## 相对中午快照
-
-- 开放 **618 → 648**（Search incomplete=false）。
-- **新建仍开放 36**：#3445, #3447, #3448, #3452, #3457, #3458, #3459, #3461, #3462, #3465, #3468, #3469, #3470, #3471, #3472, #3479, #3480, #3482, #3486, #3491, #3496, #3497, #3499, #3500…。
-- **离开开放集 6**：#626=merged, #665=closed, #667=closed, #1722=closed, #1723=closed, #2712=closed。
-- 主线 tip `37fa8a2be594` — docs: add cache/data folder FAQ and config path check (#626)。
-- #552／#608／#615／#623 仍未知（404）。
-- 开放优先级初筛：**P1 126／P2 472／P3 50**。
+- 当时链接的逐项队列/inventory 现为 stub；请用 [2026-12-09 队列](pr-open-queue-2026-12-09.md) / [inventory](pr-inventory-2026-12-09.json)。
+- 当时全目录口径 **1587**（开 648／合 418／关未合 516／未知 4）；开放优先级初筛 **P1 126／P2 472／P3 50**。
+- 开放 **618 → 648**；新建仍开放 36；离开开放集 6；主线 tip 当时为 `37fa8a2be594`。
 
 ## 补齐：DLSS 对照表 → 清单（纠正过时「延期」）
 
@@ -57,7 +82,7 @@
 
 ## 社区 main 相对本地
 
-本地历史适配止于 `bcbd0f1` 的叙述仍有效为「未宣称已追上当前 tip」。当前 tip `37fa8a2be594`。中午比较的 large-ahead 结论仍成立：应做完整树差异，而非假设只差三提交。本轮未构建／未运行游戏。
+本地历史适配止于 `bcbd0f1` 的叙述仍有效为「未宣称已追上当时 tip」。当时 tip `37fa8a2be594`（12-09 刷新时 tip 已为 `ceab5d1ce13d`，功能同步文档另见 `f9d8aee`）。中午比较的 large-ahead 结论仍成立：应做完整树差异，而非假设只差三提交。该下午轮未构建／未运行游戏。
 
 ## 多语言与显示边界（延续）
 
@@ -68,7 +93,7 @@
 
 ## 历史记录：2026-12-07 晚间快照（565 开放）
 
-以下为晚间快照原文摘要；开放 PR 现状以本文件开头与 [2026-12-08 队列](pr-open-queue-2026-12-08.md) 为准。当时声称的逐项队列/inventory 未保存在本工作区。
+以下为晚间快照原文摘要；开放 PR 现状以本文件开头与 [2026-12-09 队列](pr-open-queue-2026-12-09.md) 为准。当时声称的逐项队列/inventory 未保存在本工作区。
 
 # 社区 PR 评估清单更新（2026-12-07 晚间）
 
@@ -78,7 +103,7 @@
 
 ### 当时目录与定向结论（历史）
 
-- 当时链接的逐项队列/inventory 现已缺失；请用 [2026-12-08 队列](pr-open-queue-2026-12-08.md) / [inventory](pr-inventory-2026-12-08.json)。
+- 当时链接的逐项队列/inventory 现已缺失；请用 [2026-12-09 队列](pr-open-queue-2026-12-09.md) / [inventory](pr-inventory-2026-12-09.json)。
 - 当时优先级 **P1 26 / P2 504 / P3 35**；仅 10 项读完整补丁。关键结论已被上文“状态更新”表覆盖处，以 12-08 为准。
 - 当时认为 main `45ea36ca` 仅超 `bcbd0f1` 三提交（#1716/#2392/#1717）；**该增量假设已被 12-08 的 217 ahead 比较推翻**，保留仅作历史叙述。
 
@@ -209,3 +234,16 @@
 #2309 的 21 对设置键同时接入旧配置迁移、导入别名重复检测和十语言键迁移，保留本地预设备份/环境锁/多文件事务；RAM 与 Commit 独立显示保留。diagnostics 实际组合树测试 1034 passed / 54 ignored / 0 failed，普通 GPU 401 passed / 35 ignored，普通全目标检查通过。没有 release 或游戏/硬件性能验收。
 
 本轮未提交、未暂存、未推送；此前并行输入、启动和打包文件保留。完整当前树路径差异另存本机审计附件，历史未触及差异沿用原评估；不把路径枚举当作所有历史 PR 已重新审阅，也不刷新此前 GitHub API 快照及完整 PR 分支覆盖结论。
+
+## 社区 main 4ec3d53 新一轮兼容整合（未提交）
+
+固定来源 `9135afc..4ec3d53` 共 111 个变更路径。完整性按实际树差异和功能组核对，包含历史差异；不把路径数当作 111 项都应直接覆盖，也不刷新 GitHub PR API 数量。
+
+- #5173 PE 导出 RVA 边界已加入本地解析器，`RVA >= SizeOfImage` 拒绝，边界内有效导出保留；新增三项回归。
+- #4355 零字节 pipeline cache 项拒绝并重建；#4293 SOP 字段标量码与 VALU 目标字段按各自语义验证；#5280–#5292 本地测量报告解析已补充 ANSI 日志、signed HRESULT、设备移除/崩溃分类及 CSV 读取失败报告。对应代码和测试已经在本地工作树。
+- #4912 XMA 上游提交恢复 i16 carry，丢失高幅度跨帧精度回归；本地保留 f32 carry 与响度压力用例。#5133/#5210 XGameSave 上游测试未替代本地 torn-manifest 检查及逐步崩溃恢复验证。
+- shader CFG/bitcast、rayquery TMin、compile dedup、DXIL 大型优化和 DStorage drain 涉及不同的本地调用/生命周期与 GPU 行为；本轮没有以编译通过代替跨路径或实机等价证明，列为延期评估。社区新增 queue-report 辅助工具未并入运行时；PR groups 与本地审阅工具已有适配版本。
+
+普通及 diagnostics 着色器测试暴露两处旧断言：aux 源码清单计数已按当前六项修正；`alike::find` 既用于核心分支分析，也用于按 shader 规则计入缓存指纹，因此删除“未列入规则就绝不调用”的错误断言，保留 own-bits 与 synthetic 路径门控检查。
+
+本轮候选验证和剩余实机/性能证据见[整合报告](community-main-4ec3d53-2026-12-10.zh-CN.md)。本轮不提交、不推送；用户并行的输入、启动、打包、性能采样等改动保留。

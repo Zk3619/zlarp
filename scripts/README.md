@@ -6,7 +6,8 @@
   `series-s.cmd` 打包到 `Larp/` 根部，编号快捷入口放在 `Larp/scripts/launchers/`。
 - `runtime/`：共享启动、游戏目录配置逻辑；打包到 `Larp/scripts/runtime/`。
 - `maintenance/`：用户手动运行的 NVIDIA 配置、可选 Defender 排除入口；打包到 `Larp/scripts/maintenance/`。
-- `diagnostics/`：GPU 计时快捷入口；打包到 `Larp/scripts/diagnostics/`。
+- `diagnostics/`：GPU/CPU 计时、`zip-logs`、中文性能自测说明入口；打包到 `Larp/scripts/diagnostics/`。
+  用户指南源文件为 `docs/user-perf-selftest.zh-CN.md`，打包到 `Larp/PERF-SELFTEST.zh-CN.md`。
 - `build/`：Rust release 构建；从 Cargo 输出读取实际可执行文件位置。
 - `release/`：生成发布包；不上传、不创建 Git 标签、不修改版本文件。
 - `tests/`：打包、运行目录集成验证；不启动游戏、不修改系统设置。

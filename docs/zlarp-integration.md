@@ -1,5 +1,35 @@
 # zlarp 整合说明
 
+## v1.3.1-rc.3 累计功能组兼容整合（2026-12-10）
+
+本轮直接修改唯一权威本地主库 `E:\Sources\gta6\larp\zlarp`，以社区 `larpcity/larp` 的 `e142346`（v1.3.1-rc.3）为固定比较基线，继续处理上一轮遗漏的累计功能组。没有新建工作树、提交或推送。以下为**当前未提交工作树**的实现状态，不代表 zlarp 的 `79fab8a` 已包含这些功能，也不代表实机验收完成。详细取舍与验证见 [本轮报告](community-rc3-compat-2026-12-10.zh-CN.md)。
+
+### 本轮新增兼容接线
+
+- **推荐设置**：新增硬件识别、`larp recommend [exe] [--apply]`、首次启动询问、两种 F10 菜单的推荐复核面板。逐行显示当前值、建议值、理由；默认不应用。适配本地设置键、环境固定项、启动选项及性能预设备份；使用独立日志的双文件保存事务、逐键冲突检测和失败恢复。只将成功写入的建议项发布到运行时。见 [使用说明](recommended-settings.md)。
+- **外部 FG/OptiScaler**：新增 PE 版本资源与 INI 探测链，接入 mods 加载、日志和多语言 F10 状态；普通代理 DLL 文件名不单独作为工具身份依据。显式后端/禁用设置优先，保留本地 MFG 架构与 DLL 门槛。未安装、禁用和缺少配置的工具不自动开启补帧。
+- **HDR**：新增 HDR10、paper white、peak nits 的设置入口及 11 种语言；复用本地 HDR 输出链。paper white 即时生效，HDR 输出和峰值需重启；支持有限浮点亮度值、范围钳制及环境变量优先。Windows HDR、显示器和真实输出仍需实机验收。
+- **session watch**：接入周期性会话诊断和帧率塌陷/恢复记录，可用 `LARP_SESSION_WATCH=0` 关闭；不改变内存驻留或回收策略。原 RAM、private commit、system commit 的独立显示保留。
+- **输入**：在本地集中输入路由内补齐车辆物品轮的配置键映射、非 gameplay camera 的 Classic Ctrl 路径；保留菜单隔离、松键释放及自定义键。移动键上的鼠标按钮默认动作抑制和重复键清理沿用本地已有实现。
+
+### 已复核覆盖及保留本地实现
+
+- **共享 alias heap 驻留**：本地已有 `cardmem::share_pool`、`residency::alias_pool` 和创建堆时的优先级标记链；默认按首次报告的预算低于 10 GiB 判断共享。实际开关为 `LARP_ALIAS_SHARE`、`LARP_RESIDENCY_PRIORITY`、`LARP_RESIDENCY_ALIAS_POOL`，此前清单中的 `LARP_ALIAS_RESIDENCY` 名称不正确。保留本地资源生命周期和 API 不支持时的降级。
+- **shader/build/heap**：site planner/GFX10 分桶、`Free`、DXC 路径解析、heap 变体与 pipeline manifest 已有对应实现。本轮按社区源码差异复核，保留本地 `LARP_HOST_FLOAT` 缓存身份、Condvar/extracted queue、Wine 栈和单池 DXC 调度；不重复整文件替换。
+- **DirectStorage**：保留本地 overlapped 并发归档读取，未移植社区每 worker 同步句柄的 `seek_read`；本地 store 的普通文件读与归档句柄分开。四档优先级、打开失败排空和 worker 退出放下 compiling shader 已有实现。
+- **构建与日志**：DXC 的 PATH/PATHEXT 探测、构建身份、日志/文本/BUILD.txt/管线旁注收集、崩溃故障指令已有对应实现，保留本地路径隐私处理和 ZIP 保护。相关范围已无 `source_path` 残留。
+- **发布策略**：继续使用本地 PowerShell 启动/打包流程，不接社区 Radicle mirror 和另一套 release bat。并行启动/打包改动不作为本轮交付内容。
+
+### 此前工作树接线保持
+
+Weather fix / season 继续采用 [天气取舍](weather-integration-2026-12-10.zh-CN.md)：本地唯一挂钩、任务保护与训练器手动天气优先，吸收社区全组预检、hold 到期、季节有界重试和读回确认。本地默认开启，社区默认关闭。四种 FOV、vignette、film grain、lens flares 的版本门控及多语言入口保留。天气存档、跨章节和画面效果均未做实机验收。
+
+### 验证边界
+
+本轮 GPU 库 689 项通过、42 项忽略；游戏库 91 项通过；shader 库 139 项通过、5 项忽略；DXC 路径 8 项通过；设置事务模块独立测试 9 项通过；FG 探测模块独立测试 13 项通过；日志打包模块独立测试 26 项通过。隔离训练器后的实际 HLE 库测试 436 项通过、9 项忽略、0 失败；通过独立验证 manifest 运行实际应用源码测试，185 项通过、1 项忽略、0 失败。11 种语言键集合一致，推荐/HDR/外部 FG 的 51 个消息键及编号占位符检查通过。
+
+正常工作区的完整应用检查曾被用户确认仍在重写的训练器阻塞，之后应用测试又被并行新增但缺少 Cargo.toml 的 crates/translations 目录阻塞；保留这些并行文件。独立验证 manifest 绕过成员发现问题，仅替换训练器，完成上述应用测试；不能以该结果冒充完整真实依赖构建通过。隔离检查与定向测试结果记录在 [本轮报告](community-rc3-compat-2026-12-10.zh-CN.md)。尚未验证真实游戏、HDR 显示器、外部 FG DLL、键鼠/控制器共存以及长时间 GPU 驻留，不能将源码接线和单元测试称为完整运行验收。
+
 ## DelusionFix 兼容整合（2026-12-08）
 
 对照本地 DelusionFix `v1.7.2` 源码及 [整合评估](delusionfix-integration-assessment-2026-12-08.zh-CN.md) 后，已接入评估 §5.1 的其余低风险项目：AMD wave64 条件分支 16-bit wave sum、默认关闭的 DLSS 网格填充裁剪，以及命令列表的自拷贝跳过、无有效标志时的 DSV 清除跳过和查询输出 checked 范围。wave64 求和依据活动 lane ballot 选择伙伴块内的活动值，缺席块以 `+0` 参与六步半精度加法树；wave32 双半波仍要求完整到达。裁剪只收窄 NGX 收到的 render subrect，`LARP_DLSS_CROP_PADDING=1|on|true` 才开启，不改变标题纹理分配和默认行为。相关实现位于 `crates/larp-shader/src/emit/lower.rs`、`crates/larp-gpu/src/dlss.rs` 与 `crates/larp-gpu/src/list.rs`。
@@ -10,7 +40,7 @@ DelusionFix v1.7.2 的 8 GB 显存看护阈值修正未移植：zlarp 当前没�
 
 ## 最新同步：社区 f9d8aee（2026-12-09）
 
-社区 `main` 固定为 `f9d8aeef342a809195cc261b1c57cee183646c4f`（`9135afc` 之后 38 个提交）。在当前工作区上三方合并，没有整文件覆盖本地性能优化和着色器重写，也没有提交或推送。
+社区 `main` 固定为 `f9d8aeef342a809195cc261b1c57cee183646c4f`（`9135afc` 之后 38 个提交）。在当前工作区上三方合并，没有整文件覆盖本地性能优化和着色器重写，也没有提交或推送。同日稍后另刷开放 PR Search 快照：**959** 开放（已过 900+），见 [评估清单](pr-evaluation-2026-12-07.md) 与 [队列](pr-open-queue-2026-12-09.md)；该刷新不改变本轮源码适配范围。
 
 已接入，且保留本地近期改动：
 
@@ -68,7 +98,7 @@ DelusionFix v1.7.2 的 8 GB 显存看护阈值修正未移植：zlarp 当前没�
 
 本轮在本地主库完成社区 `0890fd3..56e8ad0` 的兼容适配，含 72 个提交、91 个社区变更路径，并核对全部历史差异。详见 [完整比较与兼容整合记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-56e8ad0-2026-12-07.md)、[逐路径处置](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-56e8ad0-decisions.json) 和 [历史五项兼容实现](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/historical-compatibility-2026-12-07.md)。保留本地设置事务、输入路由、MFG 能力门槛和 GPU 资源生命周期；后续已补齐语义设置导入导出与恢复事务、飞机/解谜拖拽、PC profiles/ADS/walk，以及 stamped-prefix 单锁回收与重入回归，见 [缺口完成记录](compatibility-completion-2026-12-07.md)；真实游戏和硬件验收仍开放。启动/打包及实时分辨率/帧率的并行改动不纳入本轮源码提交。
 
-[PR 评估摘要](pr-evaluation-2026-12-07.md) 保留 04:07 API 固定快照的 374 个开启项、615 项历史目录，并补充本轮 main 功能覆盖；该计数未重新联网刷新。GitHub 合并状态、本地适配范围和硬件验收分别记录。此前 `0890fd3` 整合对应 zlarp `c7ad72a`，见 [上一轮记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0890fd3-2026-12-07.md)。
+[PR 评估摘要](pr-evaluation-2026-12-07.md) 文首已刷新为 **2026-12-10T00:00:34+08:00** 的 Search 快照：**959** 个开放 PR（已过 900+），全目录合计 **2037**（开 959／合 479／关未合 599）；详见 [开放队列](pr-open-queue-2026-12-09.md) 与 [inventory](pr-inventory-2026-12-09.json)。下文 04:07 的 374 开启／615 历史目录等为更早固定快照，不得冒充今日计数。GitHub 合并状态、本地适配范围和硬件验收分别记录。此前 `0890fd3` 整合对应 zlarp `c7ad72a`，见 [上一轮记录](https://github.com/Zk3619/zlarp/blob/9f4c01d148873159f41e4c0b49f24a7e70145b71/docs/community-main-0890fd3-2026-12-07.md)。
 
 ## 此前同步（2026-12-06，历史记录）
 
@@ -140,3 +170,16 @@ cargo test --workspace --lib --bins
 在本地主库继续处理原 16 个待适配路径和 1 个输入部分适配路径：16 个完成兼容适配，`settings/file.rs` 确认已有覆盖。固定区间全部 162 路径现为 127 个适配、16 个已有覆盖、19 个明确本地策略排除，待适配/部分适配路径均为 0。保留本地输入布局、稳定键与事务、前台窗口和集中光标模型；GNU ABI 源码/检查脚本已接入，GNU 工具链检查及实机验收未完成。历史 342 路径目录不代表全部历史差异已整合。
 
 本次工作区测试 1,368 通过、0 失败、63 忽略，HLE 378 通过，PR 分组 18 项通过，diagnostics 全目标检查通过；当前树含保留的并行工作，不将测试数量增量全部归于本轮。未 fetch、提交或推送。详情及验证边界见 [整合记录](community-main-06c7b85-2026-12-08.md) 和 [逐路径清单](community-main-06c7b85-decisions.json)。
+
+## 2026-12-10：larpcity/larp 新一轮兼容评估
+
+社区来源现为 `https://github.com/larpcity/larp`，不再使用已被取代的 `gamingwithhomie/larp`。本轮先对比 `0f50bf7..30f036e` 的 2 个提交、6 个路径，再刷新到 `06a065e`，补评 `30f036e..06a065e` 的 3 个提交、4 个路径；当前轮次共评估 5 个提交、10 个变更路径。本地 `zlarp` 仍为权威实现，未提交或推送。
+
+- **DualSense 灯条颜色输入：已兼容。** `LARP_DS_LIGHTBAR` 只有在去除可选 `#` 后为六个 ASCII 十六进制字符时才解析颜色；Unicode、符号、错误长度均安全拒绝，避免按字节切片造成 UTF-8 边界 panic。保留本地颜色配置语义。
+- **DSP 卷积的非有限输入：已兼容。** NaN、正负无穷在进入 FFT 前按静音样本处理，保留同一块内的有限样本，并以多块回归测试确认输出有限且与等价静音输入一致。
+- **诊断 F7/F8 键位让渡：已兼容。** F7 仅在 `LARP_CAPTURE` 实际启用帧采集时被诊断层取走，否则继续交给标题切换第一人称；F8 仅在 pass recorder 已启用时被取走。保留本地集中输入路由和训练器拦截顺序。
+- **设置环境变量解析：已兼容。** 空值按未设置处理；非法值的警告现在列出当前设置实际接受的选择、数字范围和别名，同时保留本地帧率、输出尺寸与 DLSS-NR 扩展解析。
+- **缓存提示类随活动设备切换：未整合，继续开放。** 社区实现依赖 ABC 导出类名重定向、生成多个 AS3 外观类并切换缓存类。zlarp 的提示路径通过重绘 GFx 图标资源和运行时输入映射工作，钩子覆盖电影地址与按钮格式化调用，没有可等价复用的 ABC 类重写机制。现有动态键帽不覆盖原始 AS3 资源链接类的缓存切换语义；直接移植会改变类定义和加载失败回退，尚无兼容性证明。
+- **社区文档：不照搬功能承诺。** 新增的说明对应上述缓存类切换行为；本地待接入该行为后再决定是否更新用户文档。
+
+验证：`cargo test -p larp-hle --lib` 通过（395 项通过、9 项忽略、0 失败），并通过 `cargo test -p larp-hle blank_environment_value_is_treated_as_unset`、`cargo check -p larp-hle --features diagnostics` 与 `git diff --check`。本轮未运行全工作区测试、游戏实机或控制器硬件验证。

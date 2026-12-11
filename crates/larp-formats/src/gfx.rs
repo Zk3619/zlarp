@@ -20,7 +20,9 @@ const REMOVE_OBJECT_2: u16 = 28;
 const DEFINE_SHAPE_3: u16 = 32;
 const DEFINE_SPRITE: u16 = 39;
 const EXPORT_ASSETS: u16 = 56;
+const IMPORT_ASSETS: u16 = 57;
 const PLACE_OBJECT_3: u16 = 70;
+const IMPORT_ASSETS_2: u16 = 71;
 const SYMBOL_CLASS: u16 = 76;
 const DO_ABC: u16 = 82;
 
@@ -217,6 +219,21 @@ fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
+}
+
+/// Character IDs in a counted asset-name table. `None` means an entry or
+/// its NUL-terminated name is incomplete.
+fn asset_table_ids(bytes: &[u8], count_at: usize) -> Option<Vec<u16>> {
+    let count = u16_at(bytes, count_at)?;
+    let mut at = count_at.checked_add(2)?;
+    let mut ids = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        ids.push(u16_at(bytes, at)?);
+        at = at.checked_add(2)?;
+        let name_len = bytes.get(at..)?.iter().position(|&byte| byte == 0)?;
+        at = at.checked_add(name_len)?.checked_add(1)?;
+    }
+    Some(ids)
 }
 
 /// The tags in `range` of `bytes`, up to and including the first end tag.
@@ -460,15 +477,13 @@ impl<'a> Movie<'a> {
                 ids.insert(id);
             } else if tag.code == EXPORT_ASSETS {
                 let body = self.bytes.get(tag.body.clone())?;
-                let count = u16_at(body, 0)?;
-                let mut at = 2usize;
-                for _ in 0..count {
-                    let id = u16_at(body, at)?;
-                    ids.insert(id);
-                    at += 2;
-                    let rel = body.get(at..)?.iter().position(|&b| b == 0)?;
-                    at += rel + 1;
-                }
+                ids.extend(asset_table_ids(body, 0)?);
+            } else if tag.code == IMPORT_ASSETS || tag.code == IMPORT_ASSETS_2 {
+                let body = self.bytes.get(tag.body.clone())?;
+                let url_len = body.iter().position(|&byte| byte == 0)?.checked_add(1)?;
+                let count_at =
+                    url_len.checked_add(if tag.code == IMPORT_ASSETS_2 { 2 } else { 0 })?;
+                ids.extend(asset_table_ids(body, count_at)?);
             }
         }
         if let Some(classes) = self.classes() {
@@ -536,7 +551,9 @@ impl<'a> Movie<'a> {
                 PLACE_OBJECT if body.len() >= 4 => {
                     placed.push((u16_at(body, 2)?, tag.code, body.to_vec()));
                 }
-                PLACE_OBJECT_2 if body.len() >= 5 && (*body.first()? & PLACE_NAMES_CHARACTER) != 0 => {
+                PLACE_OBJECT_2
+                    if body.len() >= 5 && (*body.first()? & PLACE_NAMES_CHARACTER) != 0 =>
+                {
                     placed.push((u16_at(body, 1)?, tag.code, body.to_vec()));
                 }
                 _ => {}
@@ -607,8 +624,7 @@ impl<'a> Movie<'a> {
                 push_long_tag(out, DEFINE_SPRITE, &sprite)?;
             }
             if has_symbol_class {
-                let class_names: Vec<&str> =
-                    extras.iter().map(|e| e.class_name.as_str()).collect();
+                let class_names: Vec<&str> = extras.iter().map(|e| e.class_name.as_str()).collect();
                 let abc_bytes = build_movieclip_abc(&class_names)?;
                 let mut do_abc_body = Vec::with_capacity(17 + abc_bytes.len());
                 do_abc_body.extend(abc_flags.to_le_bytes());
@@ -678,16 +694,16 @@ fn build_movieclip_abc(class_names: &[&str]) -> Option<Vec<u8>> {
         return None;
     }
     let mut strings: Vec<String> = vec![
-        String::new(),                  // 1: ""
-        "Object".to_owned(),            // 2
-        "flash.events".to_owned(),      // 3
-        "EventDispatcher".to_owned(),   // 4
-        "flash.display".to_owned(),     // 5
-        "DisplayObject".to_owned(),     // 6
-        "InteractiveObject".to_owned(), // 7
+        String::new(),                       // 1: ""
+        "Object".to_owned(),                 // 2
+        "flash.events".to_owned(),           // 3
+        "EventDispatcher".to_owned(),        // 4
+        "flash.display".to_owned(),          // 5
+        "DisplayObject".to_owned(),          // 6
+        "InteractiveObject".to_owned(),      // 7
         "DisplayObjectContainer".to_owned(), // 8
-        "Sprite".to_owned(),            // 9
-        "MovieClip".to_owned(),         // 10
+        "Sprite".to_owned(),                 // 9
+        "MovieClip".to_owned(),              // 10
     ];
     let mut namespaces: Vec<(u8, u32)> = vec![
         (0x16, 1), // 1: PackageNamespace("")
@@ -1061,9 +1077,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, Depth, END, Edge, Movie, PLACE_OBJECT_2,
-        PLACE_OBJECT_3, Placement, Point, REMOVE_OBJECT_2, SHOW_FRAME, SYMBOL_CLASS, ShapeBody,
-        Sprite, Tag, names_movie, shape, tags,
+        Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, Depth, END, Edge, IMPORT_ASSETS,
+        IMPORT_ASSETS_2, Movie, PLACE_OBJECT_2, PLACE_OBJECT_3, Placement, Point, REMOVE_OBJECT_2,
+        SHOW_FRAME, SYMBOL_CLASS, ShapeBody, Sprite, Tag, names_movie, shape, tags,
     };
 
     fn tag(code: u16, body: &[u8]) -> Vec<u8> {
@@ -1370,6 +1386,32 @@ mod tests {
     }
 
     #[test]
+    fn next_character_id_accounts_for_imported_assets_and_rejects_cut_tables() {
+        let import = [b"fonts.gfx\0".as_slice(), &[1, 0, 4, 0], b"$Font\0"].concat();
+        let import_2 = [
+            b"textures.gfx\0".as_slice(),
+            &[0, 0, 1, 0, 5, 0],
+            b"$Texture\0",
+        ]
+        .concat();
+        let complete = movie(&[
+            tag(IMPORT_ASSETS, &import),
+            tag(IMPORT_ASSETS_2, &import_2),
+            tag(END, &[]),
+        ]);
+        let cut = movie(&[
+            tag(IMPORT_ASSETS_2, &[b'x', 0, 0, 0, 1, 0, 6, 0]),
+            tag(END, &[]),
+        ]);
+
+        assert_eq!(
+            Movie::parse(&complete).unwrap().next_character_id(),
+            Some(6)
+        );
+        assert_eq!(Movie::parse(&cut).unwrap().next_character_id(), None);
+    }
+
+    #[test]
     fn a_clockwise_triangle_is_filled_with_style_zero() {
         let triangle = lines(point(0, 0), &[point(20, 0), point(0, 20), point(0, 0)]);
 
@@ -1507,11 +1549,33 @@ mod tests {
 
     #[test]
     fn replace_and_append_icons_adds_valid_sprites_and_classes() {
-        let s1 = shape(1, [0xFF; 4], &[lines(point(0, 0), &[point(20, 0), point(20, 20), point(0, 0)])]).unwrap();
-        let s2 = shape(2, [0, 0, 0, 0xFF], &[lines(point(2, 2), &[point(10, 2), point(10, 10), point(2, 2)])]).unwrap();
+        let s1 = shape(
+            1,
+            [0xFF; 4],
+            &[lines(
+                point(0, 0),
+                &[point(20, 0), point(20, 20), point(0, 0)],
+            )],
+        )
+        .unwrap();
+        let s2 = shape(
+            2,
+            [0, 0, 0, 0xFF],
+            &[lines(
+                point(2, 2),
+                &[point(10, 2), point(10, 10), point(2, 2)],
+            )],
+        )
+        .unwrap();
         let mut sprite_body = vec![10u8, 0, 1, 0];
-        sprite_body.extend(tag(PLACE_OBJECT_2, &[super::PLACE_NAMES_CHARACTER, 1, 0, 1, 0]));
-        sprite_body.extend(tag(PLACE_OBJECT_2, &[super::PLACE_NAMES_CHARACTER, 2, 0, 2, 0]));
+        sprite_body.extend(tag(
+            PLACE_OBJECT_2,
+            &[super::PLACE_NAMES_CHARACTER, 1, 0, 1, 0],
+        ));
+        sprite_body.extend(tag(
+            PLACE_OBJECT_2,
+            &[super::PLACE_NAMES_CHARACTER, 2, 0, 2, 0],
+        ));
         sprite_body.extend(tag(SHOW_FRAME, &[]));
         sprite_body.extend(tag(END, &[]));
         let mut sym = vec![1u8, 0, 10, 0];
@@ -1529,14 +1593,27 @@ mod tests {
         let extra = super::ExtraIcon {
             sprite_id: 13,
             class_name: "platform_xbsx.input_icons.Main_Button_100".to_owned(),
-            back: shape(11, [0xFF; 4], &[lines(point(0, 0), &[point(20, 0), point(20, 20), point(0, 0)])]).unwrap(),
+            back: shape(
+                11,
+                [0xFF; 4],
+                &[lines(
+                    point(0, 0),
+                    &[point(20, 0), point(20, 20), point(0, 0)],
+                )],
+            )
+            .unwrap(),
             front: shape(12, [0, 0, 0, 0xFF], &[]).unwrap(),
         };
-        let out = parsed.replace_and_append_icons(&[s1], 10, &[extra]).unwrap();
+        let out = parsed
+            .replace_and_append_icons(&[s1], 10, &[extra])
+            .unwrap();
         let reparsed = Movie::parse(&out).unwrap();
         let classes = reparsed.classes().unwrap();
         assert_eq!(classes.len(), 2);
-        assert_eq!(classes[1], (13, b"platform_xbsx.input_icons.Main_Button_100".as_slice()));
+        assert_eq!(
+            classes[1],
+            (13, b"platform_xbsx.input_icons.Main_Button_100".as_slice())
+        );
         let sprites = reparsed.sprites().unwrap();
         assert_eq!(sprites.len(), 2);
         assert_eq!(sprites[1].id, 13);
@@ -1544,9 +1621,20 @@ mod tests {
         let (abc_count, abc_info) = reparsed.do_abc_info();
         assert_eq!(abc_count, 1);
         let (flags, name, minor, major) = abc_info.unwrap();
-        assert_eq!((flags, name.as_str(), minor, major), (1, "larp_palette", 16, 46));
-        let abc_pos = reparsed.tags.iter().position(|t| t.code == super::DO_ABC).unwrap();
-        let sym_pos = reparsed.tags.iter().position(|t| t.code == SYMBOL_CLASS).unwrap();
+        assert_eq!(
+            (flags, name.as_str(), minor, major),
+            (1, "larp_palette", 16, 46)
+        );
+        let abc_pos = reparsed
+            .tags
+            .iter()
+            .position(|t| t.code == super::DO_ABC)
+            .unwrap();
+        let sym_pos = reparsed
+            .tags
+            .iter()
+            .position(|t| t.code == SYMBOL_CLASS)
+            .unwrap();
         assert!(abc_pos < sym_pos, "DoABC must precede SymbolClass");
     }
 
@@ -1652,16 +1740,42 @@ mod tests {
             assert_eq!(read_u30(&abc, &mut at), 0);
             assert_eq!(read_u30(&abc, &mut at), 0);
         }
-        assert_eq!(at, abc.len(), "entire ABC stream must parse cleanly with zero leftover bytes");
+        assert_eq!(
+            at,
+            abc.len(),
+            "entire ABC stream must parse cleanly with zero leftover bytes"
+        );
     }
 
     #[test]
     fn next_character_id_accounts_for_non_shape_definitions_and_rejects_collisions() {
-        let s1 = shape(1, [0xFF; 4], &[lines(point(0, 0), &[point(20, 0), point(20, 20), point(0, 0)])]).unwrap();
-        let s2 = shape(2, [0, 0, 0, 0xFF], &[lines(point(2, 2), &[point(10, 2), point(10, 10), point(2, 2)])]).unwrap();
+        let s1 = shape(
+            1,
+            [0xFF; 4],
+            &[lines(
+                point(0, 0),
+                &[point(20, 0), point(20, 20), point(0, 0)],
+            )],
+        )
+        .unwrap();
+        let s2 = shape(
+            2,
+            [0, 0, 0, 0xFF],
+            &[lines(
+                point(2, 2),
+                &[point(10, 2), point(10, 10), point(2, 2)],
+            )],
+        )
+        .unwrap();
         let mut sprite_body = vec![10u8, 0, 1, 0];
-        sprite_body.extend(tag(PLACE_OBJECT_2, &[super::PLACE_NAMES_CHARACTER, 1, 0, 1, 0]));
-        sprite_body.extend(tag(PLACE_OBJECT_2, &[super::PLACE_NAMES_CHARACTER, 2, 0, 2, 0]));
+        sprite_body.extend(tag(
+            PLACE_OBJECT_2,
+            &[super::PLACE_NAMES_CHARACTER, 1, 0, 1, 0],
+        ));
+        sprite_body.extend(tag(
+            PLACE_OBJECT_2,
+            &[super::PLACE_NAMES_CHARACTER, 2, 0, 2, 0],
+        ));
         sprite_body.extend(tag(SHOW_FRAME, &[]));
         sprite_body.extend(tag(END, &[]));
         // Non-shape definitions (DefineBitsLossless2 = 36, DefineFont3 = 75) holding higher IDs 31 and 42.
@@ -1685,16 +1799,42 @@ mod tests {
             back: shape(43, [0xFF; 4], &[]).unwrap(),
             front: shape(44, [0, 0, 0, 0xFF], &[]).unwrap(),
         };
-        assert!(parsed.replace_and_append_icons(&[s1], 10, &[colliding]).is_none());
+        assert!(
+            parsed
+                .replace_and_append_icons(&[s1], 10, &[colliding])
+                .is_none()
+        );
     }
 
     #[test]
     fn next_character_id_returns_none_when_u16_max_is_occupied() {
-        let s1 = shape(1, [0xFF; 4], &[lines(point(0, 0), &[point(20, 0), point(20, 20), point(0, 0)])]).unwrap();
-        let s2 = shape(2, [0, 0, 0, 0xFF], &[lines(point(2, 2), &[point(10, 2), point(10, 10), point(2, 2)])]).unwrap();
+        let s1 = shape(
+            1,
+            [0xFF; 4],
+            &[lines(
+                point(0, 0),
+                &[point(20, 0), point(20, 20), point(0, 0)],
+            )],
+        )
+        .unwrap();
+        let s2 = shape(
+            2,
+            [0, 0, 0, 0xFF],
+            &[lines(
+                point(2, 2),
+                &[point(10, 2), point(10, 10), point(2, 2)],
+            )],
+        )
+        .unwrap();
         let mut sprite_body = vec![10u8, 0, 1, 0];
-        sprite_body.extend(tag(PLACE_OBJECT_2, &[super::PLACE_NAMES_CHARACTER, 1, 0, 1, 0]));
-        sprite_body.extend(tag(PLACE_OBJECT_2, &[super::PLACE_NAMES_CHARACTER, 2, 0, 2, 0]));
+        sprite_body.extend(tag(
+            PLACE_OBJECT_2,
+            &[super::PLACE_NAMES_CHARACTER, 1, 0, 1, 0],
+        ));
+        sprite_body.extend(tag(
+            PLACE_OBJECT_2,
+            &[super::PLACE_NAMES_CHARACTER, 2, 0, 2, 0],
+        ));
         sprite_body.extend(tag(SHOW_FRAME, &[]));
         sprite_body.extend(tag(END, &[]));
         // DefineBinaryData (87) holding u16::MAX (65535).
@@ -1715,6 +1855,10 @@ mod tests {
             back: shape(65533, [0xFF; 4], &[]).unwrap(),
             front: shape(65534, [0, 0, 0, 0xFF], &[]).unwrap(),
         };
-        assert!(parsed.replace_and_append_icons(&[s1], 10, &[reusing_max]).is_none());
+        assert!(
+            parsed
+                .replace_and_append_icons(&[s1], 10, &[reusing_max])
+                .is_none()
+        );
     }
 }

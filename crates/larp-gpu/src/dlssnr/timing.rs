@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use crate::host::transition;
 
 const SLOTS: usize = 4;
+const DELTA_SAMPLE_INTERVAL: usize = 30;
 /// 4 timestamps per slot: [total_start, eval_start, eval_end, total_end].
 const QUERIES_PER_SLOT: u32 = 4;
 const TOTAL_QUERIES: u32 = SLOTS as u32 * QUERIES_PER_SLOT;
@@ -48,6 +49,7 @@ pub(crate) struct GpuTimer {
     freq: f64,
     next: usize,
     ready: [bool; SLOTS],
+    delta_ready: [bool; SLOTS],
     ema_eval: Option<f32>,
     ema_total: Option<f32>,
     ema_delta: Option<f32>,
@@ -133,6 +135,7 @@ impl GpuTimer {
             freq: freq as f64,
             next: 0,
             ready: [false; SLOTS],
+            delta_ready: [false; SLOTS],
             ema_eval: None,
             ema_total: None,
             ema_delta: None,
@@ -144,9 +147,10 @@ impl GpuTimer {
     }
 
     /// Reads the oldest slot (`SLOTS` frames behind — already finished on GPU)
-    /// and returns the slot index to write for the current frame.
-    pub(crate) fn begin(&mut self, list: &ID3D12GraphicsCommandList) -> usize {
+    /// and returns the slot index and whether to collect a pixel-delta sample.
+    pub(crate) fn begin(&mut self, list: &ID3D12GraphicsCommandList) -> (usize, bool) {
         let slot = self.next % SLOTS;
+        let measure_delta = should_sample_delta(self.next);
         self.next = self.next.wrapping_add(1);
         if self.ready[slot] {
             self.harvest(slot);
@@ -154,7 +158,7 @@ impl GpuTimer {
         let base = slot as u32 * QUERIES_PER_SLOT;
         // SAFETY: open direct command list and valid query index.
         unsafe { list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, base) };
-        slot
+        (slot, measure_delta)
     }
 
     pub(crate) fn mark_eval_start(&self, list: &ID3D12GraphicsCommandList, slot: usize) {
@@ -169,27 +173,34 @@ impl GpuTimer {
         unsafe { list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, base + 2) };
     }
 
-    pub(crate) fn end(&mut self, list: &ID3D12GraphicsCommandList, slot: usize) {
+    pub(crate) fn end(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        slot: usize,
+        measure_delta: bool,
+    ) {
         let base = slot as u32 * QUERIES_PER_SLOT;
         // SAFETY: open direct command list, valid query indices, and valid buffer offsets.
         unsafe {
-            list.ResourceBarrier(&[transition(
-                &self.delta_uav,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            )]);
-            list.CopyBufferRegion(
-                &self.delta_readback,
-                slot as u64 * DELTA_BYTES,
-                &self.delta_uav,
-                0,
-                DELTA_BYTES,
-            );
-            list.ResourceBarrier(&[transition(
-                &self.delta_uav,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            )]);
+            if measure_delta {
+                list.ResourceBarrier(&[transition(
+                    &self.delta_uav,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
+                list.CopyBufferRegion(
+                    &self.delta_readback,
+                    slot as u64 * DELTA_BYTES,
+                    &self.delta_uav,
+                    0,
+                    DELTA_BYTES,
+                );
+                list.ResourceBarrier(&[transition(
+                    &self.delta_uav,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                )]);
+            }
             list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, base + 3);
             list.ResolveQueryData(
                 &self.heap,
@@ -201,6 +212,7 @@ impl GpuTimer {
             );
         }
         self.ready[slot] = true;
+        self.delta_ready[slot] = measure_delta;
     }
 
     fn harvest(&mut self, slot: usize) {
@@ -246,6 +258,10 @@ impl GpuTimer {
             }
         }
 
+        if !self.delta_ready[slot] {
+            return;
+        }
+
         let d_start = slot * DELTA_BYTES as usize;
         let d_end = d_start + DELTA_BYTES as usize;
         let d_range = D3D12_RANGE {
@@ -272,5 +288,23 @@ impl GpuTimer {
                 }
             }
         }
+    }
+}
+
+fn should_sample_delta(frame: usize) -> bool {
+    frame % DELTA_SAMPLE_INTERVAL == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_sample_delta;
+
+    #[test]
+    fn delta_sampling_is_sparse_and_starts_immediately() {
+        assert!(should_sample_delta(0));
+        assert!(!should_sample_delta(1));
+        assert!(!should_sample_delta(29));
+        assert!(should_sample_delta(30));
+        assert!(should_sample_delta(60));
     }
 }

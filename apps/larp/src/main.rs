@@ -7,6 +7,8 @@ mod advisor;
 mod agility;
 mod census;
 mod copyback;
+mod fgtools;
+mod frame_reset;
 mod header;
 mod heap_events;
 mod hooks;
@@ -18,15 +20,17 @@ mod mods;
 #[cfg(windows)]
 mod nvprofile;
 mod pieces;
+mod recommend;
 mod resolution;
-mod frame_reset;
 mod run;
 mod shader;
+mod sixm;
+mod sixm_draw;
 mod subrender;
-mod tintfix;
-mod weather;
 mod timing;
+mod tintfix;
 mod translate;
+mod weather;
 mod ziplogs;
 
 use std::path::PathBuf;
@@ -152,6 +156,12 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
+    /// Review hardware-based recommendations; writes only with --apply.
+    Recommend {
+        exe: Option<PathBuf>,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
     ZipLogs,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
@@ -198,12 +208,12 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
 }
 
 fn main() -> Result<()> {
+    let cli = Cli::parse();
+    larp_core::i18n::initialize(cli.lang.as_deref());
     agility::choose();
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
-    let cli = Cli::parse();
-    larp_core::i18n::initialize(cli.lang.as_deref());
     match cli.command {
         Command::Inspect {
             file,
@@ -233,7 +243,13 @@ fn main() -> Result<()> {
             if let Some(n) = view_limit_from_env(std::env::var("LARP_VIEW_LIMIT").ok().as_deref()) {
                 larp_hle::translate_as_host(n);
             }
-            translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
+            translate::run(
+                paths,
+                validate,
+                pipelines,
+                list,
+                jobs.map(std::num::NonZeroUsize::get),
+            )
         }
         Command::Run {
             exe,
@@ -246,7 +262,15 @@ fn main() -> Result<()> {
             title_args,
         } => {
             // The log's first lines: which larp this is and what it runs on.
-            header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
+            header::print(&run_options(
+                unimplemented,
+                strict,
+                execute,
+                console,
+                stream_budget,
+                card_budget,
+                title_args.len(),
+            ));
             // Save the real executable path, then apply the mod alias before
             // querying the driver. Loading `nvapi64.dll` can pull in a
             // `winmm.dll` proxy beside larp.exe as its own dependency.
@@ -279,6 +303,13 @@ fn main() -> Result<()> {
                 &title_args,
             )
         }
+        Command::Recommend { exe, apply } => {
+            #[cfg(windows)]
+            let heap = nvprofile::startup_heap(nvprofile::own_path()).map(|(mb, _)| mb);
+            #[cfg(not(windows))]
+            let heap = None;
+            recommend::run(exe.as_deref(), apply, heap)
+        }
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
         #[cfg(windows)]
@@ -297,7 +328,7 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_budget_mb, Cli};
+    use super::{Cli, parse_budget_mb};
     use clap::Parser;
 
     #[test]
@@ -317,16 +348,18 @@ mod tests {
                 assert!(parsed.is_err(), "{option} {value} should be rejected");
             }
         }
-        assert!(Cli::try_parse_from([
-            "larp",
-            "run",
-            "game.exe",
-            "--stream-budget",
-            "1048576",
-            "--card-budget",
-            "1"
-        ])
-        .is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "larp",
+                "run",
+                "game.exe",
+                "--stream-budget",
+                "1048576",
+                "--card-budget",
+                "1"
+            ])
+            .is_ok()
+        );
     }
 
     #[cfg(windows)]
@@ -397,7 +430,15 @@ fn run_options(
 #[test]
 fn run_options_are_said_without_the_titles_path() {
     assert_eq!(
-        run_options(Unimplemented::Trap, false, true, Some(Console::SeriesS), None, Some(6144), 0),
+        run_options(
+            Unimplemented::Trap,
+            false,
+            true,
+            Some(Console::SeriesS),
+            None,
+            Some(6144),
+            0
+        ),
         "--console series-s --execute --card-budget 6144"
     );
     assert_eq!(
@@ -436,7 +477,10 @@ fn show_config() -> Result<()> {
 #[test]
 fn translate_requires_a_positive_worker_count() {
     let zero = Cli::try_parse_from(["larp", "translate", "--jobs", "0"]);
-    assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
+    assert_eq!(
+        zero.err().unwrap().kind(),
+        clap::error::ErrorKind::ValueValidation
+    );
     assert!(Cli::try_parse_from(["larp", "translate", "--jobs", "1"]).is_ok());
     assert!(Cli::try_parse_from(["larp", "translate"]).is_ok());
 }
@@ -446,7 +490,11 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     use anyhow::Context;
 
     let paths = if paths.is_empty() {
-        vec![larp_core::Config::load()?.game_dir.context("no paths given and LARP_GAME_DIR is not set")?]
+        vec![
+            larp_core::Config::load()?
+                .game_dir
+                .context("no paths given and LARP_GAME_DIR is not set")?,
+        ]
     } else {
         paths
     };

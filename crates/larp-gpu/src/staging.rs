@@ -76,7 +76,8 @@ impl Usage {
     }
 
     fn expired(&mut self, finished: u64, now: u64) -> bool {
-        self.reusable(finished) && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= IDLE_MS
+        self.reusable(finished)
+            && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= IDLE_MS
     }
 }
 
@@ -101,7 +102,12 @@ impl Staging {
     /// No arenas yet. `name`: what its arenas are called on the host;
     /// `made`: told of each upload buffer made (whether an arena, bytes).
     pub(crate) const fn new(name: &'static str, made: fn(bool, u64)) -> Staging {
-        Staging { arenas: Vec::new(), current: None, name, made }
+        Staging {
+            arenas: Vec::new(),
+            current: None,
+            name,
+            made,
+        }
     }
 
     /// Upload memory for `len` bytes: from an arena, or a buffer of its own
@@ -110,7 +116,12 @@ impl Staging {
     /// lock let go and cuts from with [`Staging::cut_with`].
     pub(crate) fn cut(&mut self, len: u64) -> Result<Piece, Want> {
         let (name, made) = (self.name, self.made);
-        let want = |own| Want { len, own, name, made };
+        let want = |own| Want {
+            len,
+            own,
+            name,
+            made,
+        };
         if len > ARENA_PIECE_MOST {
             return Err(want(true));
         }
@@ -143,13 +154,27 @@ impl Staging {
             if made.len < len {
                 return Err(made);
             }
-            return Ok(Piece { buffer: made.buffer, offset: 0, data: made.data, arena: None });
+            return Ok(Piece {
+                buffer: made.buffer,
+                offset: 0,
+                data: made.data,
+                arena: None,
+            });
         }
         if len > ARENA_PIECE_MOST {
             return Err(made);
         }
-        let arena = Some(Arena { buffer: made.buffer, data: made.data, used: 0, usage: Usage::default() });
-        let i = self.arenas.iter().position(Option::is_none).unwrap_or(self.arenas.len());
+        let arena = Some(Arena {
+            buffer: made.buffer,
+            data: made.data,
+            used: 0,
+            usage: Usage::default(),
+        });
+        let i = self
+            .arenas
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.arenas.len());
         if i == self.arenas.len() {
             self.arenas.push(arena);
         } else {
@@ -177,7 +202,8 @@ impl Staging {
     }
 
     fn has_room(&self, piece: u64) -> bool {
-        self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= ARENA)
+        self.current
+            .is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= ARENA)
     }
 
     /// A piece of `piece` bytes (on 16) from the current arena, which has
@@ -190,7 +216,12 @@ impl Staging {
         a.usage.waiting += 1;
         a.usage.idle_since = None;
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
-        Piece { buffer: a.buffer.clone(), offset: at, data: unsafe { a.data.add(at as usize) }, arena: Some(i) }
+        Piece {
+            buffer: a.buffer.clone(),
+            offset: at,
+            data: unsafe { a.data.add(at as usize) },
+            arena: Some(i),
+        }
     }
 
     /// A piece cut from arena `arena` (a [`Piece`]'s) is taken by
@@ -210,7 +241,11 @@ impl Staging {
     pub(crate) fn trim(&mut self, finished: u64, now: u64) -> Vec<Arc<ID3D12Resource>> {
         let mut released = Vec::new();
         for (i, slot) in self.arenas.iter_mut().enumerate() {
-            if Some(i) != self.current && slot.as_mut().is_some_and(|a| a.usage.expired(finished, now)) {
+            if Some(i) != self.current
+                && slot
+                    .as_mut()
+                    .is_some_and(|a| a.usage.expired(finished, now))
+            {
                 released.push(slot.take().unwrap().buffer);
             }
         }
@@ -241,7 +276,12 @@ impl Want {
         (self.made)(!self.own, bytes);
         // Allocate the shared ownership header here too, outside the user's
         // lock. Cuts only clone this handle; no per-piece heap allocation.
-        Some(Made { buffer: Arc::new(buffer), data, own: self.own, len: bytes })
+        Some(Made {
+            buffer: Arc::new(buffer),
+            data,
+            own: self.own,
+            len: bytes,
+        })
     }
 }
 
@@ -270,22 +310,42 @@ mod tests {
             }
         }
         let mut staging = Staging::new("reference counting regression", |_, _| {});
-        let made = Want { len: 92, own: false, name: "reference counting regression", made: |_, _| {} }.make().unwrap();
+        let made = Want {
+            len: 92,
+            own: false,
+            name: "reference counting regression",
+            made: |_, _| {},
+        }
+        .make()
+        .unwrap();
         let first = staging.cut_with(92, made).ok().unwrap();
         let before = references(&first.buffer);
         let pieces: Vec<_> = (0..512).map(|_| staging.cut(92).ok().unwrap()).collect();
         assert_eq!(pieces[0].offset, 96);
         assert_eq!(pieces[511].offset, 512 * 96);
         let while_queued = references(&first.buffer);
-        for piece in &pieces { staging.taken(piece.arena, 7); }
+        for piece in &pieces {
+            staging.taken(piece.arena, 7);
+        }
         drop(pieces);
-        assert_eq!(references(&first.buffer), before, "cuts must not leak COM references");
-        assert_eq!(while_queued, before, "512 small uploads must share ownership without 512 driver AddRef calls");
+        assert_eq!(
+            references(&first.buffer),
+            before,
+            "cuts must not leak COM references"
+        );
+        assert_eq!(
+            while_queued, before,
+            "512 small uploads must share ownership without 512 driver AddRef calls"
+        );
     }
 
     #[test]
     fn a_spare_waits_for_every_piece_and_its_last_submission() {
-        let mut usage = Usage { waiting: 1, sent_in: 12, idle_since: None };
+        let mut usage = Usage {
+            waiting: 1,
+            sent_in: 12,
+            idle_since: None,
+        };
         assert!(!usage.expired(12, 0));
         assert!(!usage.expired(12, IDLE_MS));
         usage.waiting = 0;
@@ -301,7 +361,16 @@ mod tests {
     #[ignore = "requires D3D12 upload buffers"]
     fn trimming_a_spare_preserves_the_indices_of_queued_uploads() {
         let mut staging = Staging::new("test upload", |_, _| {});
-        let make = || Want { len: ARENA_PIECE_MOST, own: false, name: "test upload", made: |_, _| {} }.make().unwrap();
+        let make = || {
+            Want {
+                len: ARENA_PIECE_MOST,
+                own: false,
+                name: "test upload",
+                made: |_, _| {},
+            }
+            .make()
+            .unwrap()
+        };
         let first = staging.cut_with(ARENA_PIECE_MOST, make()).ok().unwrap();
         for _ in 1..ARENA / ARENA_PIECE_MOST {
             let piece = staging.cut(ARENA_PIECE_MOST).ok().unwrap();

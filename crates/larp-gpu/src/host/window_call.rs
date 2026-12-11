@@ -81,27 +81,43 @@ pub(super) fn post_present<T: Send + 'static>(
 ) -> windows::core::Result<Pending<T>> {
     type Token = (usize, usize);
     static WORKER: OnceLock<Result<mpsc::SyncSender<Token>, std::io::Error>> = OnceLock::new();
-    let sender = WORKER.get_or_init(|| {
-        // One executing and at most one queued job, including during window
-        // replacement. Idle workers sleep in recv; no polling or per-frame threads.
-        let (send, receive) = mpsc::sync_channel::<Token>(1);
-        std::thread::Builder::new().name("larp-present".into()).spawn(move || {
-            while let Ok((window, id)) = receive.recv() {
-                execute(HWND(window as *mut _), id);
-            }
-        }).map(|_| send)
-    }).as_ref().map_err(|error| windows::core::Error::new(
-        windows::Win32::Foundation::E_FAIL, format!("present worker: {error}"),
-    ))?;
+    let sender = WORKER
+        .get_or_init(|| {
+            // One executing and at most one queued job, including during window
+            // replacement. Idle workers sleep in recv; no polling or per-frame threads.
+            let (send, receive) = mpsc::sync_channel::<Token>(1);
+            std::thread::Builder::new()
+                .name("larp-present".into())
+                .spawn(move || {
+                    while let Ok((window, id)) = receive.recv() {
+                        execute(HWND(window as *mut _), id);
+                    }
+                })
+                .map(|_| send)
+        })
+        .as_ref()
+        .map_err(|error| {
+            windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                format!("present worker: {error}"),
+            )
+        })?;
     let pending = register(hwnd, run);
-    sender.try_send((hwnd.0 as usize, pending.id)).map_err(|error| windows::core::Error::new(
-        windows::Win32::Foundation::E_FAIL, format!("present queue: {error}"),
-    ))?;
+    sender
+        .try_send((hwnd.0 as usize, pending.id))
+        .map_err(|error| {
+            windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                format!("present queue: {error}"),
+            )
+        })?;
     Ok(pending)
 }
 
 pub(super) fn handle(hwnd: HWND, message: u32, id: usize) -> bool {
-    if message != MESSAGE { return false; }
+    if message != MESSAGE {
+        return false;
+    }
     execute(hwnd, id);
     true
 }
@@ -239,26 +255,39 @@ mod tests {
                         let worker = GetCurrentThreadId();
                         started.send(worker).unwrap();
                         let sent = SendMessageTimeoutW(
-                            HWND(address as *mut _), WM_NULL, WPARAM(0), LPARAM(0),
-                            SMTO_BLOCK | SMTO_ABORTIFHUNG, 1000, None,
+                            HWND(address as *mut _),
+                            WM_NULL,
+                            WPARAM(0),
+                            LPARAM(0),
+                            SMTO_BLOCK | SMTO_ABORTIFHUNG,
+                            1000,
+                            None,
                         );
                         notified.send(sent.0 != 0).unwrap();
                         gpu_ready.recv_timeout(Duration::from_secs(2)).unwrap();
                         worker
-                    }).unwrap();
+                    })
+                    .unwrap();
                     returned.send(pending).unwrap();
                 });
-                let pending = render_returned.recv_timeout(Duration::from_secs(2)).unwrap();
+                let pending = render_returned
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
                 render.join().unwrap();
                 // No owner message pumping: the old owner-dispatched Present
                 // cannot even start here; a dedicated executor must start.
-                let present_thread = present_started.recv_timeout(Duration::from_millis(200)).unwrap();
+                let present_thread = present_started
+                    .recv_timeout(Duration::from_millis(200))
+                    .unwrap();
                 assert_ne!(present_thread, owner);
                 let deadline = std::time::Instant::now() + Duration::from_secs(1);
                 loop {
                     // PeekMessage also dispatches cross-thread SendMessage.
                     let _ = PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_NOREMOVE);
-                    if let Ok(sent) = notification_done.try_recv() { assert!(sent); break; }
+                    if let Ok(sent) = notification_done.try_recv() {
+                        assert!(sent);
+                        break;
+                    }
                     assert!(std::time::Instant::now() < deadline);
                     std::thread::yield_now();
                 }
@@ -273,7 +302,10 @@ mod tests {
                 release.send(()).unwrap();
                 let deadline = std::time::Instant::now() + Duration::from_secs(1);
                 loop {
-                    if let Some(thread) = pending.poll().unwrap() { assert_eq!(thread, present_thread); break; }
+                    if let Some(thread) = pending.poll().unwrap() {
+                        assert_eq!(thread, present_thread);
+                        break;
+                    }
                     assert!(std::time::Instant::now() < deadline);
                     std::thread::yield_now();
                 }

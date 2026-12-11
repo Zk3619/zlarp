@@ -29,7 +29,11 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
     // has not started yet.
     match unsafe {
         larp_loader::detour(
-            base + f.rva, f.entry, f.rip_relative, fence_wait_detour as *const () as usize, &FENCE_WAIT_ORIG,
+            base + f.rva,
+            f.entry,
+            f.rip_relative,
+            fence_wait_detour as *const () as usize,
+            &FENCE_WAIT_ORIG,
         )
     } {
         Ok(()) => tracing::info!("hook: installed title fence wait"),
@@ -47,12 +51,18 @@ fn fence_reached(observed: u64, expected: u64) -> bool {
     observed.wrapping_sub(expected) & 0x0080_0000_0000_0000 == 0
 }
 
-extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *const FenceDesc, mode: u8) {
+extern "system" fn fence_wait_detour(
+    obj: *const c_void,
+    expected: u64,
+    desc: *const FenceDesc,
+    mode: u8,
+) {
     let fallback = || {
         FALLBACKS.fetch_add(1, Ordering::Relaxed);
         type Original = extern "system" fn(*const c_void, u64, *const FenceDesc, u8);
         // SAFETY: the installed detour saved the original with this ABI.
-        let original: Original = unsafe { std::mem::transmute(FENCE_WAIT_ORIG.load(Ordering::Acquire)) };
+        let original: Original =
+            unsafe { std::mem::transmute(FENCE_WAIT_ORIG.load(Ordering::Acquire)) };
         original(obj, expected, desc, mode);
     };
     if obj.is_null() || desc.is_null() {
@@ -96,7 +106,9 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
     }
     loop {
         // SAFETY: `addr` is an aligned live fence qword and `observed` is a local u64.
-        let woken = unsafe { larp_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, 1) };
+        let woken = unsafe {
+            larp_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, 1)
+        };
         observed = value.load(Ordering::Acquire);
         if observed == u64::MAX {
             return fallback();
@@ -250,7 +262,9 @@ pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
 /// default endpoint and fall back to a working spatial render endpoint.
 /// Call before the title runs.
 pub fn spatial_audio_init(blake3_hex: &str, base: usize) {
-    let Some(spec) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.spatial_audio_init.as_ref()) else {
+    let Some(spec) =
+        larp_game::hooks::hooks(blake3_hex).and_then(|h| h.spatial_audio_init.as_ref())
+    else {
         tracing::debug!("hook: none for this build (spatial audio fallback)");
         return;
     };
@@ -282,7 +296,12 @@ pub(crate) fn ui_pool_bytes_for_layout(legacy: (u32, u32), output: (u32, u32)) -
 }
 
 fn checked_ui_pool_bytes(legacy: (u32, u32), output: (u32, u32)) -> Option<u32> {
-    if [legacy.0, legacy.1, output.0, output.1].iter().any(|&v| v == 0 || v > 16384) { return None; }
+    if [legacy.0, legacy.1, output.0, output.1]
+        .iter()
+        .any(|&v| v == 0 || v > 16384)
+    {
+        return None;
+    }
     let surface_64k = |(width, height): (u32, u32)| -> u64 {
         u64::from(width.div_ceil(128)) * u64::from(height.div_ceil(128)) * 65_536
     };
@@ -292,16 +311,35 @@ fn checked_ui_pool_bytes(legacy: (u32, u32), output: (u32, u32)) -> Option<u32> 
 
 /// Adjust only the verified allocator immediate on the supported build.
 /// Stock output needs no patch; unknown builds are left untouched.
-pub unsafe fn ui_pool_for_resolution(hash: &str, base: usize, series_s: bool, output: (u32, u32)) -> anyhow::Result<()> {
-    if hash != RETAIL_BUILD || output == if series_s { (1920, 1080) } else { (3840, 2160) } { return Ok(()); }
-    let bytes = checked_ui_pool_bytes((3840, 2160), output).ok_or_else(|| anyhow::anyhow!("unsupported UI pool dimensions"))?;
-    let (offset, stock) = if series_s { (0x0247_ad45, [0xb8, 0, 0, 0x20, 5]) } else { (0x0247_ad4a, [0xb9, 0, 0, 0, 4]) };
+pub unsafe fn ui_pool_for_resolution(
+    hash: &str,
+    base: usize,
+    series_s: bool,
+    output: (u32, u32),
+) -> anyhow::Result<()> {
+    if hash != RETAIL_BUILD || output == if series_s { (1920, 1080) } else { (3840, 2160) } {
+        return Ok(());
+    }
+    let bytes = checked_ui_pool_bytes((3840, 2160), output)
+        .ok_or_else(|| anyhow::anyhow!("unsupported UI pool dimensions"))?;
+    let (offset, stock) = if series_s {
+        (0x0247_ad45, [0xb8, 0, 0, 0x20, 5])
+    } else {
+        (0x0247_ad4a, [0xb9, 0, 0, 0, 4])
+    };
     let mut replacement = stock;
     replacement[1..].copy_from_slice(&bytes.to_le_bytes());
     // SAFETY: the caller supplies the mapped retail image, before title threads start;
     // patch verifies every original instruction byte before writing.
-    unsafe { larp_loader::patch(base + offset, &stock, &replacement)?; }
-    println!("resolution     UI pool {} MiB for {}x{}", bytes >> 20, output.0, output.1);
+    unsafe {
+        larp_loader::patch(base + offset, &stock, &replacement)?;
+    }
+    println!(
+        "resolution     UI pool {} MiB for {}x{}",
+        bytes >> 20,
+        output.0,
+        output.1
+    );
     Ok(())
 }
 
@@ -394,8 +432,12 @@ pub unsafe fn ultrawide_output(
         hash == RETAIL_BUILD,
         "unsupported build for native ultrawide output"
     );
-    anyhow::ensure!(matches!(output, (3440 | 5120, 1440)), "unsupported native ultrawide dimensions");
-    let pool_bytes = checked_ui_pool_bytes(legacy, output).ok_or_else(|| anyhow::anyhow!("unsupported UI pool dimensions"))?;
+    anyhow::ensure!(
+        matches!(output, (3440 | 5120, 1440)),
+        "unsupported native ultrawide dimensions"
+    );
+    let pool_bytes = checked_ui_pool_bytes(legacy, output)
+        .ok_or_else(|| anyhow::anyhow!("unsupported UI pool dimensions"))?;
     let mode = base + 0x0615_c100;
     let scale = base + 0x028f_1e7e;
     let (pool, stock_pool) = if series_s {
@@ -434,7 +476,10 @@ pub unsafe fn ultrawide_output(
             "unexpected settings padding"
         );
         if crate::hud_virtual::pool_address().is_some() {
-            anyhow::ensure!(((base + 0x0247_af2b) as *const [u8; 2]).read_unaligned() == [0x76, 0x01], "unexpected UI pool size check");
+            anyhow::ensure!(
+                ((base + 0x0247_af2b) as *const [u8; 2]).read_unaligned() == [0x76, 0x01],
+                "unexpected UI pool size check"
+            );
         }
         let mut new_mode = stock_mode;
         new_mode[..4].copy_from_slice(&output.0.to_le_bytes());
@@ -455,9 +500,8 @@ pub unsafe fn ultrawide_output(
 
             // SAFETY: the aligned writable word belongs to our HUD storage;
             // the stub is installed before title threads start.
-            (address as *mut std::sync::atomic::AtomicU32).write(
-                std::sync::atomic::AtomicU32::new(pool_bytes),
-            );
+            (address as *mut std::sync::atomic::AtomicU32)
+                .write(std::sync::atomic::AtomicU32::new(pool_bytes));
             larp_loader::call_stub(pool, &stock_pool, &ui_pool_load_stub(address))?;
             larp_loader::patch(check, &stock_check, &oversized_ok)?;
         } else {
@@ -483,8 +527,13 @@ mod ui_pool_tests {
         assert!(super::checked_ui_pool_bytes((16384, 16384), (16384, 16384)).is_none());
         assert!(super::checked_ui_pool_bytes((3840, 2160), (16384, 16384)).is_some());
         // Unknown hashes must return before dereferencing the image address.
-        assert!(unsafe { super::ultrawide_output("unknown", 0, false, (5120,1440), (3840,2160)) }.is_err());
-        assert!(unsafe { super::ui_pool_for_resolution("unknown", 0, false, (2560,1440)) }.is_ok());
+        assert!(
+            unsafe { super::ultrawide_output("unknown", 0, false, (5120, 1440), (3840, 2160)) }
+                .is_err()
+        );
+        assert!(
+            unsafe { super::ui_pool_for_resolution("unknown", 0, false, (2560, 1440)) }.is_ok()
+        );
     }
 
     #[test]
@@ -532,8 +581,22 @@ mod ui_pool_tests {
 /// 2 MiB pages.
 const WC_HEAP: u64 = 0xF000_0000;
 /// The alias pool's pages given to the title in place of the console's
-/// (2 GiB): the title turns the count into bytes in 32 bits.
-const ALIAS_PAGES: u32 = 0x8000;
+/// (just under 4 GiB): the title turns the count into bytes in 32 bits.
+const ALIAS_PAGES: u32 = 0xFFFF;
+
+#[cfg(test)]
+mod alias_pool_tests {
+    use super::ALIAS_PAGES;
+
+    #[test]
+    fn alias_pool_count_survives_the_titles_32_bit_shift() {
+        let bytes = ALIAS_PAGES
+            .checked_mul(1 << 16)
+            .expect("page count fits in 32-bit byte size");
+        assert_eq!((u64::from(bytes) + 0xFFFF) >> 16, u64::from(ALIAS_PAGES));
+        assert!(u64::from(ALIAS_PAGES) << 16 >= 0x975D_0000);
+    }
+}
 
 /// `xmem_extheap_alloc_vfn` and `xmem_extheap_free_vfn` as they were.
 static WC_HEAP_ALLOC: AtomicUsize = AtomicUsize::new(0);
@@ -869,7 +932,9 @@ unsafe extern "system" fn slot_ensure_locked(this: usize, size: u32, slot: usize
         (
             std::mem::transmute::<usize, LockFn>(ALLOCATOR_LOCK.load(Ordering::Relaxed)),
             std::mem::transmute::<usize, LockFn>(ALLOCATOR_UNLOCK.load(Ordering::Relaxed)),
-            std::mem::transmute::<usize, SlotEnsureFn>(SLOT_ENSURE_ORIGINAL.load(Ordering::Acquire)),
+            std::mem::transmute::<usize, SlotEnsureFn>(
+                SLOT_ENSURE_ORIGINAL.load(Ordering::Acquire),
+            ),
         )
     };
     let object = ALLOCATOR_LOCK_OBJECT.load(Ordering::Relaxed);
@@ -902,11 +967,15 @@ unsafe extern "system" fn slot_ensure_locked(this: usize, size: u32, slot: usize
 /// trampoline is needed.
 pub fn range_allocator(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "#395's hang and its -1 crash are not fixed";
-    let Some(r) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.range_allocator.as_ref()) else {
+    let Some(r) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.range_allocator.as_ref())
+    else {
         tracing::warn!("hook: none for this build (range allocator): {WITHOUT}");
         return;
     };
-    for (slot, rva) in RANGE_GLOBALS.iter().zip([r.capacity, r.watermark, r.head_a, r.head_b]) {
+    for (slot, rva) in RANGE_GLOBALS
+        .iter()
+        .zip([r.capacity, r.watermark, r.head_a, r.head_b])
+    {
         slot.store(base + rva, Ordering::Relaxed);
     }
     ALLOCATOR_LOCK_OBJECT.store(base + r.lock_object, Ordering::Relaxed);
@@ -953,7 +1022,9 @@ mod range_allocator_tests {
     use super::RETAIL_BUILD;
 
     fn range_allocator() -> larp_game::hooks::RangeAllocator {
-        larp_game::hooks::hooks(RETAIL_BUILD).and_then(|h| h.range_allocator).expect("the build's entry")
+        larp_game::hooks::hooks(RETAIL_BUILD)
+            .and_then(|h| h.range_allocator)
+            .expect("the build's entry")
     }
 
     /// The free-node patch changes one byte of the check, `je` to `jbe`: same
@@ -966,7 +1037,14 @@ mod range_allocator_tests {
         assert_eq!(p.new[7], 0x76, "jbe short");
         assert_eq!(&p.old[..7], &p.new[..7], "the compare is as it was");
         assert_eq!(p.old[8], p.new[8], "the same target");
-        assert_eq!(p.old.iter().zip(p.new).filter(|(old, new)| old != new).count(), 1);
+        assert_eq!(
+            p.old
+                .iter()
+                .zip(p.new)
+                .filter(|(old, new)| old != new)
+                .count(),
+            1
+        );
     }
 
     /// The slot ensure's prologue is whole instructions that fit a detour's
@@ -1615,7 +1693,8 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
     let _zone = larp_tracy::Zone::named(names.map_or("title records a phase", |n| n.1));
     let before = larp_hle::cardzones::title_records(names.map(|n| n.0));
     let result = {
-        let _cpu = larp_hle::cputimes::title_phase(id, names.map_or("title records a phase", |n| n.1));
+        let _cpu =
+            larp_hle::cputimes::title_phase(id, names.map_or("title records a phase", |n| n.1));
         original(phase)
     };
     larp_hle::cardzones::title_records(before);
@@ -1717,7 +1796,7 @@ pub fn render_phases_create(blake3_hex: &str, base: usize) {
                 "hook: frame_render_phases_create at title+{:#x} (held until every pipeline is made)",
                 f.rva
             )
-        },
+        }
         Err(e) => tracing::warn!(
             "hook: frame_render_phases_create at title+{:#x} not placed: {e}; {WITHOUT}",
             f.rva
@@ -1741,11 +1820,17 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
         original(state)
     };
     larp_hle::reflex::tick_end();
+    crate::sixm::after_game_tick();
+    larp_trainer::after_game_tick();
     result
 }
 
 /// `frame_post_frame_token` as it was.
 static POST_FRAME_TOKEN: AtomicUsize = AtomicUsize::new(0);
+
+pub fn trainer_tick_available() -> bool {
+    INGAME_TICK.load(Ordering::Acquire) != 0
+}
 
 /// In place of `frame_post_frame_token(token)`, which the render thread
 /// calls as it begins a frame: the frame takes its number
@@ -2379,7 +2464,11 @@ static UPSCALER_CAPS: AtomicUsize = AtomicUsize::new(0);
 /// a PC upscaler (DLSS/FSR) is answering in this run.
 fn map_upscaler_mode(picked: u32, caps: u8, pc_upscaler_answers: bool) -> u32 {
     if pc_upscaler_answers {
-        if picked == 6 && caps & 0x40 != 0 { 7 } else { picked }
+        if picked == 6 && caps & 0x40 != 0 {
+            7
+        } else {
+            picked
+        }
     } else if picked == 7 {
         6
     } else {
@@ -2459,13 +2548,9 @@ fn camera() -> Option<larp_hle::dlssfg::Camera> {
         let flags = ((block + v.thread_flags) as *const u32).read_unaligned();
         let index = ((base + v.index[usize::from(flags & v.thread_mask != 0)]) as *const i32)
             .read_volatile();
-        if !(0..16).contains(&index) {
-            return None;
-        }
-        let record = base + v.table + index as usize * v.record;
-        let matrix = ((record + v.camera) as *const [[f32; 4]; 4]).read_volatile();
+        let matrix = matrix_at(*base, v, index)?;
         let [near, far, fov_degrees, aspect] =
-            ((record + v.perspective) as *const [f32; 4]).read_volatile();
+            ((record_of(*base, v, index) + v.perspective) as *const [f32; 4]).read_volatile();
         Some(larp_hle::dlssfg::Camera {
             matrix,
             near,
@@ -2474,6 +2559,93 @@ fn camera() -> Option<larp_hle::dlssfg::Camera> {
             aspect,
         })
     }
+}
+
+/// One viewport record in the mapped image, after the index has been checked.
+fn record_of(base: usize, v: &larp_game::hooks::Viewports, index: i32) -> usize {
+    base + v.table + index as usize * v.record
+}
+
+/// The camera matrix of viewport `index`, or `None` when `index` is not one
+/// of the sixteen records.
+fn matrix_at(base: usize, v: &larp_game::hooks::Viewports, index: i32) -> Option<[[f32; 4]; 4]> {
+    if !(0..16).contains(&index) {
+        return None;
+    }
+    // SAFETY: `index` selects one record of this build's viewport table,
+    // and `camera` is the sixteen floats at the start of its matrix.
+    Some(unsafe {
+        ((record_of(base, v, index) + v.camera) as *const [[f32; 4]; 4]).read_volatile()
+    })
+}
+
+/// The world camera and the perspective the frame is drawn with.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraView {
+    pub matrix: [[f32; 4]; 4],
+    /// Vertical field of view, degrees.
+    pub fov_degrees: f32,
+    pub aspect: f32,
+}
+
+/// The calling thread's camera when it has one, otherwise the drawing threads'.
+pub fn camera_view() -> Option<CameraView> {
+    let (v, base, tls_index) = VIEWPORTS.get()?;
+    if let Some(view) = view_on_this_thread(v, *base, *tls_index) {
+        return Some(view);
+    }
+    // SAFETY: the drawing threads' viewport index, a dword in the mapped image.
+    let index = unsafe { ((*base + v.index[1]) as *const i32).read_volatile() };
+    view_at(*base, v, index)
+}
+
+fn view_at(base: usize, v: &larp_game::hooks::Viewports, index: i32) -> Option<CameraView> {
+    let matrix = matrix_at(base, v, index)?;
+    // SAFETY: the same record as `matrix_at`; `perspective` is the four floats after the matrix.
+    let [_, _, fov_degrees, aspect] =
+        unsafe { ((record_of(base, v, index) + v.perspective) as *const [f32; 4]).read_volatile() };
+    Some(CameraView {
+        matrix,
+        fov_degrees,
+        aspect,
+    })
+}
+
+fn view_on_this_thread(
+    v: &larp_game::hooks::Viewports,
+    base: usize,
+    tls_index: u32,
+) -> Option<CameraView> {
+    let array: usize;
+    // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
+    unsafe {
+        std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags))
+    };
+    if array == 0 {
+        return None;
+    }
+    // SAFETY: the thread's TLS array and, when the thread has one, the title's static block.
+    unsafe {
+        let block = ((array + 8 * tls_index as usize) as *const usize).read();
+        if block == 0 {
+            return None;
+        }
+        let flags = ((block + v.thread_flags) as *const u32).read_unaligned();
+        let index = ((base + v.index[usize::from(flags & v.thread_mask != 0)]) as *const i32)
+            .read_volatile();
+        view_at(base, v, index)
+    }
+}
+
+/// The world camera as sixteen floats: rows right, up, back and position.
+///
+/// The calling thread's viewport when that thread has the title's TLS block,
+/// otherwise the drawing threads' index (a global in the image). The update
+/// thread often has no draw flags, and the in-game host reads the pose from
+/// there. `None` until [`camera_source`] has run, or when the index is not a
+/// viewport record.
+pub fn camera_matrix() -> Option<[[f32; 4]; 4]> {
+    camera_view().map(|view| view.matrix)
 }
 
 /// Gives frame generation the title's camera, if this build's viewport
@@ -2596,7 +2768,10 @@ pub fn upscaler_mode_pick_only(base: usize, mode: &larp_game::hooks::UpscalerMod
             true
         }
         Err(e) => {
-            tracing::warn!("upscaler: frame_upscaler_pick_mode at title+{:#x} not placed: {e}", f.rva);
+            tracing::warn!(
+                "upscaler: frame_upscaler_pick_mode at title+{:#x} not placed: {e}",
+                f.rva
+            );
             false
         }
     }
@@ -3143,9 +3318,7 @@ pub fn lod_scale(blake3_hex: &str, base: usize) {
         unsafe { larp_hle::settings::lod_scale_at(base + r.scale) };
         return;
     }
-    tracing::info!(
-        "settings: the update's condition is not watched"
-    );
+    tracing::info!("settings: the update's condition is not watched");
     tracing::warn!("settings: LOD hold unavailable without the live settings callback");
 }
 
@@ -3249,11 +3422,15 @@ extern "C" fn first_person_select() {
 /// Call before the title runs.
 pub fn turn_limit(blake3_hex: &str, base: usize) {
     let Some(l) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.turn_limit) else {
-        tracing::warn!("hook: none for this build (turn limit): the motion vectors of fast turns stay short");
+        tracing::warn!(
+            "hook: none for this build (turn limit): the motion vectors of fast turns stay short"
+        );
         return;
     };
     if std::env::var_os("LARP_TURN_LIMIT").is_some_and(|v| v == "1") {
-        tracing::info!("hook: the title's limit on the camera's turn between frames is left (LARP_TURN_LIMIT)");
+        tracing::info!(
+            "hook: the title's limit on the camera's turn between frames is left (LARP_TURN_LIMIT)"
+        );
         return;
     }
     // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title

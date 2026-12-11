@@ -52,8 +52,11 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
 /// Appends a failure that is not an exception (the host GPU's) to the crash
 /// log, with the title's last debug output, and prints it.
 pub fn log_crash(text: &str) {
-    let text = format!("{text}
-{}", title_output());
+    let text = format!(
+        "{text}
+{}",
+        title_output()
+    );
     eprint!("{text}");
     append_to_log(&text);
 }
@@ -64,9 +67,16 @@ fn append_to_log(text: &str) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
+    let opened = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file);
     if let Ok(mut f) = opened {
-        let _ = write!(f, "unix time {now}, process {}\n{text}\n", std::process::id());
+        let _ = write!(
+            f,
+            "unix time {now}, process {}\n{text}\n",
+            std::process::id()
+        );
     }
 }
 
@@ -93,7 +103,9 @@ fn title_output() -> String {
     let Ok(said) = SAID.try_lock() else {
         return String::new();
     };
-    said.iter().map(|l| format!("  title said: {l}\n")).collect()
+    said.iter()
+        .map(|l| format!("  title said: {l}\n"))
+        .collect()
 }
 
 /// Installs the handlers; call once before running title code.
@@ -326,12 +338,20 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
         ((b(at + 3), b(at + 4)), at + 5)
     } else {
         // extrq reads its fields from src's low half, insertq from its high.
-        let f = if prefix == 0x66 { xmm[src].Low } else { xmm[src].High as u64 };
+        let f = if prefix == 0x66 {
+            xmm[src].Low
+        } else {
+            xmm[src].High as u64
+        };
         ((f as u8, (f >> 8) as u8), at + 3)
     };
     let (n, at_bit) = (u32::from(fields.0 & 63), u32::from(fields.1 & 63));
     let bits = if n == 0 { 64 } else { n };
-    let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
     if prefix == 0x66 {
         // extrq: register form takes its fields from src, works on dst.
         if immediate && (modrm >> 3) & 7 != 0 {
@@ -577,6 +597,11 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         code as u32,
         locate(at)
     ));
+    if to_file && let Some(lines) = known_end_lines(at) {
+        for line_text in lines {
+            line(line_text);
+        }
+    }
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
         context.Rax,
@@ -610,15 +635,26 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         if let Some(index) = crate::tls::title_tls_index() {
             let array: usize;
             // SAFETY: the thread's TLS array pointer, a plain load.
-            unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
+            unsafe {
+                std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags))
+            };
             // SAFETY: the array has the title's slot; its block, if the
             // thread has one, is larger than the words read.
-            let block = if array == 0 { 0 } else { unsafe { ((array + index as usize * 8) as *const usize).read() } };
+            let block = if array == 0 {
+                0
+            } else {
+                unsafe { ((array + index as usize * 8) as *const usize).read() }
+            };
             if block != 0 {
                 // SAFETY: as above.
-                let words: Vec<String> =
-                    (0x180..0x1D0).step_by(8).map(|at| format!("{:#x}", unsafe { ((block + at) as *const u64).read() })).collect();
-                line(format!("  the title's thread-local block at {block:#x}, +0x180 to +0x1c8: {}", words.join(" ")));
+                let words: Vec<String> = (0x180..0x1D0)
+                    .step_by(8)
+                    .map(|at| format!("{:#x}", unsafe { ((block + at) as *const u64).read() }))
+                    .collect();
+                line(format!(
+                    "  the title's thread-local block at {block:#x}, +0x180 to +0x1c8: {}",
+                    words.join(" ")
+                ));
                 #[cfg(feature = "diagnostics")]
                 line(crate::tls_watch::at_assertion(block));
             }
@@ -846,7 +882,11 @@ pub(crate) fn unwind_copy(context: CONTEXT, copy: &[u8], len: usize, frames: &mu
     let (real_hi, buf_hi) = (real_lo + len, buf_lo + len);
     let moved = |x: u64| -> u64 {
         let x = x as usize;
-        (if x >= real_lo && x < real_hi { x - real_lo + buf_lo } else { x }) as u64
+        (if x >= real_lo && x < real_hi {
+            x - real_lo + buf_lo
+        } else {
+            x
+        }) as u64
     };
     let move_all = |c: &mut CONTEXT| {
         for r in [
@@ -931,6 +971,10 @@ pub fn locate(address: usize) -> String {
 }
 
 fn module_of(address: usize) -> Option<String> {
+    module_and_offset(address).map(|(name, rva)| format!("{name}+{rva:#x}"))
+}
+
+fn module_and_offset(address: usize) -> Option<(String, usize)> {
     let mut module: HMODULE = std::ptr::null_mut();
     // SAFETY: looks up the module containing `address`; no reference taken.
     let found = unsafe {
@@ -948,7 +992,19 @@ fn module_of(address: usize) -> Option<String> {
     let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
     let path = String::from_utf16_lossy(&path[..len as usize]);
     let name = path.rsplit('\\').next().unwrap_or(&path);
-    Some(format!("{name}+{:#x}", address - module as usize))
+    Some((name.to_owned(), address - module as usize))
+}
+
+fn known_end_lines(at: usize) -> Option<[String; 2]> {
+    let (image, rva) = module_and_offset(at)?;
+    let end = crate::hooks::known_end(&image, rva)?;
+    Some([
+        format!("  known cause: {}", end.cause),
+        format!(
+            "  what helps: {} (docs/troubleshooting-and-crashes.md, +{rva:#x})",
+            end.what_helps
+        ),
+    ])
 }
 
 /// What is at `address`, for an access violation there: nothing, memory
@@ -1024,15 +1080,42 @@ mod tests {
         assert_eq!(words_near(at + 3).as_deref(), Some(want.as_str()));
         // A vector's pointer and length written over, as in #3345: the
         // zero and the all-ones stand beside their neighbours.
-        let spoiled = [7u64, 0x40, 0, u64::MAX, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let spoiled = [
+            7u64,
+            0x40,
+            0,
+            u64::MAX,
+            9,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
         let listed = words_near(spoiled.as_ptr() as usize + 4 * 8).unwrap();
-        assert!(listed.contains(": 7 40 0 ffffffffffffffff 9 0 "), "{listed}");
+        assert!(
+            listed.contains(": 7 40 0 ffffffffffffffff 9 0 "),
+            "{listed}"
+        );
         // Not pointers to data: small numbers, an address with nothing
         // mapped, the top of the address space, code.
         for number in [0usize, 4, 0x5f, 0x17ed, usize::MAX - 3, usize::MAX] {
             assert_eq!(words_near(number), None, "{number:#x}");
         }
-        assert_eq!(words_near(words_near as fn(usize) -> Option<String> as usize), None);
+        assert_eq!(
+            words_near(words_near as fn(usize) -> Option<String> as usize),
+            None
+        );
     }
 
     #[test]
@@ -1120,7 +1203,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod handler_tests {
     use super::*;
@@ -1133,7 +1215,6 @@ mod handler_tests {
         );
     }
 }
-
 
 #[cfg(test)]
 mod handler_record_tests {
@@ -1152,17 +1233,11 @@ mod handler_record_tests {
             ExceptionRecord: &mut record,
             ContextRecord: std::ptr::null_mut(),
         };
-        assert_eq!(
-            unsafe { handler(&mut pointers) },
-            EXCEPTION_CONTINUE_SEARCH
-        );
+        assert_eq!(unsafe { handler(&mut pointers) }, EXCEPTION_CONTINUE_SEARCH);
 
         pointers.ExceptionRecord = std::ptr::null_mut();
         pointers.ContextRecord = &mut context;
-        assert_eq!(
-            unsafe { handler(&mut pointers) },
-            EXCEPTION_CONTINUE_SEARCH
-        );
+        assert_eq!(unsafe { handler(&mut pointers) }, EXCEPTION_CONTINUE_SEARCH);
     }
 }
 

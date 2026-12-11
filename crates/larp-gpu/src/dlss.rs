@@ -46,7 +46,9 @@
 //! virtual functions, whose layout is checked at start ([`Layout`]).
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed,
+};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -172,30 +174,52 @@ fn asked_for() -> u64 {
     u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
 
+/// A context records whether it was created for RR, while the user may leave
+/// RR before the title reaches its next frame reset. Honor that request on
+/// each dispatch; the context itself is rebuilt at the reset.
+fn rr_selected(context_rr: bool, asked: u32) -> bool {
+    context_rr && asked == DLSS_RR
+}
+
 /// Asks for an upscaler: [`OWN`], [`DLSS`], [`FSR`], [`DITTO`] or [`DLSS_RR`];
 /// `None` (or any other number) for the default. From any thread, taken at
 /// the title's frame reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
-    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO | DLSS_RR)).unwrap_or(DEFAULT);
+    let which = which
+        .filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO | DLSS_RR))
+        .unwrap_or(DEFAULT);
     let was = ASKED_UPSCALER.swap(which, Relaxed);
-    // OWN↔layer upscaler while FG is on needs a FidelityFX context recreate,
-    // but must not empty kept mips (same hang class as FG Off↔On).
-    if was != which && crate::dlssfg::asked_count() != 0 {
-        request_fg_light_frame_reset();
+    if was == which {
+        return;
     }
+    // Leaving RR: stop G-buffer watch and drop decode textures immediately so
+    // a delayed title reset cannot keep the RR CPU/GPU tax for many frames.
+    if was == DLSS_RR && which != DLSS_RR {
+        leave_ray_reconstruction();
+    }
+    // Upscaler / scale change allocates a new resource set. Always empty kept
+    // mips — FG light reset left ~12GB resident, then DLSS create OOM'd
+    // (0x8007000E → STATUS_STACK_BUFFER_OVERRUN abort) when enabling DLSS amid FG.
+    request_frame_reset();
 }
 
 /// `upscaler` ([`DLSS`] or [`FSR`]) cannot answer in this run: why, for
 /// [`status`].
 pub fn missing(upscaler: u32, why: &str) {
-    if let Some(slot) = upscaler.checked_sub(1).and_then(|i| MISSING.get(i as usize)) {
+    if let Some(slot) = upscaler
+        .checked_sub(1)
+        .and_then(|i| MISSING.get(i as usize))
+    {
         let _ = slot.set(why.to_owned());
     }
 }
 
 /// Why `upscaler` cannot answer in this run, where [`missing`] was told.
 pub(crate) fn why_missing(upscaler: u32) -> Option<&'static str> {
-    MISSING.get(upscaler.checked_sub(1)? as usize)?.get().map(String::as_str)
+    MISSING
+        .get(upscaler.checked_sub(1)? as usize)?
+        .get()
+        .map(String::as_str)
 }
 
 /// Asks for a render size of `scale` of the output size (to the title's
@@ -216,8 +240,13 @@ static FG_OWN_SAVED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
 /// must **not** flush the kept-mip cache: emptying hundreds of MB forces a
 /// DirectStorage/disk refill storm while DLSS-G / swap-chain work also
 /// allocates — commit and disk hit 100% and the title freezes. Used for FG
-/// Off↔On, FG's temporary OWN→DLSS promote, and upscaler asks while FG is on.
+/// Off↔On and FG's temporary OWN→DLSS promote when VRAM still has headroom.
+/// Menu upscaler changes always take a full reset (see [`ask_upscaler`]).
 static FG_LIGHT_RESET: AtomicBool = AtomicBool::new(false);
+
+/// Card-used MB at/above which a FG light reset still empties kept mips.
+/// ~10GB leaves room for DLSS/FG create without OOM on a 16GB card at 4K.
+const FG_LIGHT_VRAM_PRESSURE_MB: u64 = 10_000;
 
 fn fg_own_promote_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -225,11 +254,9 @@ fn fg_own_promote_enabled() -> bool {
     // Off→On remake+alloc spike hang the machine. Temporary DLSS Quality while
     // FG is on cuts FG's colour/depth/MV footprint. Set LARP_FG_OWN_DLSS=0 to
     // keep OWN sharpness (not recommended at ≥1440p with FG).
-    *ON.get_or_init(|| {
-        match std::env::var("LARP_FG_OWN_DLSS") {
-            Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
-            Err(_) => true,
-        }
+    *ON.get_or_init(|| match std::env::var("LARP_FG_OWN_DLSS") {
+        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
+        Err(_) => true,
     })
 }
 
@@ -250,7 +277,9 @@ pub(crate) fn promote_for_streamline_fg() {
     ASKED_UPSCALER.store(DLSS, Relaxed);
     // Menu "quality" ≈ 0.667 of output; FG then runs on ~1440p colour at 4K.
     ASKED_SCALE.store((0.667_f32).to_bits(), Relaxed);
-    request_fg_light_frame_reset();
+    // Promote allocates DLSS; free held mips under pressure (same OOM class as
+    // ask_upscaler amid FG). Light path only when the card still has headroom.
+    request_fg_memory_aware_reset();
     tracing::info!(
         "upscaler: temporarily using DLSS Quality while Streamline FG is on (LARP_FG_OWN_DLSS=0 keeps OWN)"
     );
@@ -271,7 +300,7 @@ pub(crate) fn restore_after_streamline_fg() {
     }
     ASKED_UPSCALER.store(FG_OWN_SAVED_UPSCALER.load(Relaxed), Relaxed);
     ASKED_SCALE.store(FG_OWN_SAVED_SCALE.load(Relaxed), Relaxed);
-    request_fg_light_frame_reset();
+    request_fg_memory_aware_reset();
     tracing::info!("upscaler: Streamline FG off — restored previous upscaler ask");
     // #region agent log
     crate::agent_dbg::log(
@@ -319,16 +348,30 @@ pub(crate) fn unavailable_reason(why: &str) -> String {
         "no hooks for this build (the upscaler's pick)"
         | "a hook of the title's upscaler was not placed" => "status.reason.upscaler_hook",
         "neither DLSS, FSR nor DittoSR is there" => "status.reason.upscalers_missing",
-        "the layer does not answer the title's upscaler, and the frame's depth and motion vectors come from its dispatch" => "status.reason.fg_inputs",
+        "the layer does not answer the title's upscaler, and the frame's depth and motion vectors come from its dispatch" => {
+            "status.reason.fg_inputs"
+        }
         // Kept for older logs; menu now prefers status.fg_needs_inputs.
-        "no hook for this build (the title's viewport records): no camera" => "status.reason.camera_hook",
+        "no hook for this build (the title's viewport records): no camera" => {
+            "status.reason.camera_hook"
+        }
         "NGX is not ready (DLSS's line says why)" => "status.reason.ngx_not_ready",
         "no nvapi64.dll: the card's driver is not NVIDIA's"
         | "AMD's FidelityFX runtime offers no frame generation on this card"
-        | "DLSS Frame Generation or Reflex is not supported on this adapter (see above)" => "status.reason.unsupported_gpu",
-        _ if why.starts_with("given up for the rest of the run: ") => "status.reason.disabled_for_run",
-        _ if why.contains("signature") || why.contains("Authenticode") => "status.reason.streamline_signature",
-        _ if why.contains("Streamline") || why.contains("slInit") || why.contains("sl.interposer") || why.contains("slDLSS") => {
+        | "DLSS Frame Generation or Reflex is not supported on this adapter (see above)" => {
+            "status.reason.unsupported_gpu"
+        }
+        _ if why.starts_with("given up for the rest of the run: ") => {
+            "status.reason.disabled_for_run"
+        }
+        _ if why.contains("signature") || why.contains("Authenticode") => {
+            "status.reason.streamline_signature"
+        }
+        _ if why.contains("Streamline")
+            || why.contains("slInit")
+            || why.contains("sl.interposer")
+            || why.contains("slDLSS") =>
+        {
             "status.reason.streamline_init"
         }
         _ => "status.reason.initialization_failed",
@@ -349,20 +392,35 @@ pub fn status() -> String {
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
     if matches!(asked, DLSS | FSR | DITTO | DLSS_RR) && !ready(asked) {
-        let fallback = if asked == DLSS_RR { MISSING[0].get() } else { None };
+        let fallback = if asked == DLSS_RR {
+            MISSING[0].get()
+        } else {
+            None
+        };
         let why = MISSING[asked as usize - 1]
             .get()
             .or(fallback)
             .map(|why| unavailable_reason(why))
             .unwrap_or_else(|| larp_core::i18n::text("status.not_readied").to_owned());
-        said.push(larp_core::i18n::format("status.upscaler_missing", &[&name(asked), &why]));
+        said.push(larp_core::i18n::format(
+            "status.upscaler_missing",
+            &[&name(asked), &why],
+        ));
     }
     match TAKEN.load(Relaxed) {
         taken if taken != NOT_TAKEN && taken != asked_for() => {
-            let key = if live() { "status.waits_frame_reset" } else { "status.taken_next_start" };
+            let key = if live() {
+                "status.waits_frame_reset"
+            } else {
+                "status.taken_next_start"
+            };
             said.push(larp_core::i18n::text(key).to_owned());
         }
-        taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
+        taken => match upscaler_of(if taken == NOT_TAKEN {
+            asked_for()
+        } else {
+            taken
+        }) {
             DLSS => {
                 said.push(larp_core::i18n::text("status.dlss_answers").to_owned());
                 if let Some(preset) = active_preset_name() {
@@ -370,9 +428,15 @@ pub fn status() -> String {
                         && crate::slsr::ready()
                         && !crate::slsr::evaluate_failing();
                     if streamline_live {
-                        said.push(larp_core::i18n::format("status.dlss_preset_streamline", &[&preset]));
+                        said.push(larp_core::i18n::format(
+                            "status.dlss_preset_streamline",
+                            &[&preset],
+                        ));
                     } else {
-                        said.push(larp_core::i18n::format("status.dlss_preset", &[&preset, &"NGX"]));
+                        said.push(larp_core::i18n::format(
+                            "status.dlss_preset",
+                            &[&preset, &"NGX"],
+                        ));
                     }
                 }
                 if let Some(note) = crate::slsr::status_note() {
@@ -387,10 +451,26 @@ pub fn status() -> String {
                     ));
                 }
             }
-            DLSS_RR => said.push(match RR_FELL_BACK.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
-                Some(why) => format!("DLSS Super Resolution in place of Ray Reconstruction: {why}."),
-                None => "DLSS Ray Reconstruction answers.".to_owned(),
-            }),
+            DLSS_RR => {
+                said.push(
+                    match RR_FELL_BACK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_deref()
+                    {
+                        Some(why) => {
+                            format!("DLSS Super Resolution in place of Ray Reconstruction: {why}.")
+                        }
+                        None => "DLSS Ray Reconstruction answers.".to_owned(),
+                    },
+                );
+                if let Some(preset) = active_rr_preset_name() {
+                    said.push(larp_core::i18n::format(
+                        "status.dlss_preset",
+                        &[&preset, &"NGX RR"],
+                    ));
+                }
+            }
             DITTO => said.push(match crate::fsr::version(crate::ffx::Library::Ditto) {
                 Some(v) => larp_core::i18n::format("status.ditto_version_answers", &[&v]),
                 None => larp_core::i18n::text("status.ditto_answers").to_owned(),
@@ -462,17 +542,27 @@ pub(crate) fn on() -> bool {
 ///
 /// FG Off↔On uses [`request_fg_light_frame_reset`]: skip emptying kept mips
 /// so the toggle does not refill hundreds of MB from disk while DLSS-G allocates.
+/// Under VRAM pressure the light path still empties — otherwise DLSS/FG create
+/// races the kept-mip cache past the DXGI budget (OOM abort).
 pub fn resetting() {
     crate::slotfree::frame_reset();
     let before_mb = card_used_mb();
     let light = FG_LIGHT_RESET.swap(false, Ordering::AcqRel);
-    let freed_mips = if light {
+    let under_pressure = before_mb >= FG_LIGHT_VRAM_PRESSURE_MB;
+    let freed_mips = if light && !under_pressure {
         tracing::info!(
             before_mb,
             "upscaler: FG light frame reset — keeping held mips (skip disk refill storm)"
         );
         0
     } else {
+        if light && under_pressure {
+            tracing::info!(
+                before_mb,
+                pressure_mb = FG_LIGHT_VRAM_PRESSURE_MB,
+                "upscaler: FG light reset under VRAM pressure — emptying held mips"
+            );
+        }
         crate::mips::empty_kept_for_frame_reset()
     };
     let settle_ms = reset_settle_ms();
@@ -537,7 +627,10 @@ fn parse_reset_settle(value: Option<&str>) -> bool {
         Some(v) if matches!(v, "0" | "off" | "false" | "no") => false,
         Some(v) if matches!(v, "1" | "on" | "true" | "yes") => true,
         Some(v) => {
-            tracing::warn!(value = v, "LARP_RESET_SETTLE: unknown value; leaving settle on");
+            tracing::warn!(
+                value = v,
+                "LARP_RESET_SETTLE: unknown value; leaving settle on"
+            );
             true
         }
     }
@@ -581,6 +674,16 @@ pub(crate) fn request_fg_light_frame_reset() {
     request_frame_reset();
 }
 
+/// Like [`request_fg_light_frame_reset`], but falls back to a full mip flush
+/// when the card is already near the DXGI budget (promote/restore allocate).
+fn request_fg_memory_aware_reset() {
+    if card_used_mb() >= FG_LIGHT_VRAM_PRESSURE_MB {
+        request_frame_reset();
+    } else {
+        request_fg_light_frame_reset();
+    }
+}
+
 /// Asks the title for a frame reset so FG passthrough can create or tear
 /// down a FidelityFX context when generation is toggled with OWN selected.
 pub(crate) fn request_frame_reset() {
@@ -603,6 +706,17 @@ pub(crate) fn request_frame_reset() {
 /// The preset letter NGX was initialised with, if DLSS is ready.
 pub fn active_preset_name() -> Option<String> {
     NGX.get().map(|ngx| preset_name(ngx.preset))
+}
+
+/// Ray Reconstruction model hint from prepare (`LARP_DLSS_RR_PRESET`).
+pub fn active_rr_preset_name() -> Option<String> {
+    NGX.get().map(|ngx| {
+        if ngx.rr_preset == 0 {
+            "default".to_owned()
+        } else {
+            preset_name(ngx.rr_preset)
+        }
+    })
 }
 
 /// Preset index Streamline SR / status should use: NGX init value, else env parse.
@@ -941,10 +1055,18 @@ type InitProjectId = unsafe extern "C" fn(
 ) -> u32;
 pub(crate) type GetParams = unsafe extern "C" fn(out: *mut *mut Params) -> u32;
 pub(crate) type DestroyParams = unsafe extern "C" fn(params: *mut Params) -> u32;
-pub(crate) type CreateFeature =
-    unsafe extern "C" fn(list: *mut c_void, feature: i32, params: *mut Params, handle: *mut *mut c_void) -> u32;
-pub(crate) type EvaluateFeature =
-    unsafe extern "C" fn(list: *mut c_void, handle: *const c_void, params: *const Params, progress: *const c_void) -> u32;
+pub(crate) type CreateFeature = unsafe extern "C" fn(
+    list: *mut c_void,
+    feature: i32,
+    params: *mut Params,
+    handle: *mut *mut c_void,
+) -> u32;
+pub(crate) type EvaluateFeature = unsafe extern "C" fn(
+    list: *mut c_void,
+    handle: *const c_void,
+    params: *const Params,
+    progress: *const c_void,
+) -> u32;
 pub(crate) type ReleaseFeature = unsafe extern "C" fn(handle: *mut c_void) -> u32;
 type LogCallback = unsafe extern "C" fn(message: *const u8, level: u32, feature: i32);
 
@@ -1029,7 +1151,10 @@ impl Map {
     /// table matching [`LAYOUTS`]`[0]`. The returned map and any copies
     /// may be used only while the object lives and access is serialized.
     pub(crate) unsafe fn msvc(params: *mut Params) -> Map {
-        Map { params, layout: LAYOUTS[0] }
+        Map {
+            params,
+            layout: LAYOUTS[0],
+        }
     }
 
     fn slot(&self, index: usize) -> usize {
@@ -1042,8 +1167,7 @@ impl Map {
     /// it at slot 16 whatever the order of their overloads.
     pub(crate) fn reset(&self) {
         // SAFETY: the table's entry for `Reset` ([`Layout`]).
-        let f: unsafe extern "C" fn(*mut Params) =
-            unsafe { std::mem::transmute(self.slot(16)) };
+        let f: unsafe extern "C" fn(*mut Params) = unsafe { std::mem::transmute(self.slot(16)) };
         // SAFETY: a live map.
         unsafe { f(self.params) };
     }
@@ -1164,8 +1288,14 @@ fn wide(s: &str) -> Vec<u16> {
 /// the adapter for the same path, is not made.
 fn core_folders() -> Vec<String> {
     [
-        (r"SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\NGXCore", "NGXPath"),
-        (r"SYSTEM\CurrentControlSet\Services\nvlddmkm\NGXCore", "NGXPath"),
+        (
+            r"SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\NGXCore",
+            "NGXPath",
+        ),
+        (
+            r"SYSTEM\CurrentControlSet\Services\nvlddmkm\NGXCore",
+            "NGXPath",
+        ),
         (r"SOFTWARE\NVIDIA Corporation\Global\NGXCore", "FullPath"),
     ]
     .into_iter()
@@ -1203,7 +1333,9 @@ fn registry_text(key: &str, value: &str) -> Option<String> {
 fn load_core() -> Result<(usize, String), String> {
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
     let mut tried = Vec::new();
-    let named = core_folders().into_iter().map(|folder| format!(r"{}\_nvngx.dll", folder.trim_end_matches('\\')));
+    let named = core_folders()
+        .into_iter()
+        .map(|folder| format!(r"{}\_nvngx.dll", folder.trim_end_matches('\\')));
     for path in named.chain(["_nvngx.dll".to_owned(), "nvngx.dll".to_owned()]) {
         let w = wide(&path);
         // SAFETY: a terminated path.
@@ -1288,7 +1420,8 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
         map.set_u32(c"larp.probe.u32", 0x1234_5678);
         map.set_f32(c"larp.probe.f32", 2.5);
         let whole = map.get_u32(c"larp.probe.u32") == Some(0x1234_5678)
-            && map.get(layout.get_f32, c"larp.probe.f32").map(|v| v as u32) == Some(2.5f32.to_bits());
+            && map.get(layout.get_f32, c"larp.probe.f32").map(|v| v as u32)
+                == Some(2.5f32.to_bits());
         // SAFETY: a map from `allocate`.
         unsafe { destroy(params) };
         if whole {
@@ -1431,7 +1564,11 @@ pub fn prepare() -> Result<String, String> {
     );
     let log = std::env::var_os("LARP_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
-        paths: if paths.is_empty() { std::ptr::null() } else { paths.as_ptr() },
+        paths: if paths.is_empty() {
+            std::ptr::null()
+        } else {
+            paths.as_ptr()
+        },
         path_count: paths.len() as u32,
         internal: std::ptr::null_mut(),
         log: log.then_some(ngx_log as LogCallback),
@@ -1461,7 +1598,8 @@ pub fn prepare() -> Result<String, String> {
             result_text(result)
         ));
     }
-    let layout = probe(allocate, destroy).ok_or("NGX's parameter maps have neither known layout")?;
+    let layout =
+        probe(allocate, destroy).ok_or("NGX's parameter maps have neither known layout")?;
     let mut caps = std::ptr::null_mut();
     // SAFETY: the export; it writes the map's pointer.
     let result = unsafe { get_capability(&mut caps) };
@@ -1471,7 +1609,10 @@ pub fn prepare() -> Result<String, String> {
             result_text(result)
         ));
     }
-    let map = Map { params: caps, layout };
+    let map = Map {
+        params: caps,
+        layout,
+    };
     let available = map.get_i32(c"SuperSampling.Available");
     let old_driver = map.get_i32(c"SuperSampling.NeedsUpdatedDriver");
     let init_result = map.get_i32(c"SuperSampling.FeatureInitResult");
@@ -1510,7 +1651,9 @@ pub fn prepare() -> Result<String, String> {
     }
     let rr_preset = match std::env::var("LARP_DLSS_RR_PRESET") {
         Ok(name) => rr_preset(&name).unwrap_or_else(|| {
-            tracing::warn!("LARP_DLSS_RR_PRESET={name}: not one of default, d, e, f; the default taken");
+            tracing::warn!(
+                "LARP_DLSS_RR_PRESET={name}: not one of default, d, e, f; the default taken"
+            );
             0
         }),
         Err(_) => 0,
@@ -1535,11 +1678,19 @@ pub fn prepare() -> Result<String, String> {
         model.as_deref().unwrap_or("none (the program's own)"),
         preset_name(preset),
         layout.name,
-        if negate_jitter { ", jitter negated (LARP_DLSS_JITTER=negate)" } else { "" },
+        if negate_jitter {
+            ", jitter negated (LARP_DLSS_JITTER=negate)"
+        } else {
+            ""
+        },
         match &rr_why {
             None => format!(
                 "Ray Reconstruction available (dlss-rr; preset {})",
-                if rr_preset == 0 { "default".to_owned() } else { preset_name(rr_preset) }
+                if rr_preset == 0 {
+                    "default".to_owned()
+                } else {
+                    preset_name(rr_preset)
+                }
             ),
             Some(why) => why.clone(),
         }
@@ -1557,7 +1708,11 @@ fn parse_negate_jitter(value: Option<&str>) -> bool {
 pub fn mode_picked(picked: u32, answered: u32) {
     static SAID: AtomicBool = AtomicBool::new(false);
     if picked != answered && !SAID.swap(true, Relaxed) {
-        tracing::debug!(picked, answered, "upscaler: the title's mode pick answered with FidelityFX in place of its own, run by DLSS or FSR");
+        tracing::debug!(
+            picked,
+            answered,
+            "upscaler: the title's mode pick answered with FidelityFX in place of its own, run by DLSS or FSR"
+        );
     }
     FORCED.fetch_add(u64::from(picked != answered), Relaxed);
 }
@@ -1603,7 +1758,14 @@ impl History {
     }
 
     fn evaluated(&self, dispatch: u64, result: u32) {
-        self.next_dispatch.store(if succeeded(result) { dispatch.wrapping_add(1) } else { 0 }, Relaxed);
+        self.next_dispatch.store(
+            if succeeded(result) {
+                dispatch.wrapping_add(1)
+            } else {
+                0
+            },
+            Relaxed,
+        );
     }
 }
 
@@ -1750,7 +1912,11 @@ fn read<T: Copy>(desc: *const u8, offset: usize) -> T {
 /// own taken (the title took the FidelityFX path itself), for the default.
 /// A context is written whatever the runtime answered: the title does not
 /// test the result (`gctx_ffx_fsr_create_context_q`).
-pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8, _alloc: *const c_void) -> u32 {
+pub extern "system" fn create_context(
+    context: *mut *mut c_void,
+    desc: *const u8,
+    _alloc: *const c_void,
+) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: create context");
     if context.is_null() || desc.is_null() {
         return FFX_PARAMETER;
@@ -1762,12 +1928,19 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
     let passthrough = fg_passthrough();
     let upscaler = match upscaler_of(taken()) {
         OWN if passthrough => OWN,
-        OWN => [DLSS, FSR, DITTO].into_iter().find(|&u| ready(u)).unwrap_or(DLSS),
+        OWN => [DLSS, FSR, DITTO]
+            .into_iter()
+            .find(|&u| ready(u))
+            .unwrap_or(DLSS),
         u => u,
     };
     let (fsr, code) = match upscaler {
         FSR | DITTO => {
-            let library = if upscaler == DITTO { crate::ffx::Library::Ditto } else { crate::ffx::Library::Amd };
+            let library = if upscaler == DITTO {
+                crate::ffx::Library::Ditto
+            } else {
+                crate::ffx::Library::Amd
+            };
             let (fsr, code) = crate::fsr::create(library, desc);
             (Some(fsr), code)
         }
@@ -1785,13 +1958,21 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         passthrough: passthrough && upscaler == OWN,
     };
     // The G-buffer is watched, and the guide decode pass made, only for ray
-    // reconstruction.
+    // reconstruction. Leaving RR also drops decode textures (VRAM residual).
     crate::gbuffer::watch(ctx.rr);
     if ctx.rr {
+        RR_BROKEN.store(false, Relaxed);
+        *RR_FELL_BACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::rrdecode::prepare();
+    } else {
+        leave_ray_reconstruction();
     }
     tracing::info!(
-        upscaler = if ctx.passthrough { "passthrough" } else { name(upscaler) },
+        upscaler = if ctx.passthrough {
+            "passthrough"
+        } else {
+            name(upscaler)
+        },
         flags = format_args!("{:#x}", ctx.flags),
         hdr = ctx.flags & FFX_HDR != 0,
         depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0,
@@ -1816,11 +1997,23 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
         return FFX_PARAMETER;
     }
     // SAFETY: made by `create_context`; the title destroys it once.
-    drop(unsafe { Box::from_raw(ctx.cast::<Context>()) });
+    let ctx = unsafe { Box::from_raw(ctx.cast::<Context>()) };
+    if ctx.rr {
+        leave_ray_reconstruction();
+    }
+    drop(ctx);
     // SAFETY: the title's slot.
     unsafe { context.write(std::ptr::null_mut()) };
     tracing::debug!("upscaler: the title destroyed its FidelityFX context");
     FFX_OK
+}
+
+/// Stop RR watch/decode and clear per-run RR failure sticky state.
+fn leave_ray_reconstruction() {
+    crate::gbuffer::clear();
+    crate::rrdecode::release();
+    RR_BROKEN.store(false, Relaxed);
+    *RR_FELL_BACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// FSR's Halton number (`ffx_fsr3upscaler.cpp` `halton`).
@@ -1842,7 +2035,11 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
         return FFX_PARAMETER;
     }
     // SAFETY: the title's slot, holding what `create_context` wrote.
-    let ctx = if context.is_null() { std::ptr::null_mut() } else { unsafe { context.read() } };
+    let ctx = if context.is_null() {
+        std::ptr::null_mut()
+    } else {
+        unsafe { context.read() }
+    };
     if !ctx.is_null() {
         // SAFETY: made by `create_context`, alive until the title destroys
         // it.
@@ -1930,7 +2127,11 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
 fn once_unknown(call: &str, kind: u64) {
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.swap(true, Relaxed) {
-        tracing::warn!(call, kind = format_args!("{kind:#x}"), "DLSS: a FidelityFX description of a kind not answered (said once)");
+        tracing::warn!(
+            call,
+            kind = format_args!("{kind:#x}"),
+            "DLSS: a FidelityFX description of a kind not answered (said once)"
+        );
     }
 }
 
@@ -1951,11 +2152,19 @@ fn once_failed(what: &str, result: u32) {
 fn fail_fill_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_DLSS_FAIL_FILL").ok().as_deref().is_some_and(|v| {
-            matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
-        });
+        let on = !std::env::var("LARP_DLSS_FAIL_FILL")
+            .ok()
+            .as_deref()
+            .is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "off" | "false" | "no"
+                )
+            });
         if !on {
-            tracing::info!("upscaler: LARP_DLSS_FAIL_FILL=0; failed evaluates leave the previous output");
+            tracing::info!(
+                "upscaler: LARP_DLSS_FAIL_FILL=0; failed evaluates leave the previous output"
+            );
         }
         on
     })
@@ -2032,7 +2241,10 @@ fn make_feature(
         once_failed("allocating a parameter map", result);
         return None;
     }
-    let map = Map { params, layout: ngx.layout };
+    let map = Map {
+        params,
+        layout: ngx.layout,
+    };
     let quality = perf_quality(render[0] as f32 / output[0].max(1) as f32);
     let mut flags = 0;
     if ctx.flags & FFX_HDR != 0 {
@@ -2085,7 +2297,11 @@ fn make_feature(
             c"DLSS.Hint.Render.Preset.UltraQuality",
         ]
     };
-    let preset_val = if rr { ngx.rr_preset } else { preset_for(quality) };
+    let preset_val = if rr {
+        ngx.rr_preset
+    } else {
+        preset_for(quality)
+    };
     for hint in hints {
         map.set_u32(hint, preset_val);
     }
@@ -2099,7 +2315,11 @@ fn make_feature(
     };
     memory("right before the DLSS feature is made");
     // SAFETY: an open host list, a map of the core's and its out pointer.
-    let feature = if rr { NGX_FEATURE_RAY_RECONSTRUCTION } else { NGX_FEATURE_SUPER_SAMPLING };
+    let feature = if rr {
+        NGX_FEATURE_RAY_RECONSTRUCTION
+    } else {
+        NGX_FEATURE_SUPER_SAMPLING
+    };
     let result = unsafe { (ngx.create)(list, feature, params, &mut handle) };
     memory("right after the DLSS feature is made");
     if !succeeded(result) || handle.is_null() {
@@ -2138,12 +2358,16 @@ fn input(list: &crate::host::HostList, resource: This) -> Option<*mut c_void> {
 }
 
 /// As [`input`], the host copy itself (for [`crate::fsr`]).
-pub(crate) fn input_resource<'a>(list: &crate::host::HostList, resource: This) -> Option<&'a ID3D12Resource> {
+pub(crate) fn input_resource<'a>(
+    list: &crate::host::HostList,
+    resource: This,
+) -> Option<&'a ID3D12Resource> {
     const NON_PIXEL_SHADER_RESOURCE: u32 = 0x40;
     if resource.is_null() {
         return None;
     }
-    let aliased = crate::resource::alias_of(resource).is_some_and(|source| crate::texture::alias(list, resource, source));
+    let aliased = crate::resource::alias_of(resource)
+        .is_some_and(|source| crate::texture::alias(list, resource, source));
     #[cfg(feature = "diagnostics")]
     if !aliased
         && let Some(t) = crate::resource::host_resource(resource)
@@ -2164,7 +2388,10 @@ fn output(list: &crate::host::HostList, resource: This) -> Option<*mut c_void> {
 }
 
 /// As [`output`], the host copy itself (for [`crate::fsr`]).
-pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) -> Option<&'a ID3D12Resource> {
+pub(crate) fn output_resource<'a>(
+    list: &crate::host::HostList,
+    resource: This,
+) -> Option<&'a ID3D12Resource> {
     const UNORDERED_ACCESS: u32 = 0x8;
     if resource.is_null() {
         return None;
@@ -2196,6 +2423,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     }
     // SAFETY: made by `create_context`, alive until the title destroys it.
     let ctx = unsafe { &*ctx.cast::<Context>() };
+    let rr_selected = rr_selected(ctx.rr, ASKED_UPSCALER.load(Relaxed));
     let title_list = read::<usize>(desc, 0x10) as This;
     // `FfxApiResource`: the resource first, 0x30 bytes each.
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
@@ -2228,7 +2456,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     if dispatch_flags != 0 && ctx.fsr.is_none() {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::warn!(flags = format_args!("{dispatch_flags:#x}"), "DLSS: a dispatch has FidelityFX flags DLSS has no input for (said once)");
+            tracing::warn!(
+                flags = format_args!("{dispatch_flags:#x}"),
+                "DLSS: a dispatch has FidelityFX flags DLSS has no input for (said once)"
+            );
         }
     }
     for (i, v) in render.iter().chain(&upscale).enumerate() {
@@ -2237,7 +2468,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     {
         let mut j = JITTER.lock().unwrap_or_else(|e| e.into_inner());
         let j = j.get_or_insert([f32::MAX, f32::MIN, f32::MAX, f32::MIN]);
-        *j = [j[0].min(jitter[0]), j[1].max(jitter[0]), j[2].min(jitter[1]), j[3].max(jitter[1])];
+        *j = [
+            j[0].min(jitter[0]),
+            j[1].max(jitter[0]),
+            j[2].min(jitter[1]),
+            j[3].max(jitter[1]),
+        ];
     }
     {
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -2262,7 +2498,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             resources: [color, depth, vectors, exposure, out].map(|r| r as usize),
             sizes: [render[0], render[1], upscale[0], upscale[1]],
             reset,
-            sound: [pre_exposure.is_finite() && pre_exposure > 0.0, frame_ms.is_finite() && frame_ms > 0.0],
+            sound: [
+                pre_exposure.is_finite() && pre_exposure > 0.0,
+                frame_ms.is_finite() && frame_ms > 0.0,
+            ],
         },
         pre_exposure,
         frame_ms,
@@ -2288,7 +2527,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         );
     }
     // Ray Reconstruction is NGX-only (guides + feature 13); skip Streamline SR.
-    if !ctx.rr && crate::slsr::backend_streamline() {
+    if !rr_selected && crate::slsr::backend_streamline() {
         if crate::slsr::ready() {
             if crate::slsr::prefer_ngx_this_frame() {
                 static SAID: AtomicBool = AtomicBool::new(false);
@@ -2332,7 +2571,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         } else {
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
-                tracing::warn!("upscaler: Streamline SR was asked for but is not ready; falling back to NGX");
+                tracing::warn!(
+                    "upscaler: Streamline SR was asked for but is not ready; falling back to NGX"
+                );
             }
         }
     }
@@ -2377,7 +2618,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
     crate::list::with_state(title_list, |list, state| {
         ran = true;
-        let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
+        let found = (
+            input(list, color),
+            input(list, depth),
+            input(list, vectors),
+            output(list, out),
+        );
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
@@ -2398,11 +2644,14 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
         let raw = list.list.as_raw();
-        let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
+        let wanted_render = [
+            ctx.max_render[0].max(render[0]),
+            ctx.max_render[1].max(render[1]),
+        ];
         // Ray reconstruction where its guides and the title's camera are
         // there, else Super Resolution. A change of kind is a feature made
         // anew: its history starts over (the camera came or went).
-        let rr_inputs = ctx.rr.then(|| rr_inputs(render, planes, fov, depth_inverted));
+        let rr_inputs = rr_selected.then(|| rr_inputs(render, planes, fov, depth_inverted));
         if let Some(inputs) = &rr_inputs {
             rr_fell_back(inputs.as_ref().err().copied());
         }
@@ -2473,7 +2722,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             },
             None => None,
         };
-        let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
+        let map = Map {
+            params: feature.params as *mut Params,
+            layout: ngx.layout,
+        };
         crate::cardzones::own(list, CARD_UPSCALING);
         let (result, reset) = {
             let _held = lock();
@@ -2515,11 +2767,25 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_f32(c"Sharpness", 0.0);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-            map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
+            map.set_f32(
+                c"DLSS.Pre.Exposure",
+                if pre_exposure == 0.0 {
+                    1.0
+                } else {
+                    pre_exposure
+                },
+            );
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
             map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
             // SAFETY: an open host list, a live feature and its map.
-            let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
+            let result = unsafe {
+                (ngx.evaluate)(
+                    raw,
+                    feature.handle as *const c_void,
+                    map.params,
+                    std::ptr::null(),
+                )
+            };
             feature.history.evaluated(dispatch, result);
             (result, reset)
         };
@@ -2560,7 +2826,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             if fail_fill_enabled() && copy_colour_to_output(list, title_color, title_out) {
                 static SAID: AtomicBool = AtomicBool::new(false);
                 if !SAID.swap(true, Relaxed) {
-                    tracing::warn!("DLSS: evaluate failed; colour copied to output for this frame (LARP_DLSS_FAIL_FILL)");
+                    tracing::warn!(
+                        "DLSS: evaluate failed; colour copied to output for this frame (LARP_DLSS_FAIL_FILL)"
+                    );
                 }
                 // Still feed FG inputs so passthrough-quality frames can interpolate.
                 crate::dlssfg::dispatched(
@@ -2603,10 +2871,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 /// Notes why this dispatch is not ray reconstruction's; a line when that
 /// changes.
 fn rr_fell_back(why: Option<&'static str>) {
-    let was = std::mem::replace(&mut *RR_FELL_BACK.lock().unwrap_or_else(|e| e.into_inner()), why);
+    let was = std::mem::replace(
+        &mut *RR_FELL_BACK.lock().unwrap_or_else(|e| e.into_inner()),
+        why,
+    );
     if was != why {
         match why {
-            Some(why) => tracing::info!("DLSS Ray Reconstruction: Super Resolution in its place ({why})"),
+            Some(why) => {
+                tracing::info!("DLSS Ray Reconstruction: Super Resolution in its place ({why})")
+            }
             None => tracing::info!("DLSS Ray Reconstruction: it does the upscaling"),
         }
     }
@@ -2614,7 +2887,9 @@ fn rr_fell_back(why: Option<&'static str>) {
 
 fn rr_broke(why: &'static str) {
     if !RR_BROKEN.swap(true, Relaxed) {
-        tracing::warn!("DLSS Ray Reconstruction failed ({why}); DLSS Super Resolution does the upscaling from now on");
+        tracing::warn!(
+            "DLSS Ray Reconstruction failed ({why}); DLSS Super Resolution does the upscaling from now on"
+        );
     }
 }
 
@@ -2649,7 +2924,12 @@ fn rr_guides(
     let (Some(albedo), Some(normals), Some(specular)) = (albedo, normals, specular) else {
         return Err("a G-buffer target has no host copy");
     };
-    crate::rrdecode::record(list, [albedo, normals, specular], guides.albedo_srgb, render)
+    crate::rrdecode::record(
+        list,
+        [albedo, normals, specular],
+        guides.albedo_srgb,
+        render,
+    )
 }
 
 /// 1:1 colour copy for OWN + frame generation: no NGX / FSR evaluate.
@@ -2677,7 +2957,8 @@ fn dispatch_passthrough(
         ran = true;
         let has_color = input_resource(list, color).is_some();
         let has_out = output_resource(list, out).is_some();
-        let (Some(src), Some(dst)) = (input_resource(list, color), output_resource(list, out)) else {
+        let (Some(src), Some(dst)) = (input_resource(list, color), output_resource(list, out))
+        else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
@@ -2724,17 +3005,31 @@ fn dispatch_passthrough(
 
 #[cfg(test)]
 mod tests {
-    use super::{GRID, History, crop_grid_padding, full_grid_size, parse_negate_jitter};
+    use super::{
+        DLSS_RR, GRID, History, crop_grid_padding, full_grid_size, parse_negate_jitter, rr_selected,
+    };
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
+
+    #[test]
+    fn leaving_rr_takes_effect_before_the_context_is_recreated() {
+        assert!(rr_selected(true, DLSS_RR));
+        assert!(!rr_selected(true, super::DLSS));
+        assert!(!rr_selected(true, super::OWN));
+        assert!(!rr_selected(true, u32::MAX));
+        assert!(!rr_selected(false, DLSS_RR));
+    }
 
     #[test]
     fn passthrough_render_size_keeps_near_full_output() {
         // 1080 is not a multiple of GRID(16) → snap down then clamp to output.
         assert_eq!(full_grid_size(1920, 1080), (1920, 1072));
         assert_eq!(full_grid_size(1920, 1088), (1920, 1088));
-        assert_eq!(full_grid_size(1919, 1079), ((1919 / GRID) * GRID, (1079 / GRID) * GRID));
+        assert_eq!(
+            full_grid_size(1919, 1079),
+            ((1919 / GRID) * GRID, (1079 / GRID) * GRID)
+        );
         assert_eq!(full_grid_size(1, 1), (1, 1));
     }
 
@@ -2858,15 +3153,25 @@ mod tests {
 /// The report's line (diagnostics builds): what was counted since the last.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
-    if NGX.get().is_none() && !crate::fsr::ready(crate::ffx::Library::Amd) && !crate::fsr::ready(crate::ffx::Library::Ditto) {
+    if NGX.get().is_none()
+        && !crate::fsr::ready(crate::ffx::Library::Amd)
+        && !crate::fsr::ready(crate::ffx::Library::Ditto)
+    {
         return;
     }
     let per = |v: &AtomicU64| v.swap(0, Relaxed) as f64 / frames;
     let jitter = JITTER.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let jitter = jitter.map_or("none".to_owned(), |j| format!("x {:.3}..{:.3}, y {:.3}..{:.3}", j[0], j[1], j[2], j[3]));
+    let jitter = jitter.map_or("none".to_owned(), |j| {
+        format!("x {:.3}..{:.3}, y {:.3}..{:.3}", j[0], j[1], j[2], j[3])
+    });
     let s: Vec<u32> = SIZES.iter().map(|v| v.load(Relaxed)).collect();
-    let pre = PRE_EXPOSURE.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let pre = pre.map_or("none".to_owned(), |(p, bad)| format!("{}..{}, {bad} not finite", p[0], p[1]));
+    let pre = PRE_EXPOSURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let pre = pre.map_or("none".to_owned(), |(p, bad)| {
+        format!("{}..{}, {bad} not finite", p[0], p[1])
+    });
     let fsr = crate::fsr::report(frames);
     tracing::debug!(
         "  upscaler (LARP_UPSCALER) per frame: DLSS {:.2} evaluated ({:.2} by Ray Reconstruction), {:.2} failed, {:.2} resets, {:.2} dispatches \

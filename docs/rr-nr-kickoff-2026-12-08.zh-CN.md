@@ -18,7 +18,7 @@
 ## 2. RR 使用
 
 1. 确认模型目录有 `nvngx_dlssd.dll`（启动器通常设 `LARP_DLSS_PATH=bin\dlss`）。  
-2. F10 → Upscaler → `dlss-rr`，或 `LARP_UPSCALER=dlss-rr`／`4`；可选 `LARP_DLSS_RR_PRESET=default|d|e|f`。  
+2. F10 → Upscaler → `dlss-rr`，或 `LARP_UPSCALER=dlss-rr`／`4`；可选 F10 **DLSS 光线重建预设**／`LARP_DLSS_RR_PRESET=default|d|e|f`（下次启动生效）。
 3. 延迟场景应出现 G-buffer 找到的日志；无 guides／相机时状态行说明 SR 顶替。  
 4. 可随时切回 `dlss`。Streamline `sl.dlss_d` 不是默认路径。
 

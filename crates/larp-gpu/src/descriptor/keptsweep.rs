@@ -25,7 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_KEPT_SWEEP").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        let on =
+            std::env::var("LARP_KEPT_SWEEP").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
         if on {
             tracing::info!(
                 "LARP_KEPT_SWEEP=1: slots of released buffers let go of them (larpcity/larp #905)"

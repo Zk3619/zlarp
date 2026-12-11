@@ -169,7 +169,7 @@ impl ImageInfo {
             None => Vec::new(),
         };
         let delay_imports = parse_delay_imports(&file, size_of_image)?;
-        let exports = parse_exports(&file)?;
+        let exports = parse_exports(&file, size_of_image)?;
         let tls = parse_tls(&file, data, opt.image_base(), size_of_image)?;
         let codeview = file.pdb_info()?.map(|cv| CodeViewInfo {
             pdb_path: String::from_utf8_lossy(cv.path()).into_owned(),
@@ -353,12 +353,23 @@ fn entries<'data>(
     Ok(entries)
 }
 
-fn parse_exports(file: &PeFile64<'_>) -> Result<Vec<ExportInfo>, PeError> {
+fn parse_exports(file: &PeFile64<'_>, size_of_image: u32) -> Result<Vec<ExportInfo>, PeError> {
     let Some(table) = file.export_table()? else {
         return Ok(Vec::new());
     };
-    Ok(table
-        .exports()?
+    let exports = table.exports()?;
+    // Export targets are untrusted RVAs and must remain inside the image.
+    for export in &exports {
+        if let ExportTarget::Address(rva) = export.target
+            && rva >= size_of_image
+        {
+            return Err(PeError::Malformed(format!(
+                "export #{} address {rva:#x} is outside the image (size {size_of_image:#x})",
+                export.ordinal.0
+            )));
+        }
+    }
+    Ok(exports
         .into_iter()
         // An address of 0 marks an unused slot in the address table (a gap
         // in the ordinals), not an export at the image base.
@@ -510,6 +521,80 @@ mod tests {
         let info = ImageInfo::parse(&data).expect("in-image callback RVA must parse");
         let tls = info.tls.expect("TLS directory present");
         assert_eq!(tls.callback_rvas, vec![0x1200]);
+    }
+
+    /// Builds a minimal PE32+ with one named export `f` whose address table
+    /// slot is `target_rva`.
+    fn build_pe_with_export(target_rva: u32) -> Vec<u8> {
+        let mut data = vec![0u8; 0x400];
+        data[0..2].copy_from_slice(b"MZ");
+        data[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        data[0x80..0x84].copy_from_slice(b"PE\0\0");
+        data[0x84..0x86].copy_from_slice(&MACHINE_AMD64.to_le_bytes());
+        data[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        data[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
+        let opt = 0x98;
+        data[opt..opt + 2].copy_from_slice(&0x20Bu16.to_le_bytes());
+        data[opt + 16..opt + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[opt + 24..opt + 32].copy_from_slice(&IMAGE_BASE.to_le_bytes());
+        data[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[opt + 36..opt + 40].copy_from_slice(&0x200u32.to_le_bytes());
+        data[opt + 56..opt + 60].copy_from_slice(&SIZE_OF_IMAGE.to_le_bytes());
+        data[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes());
+        data[opt + 68..opt + 70].copy_from_slice(&3u16.to_le_bytes());
+        data[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        let export_dir = opt + 112;
+        data[export_dir..export_dir + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[export_dir + 4..export_dir + 8].copy_from_slice(&0x40u32.to_le_bytes());
+        let sh = 0x188;
+        data[sh..sh + 6].copy_from_slice(b".edata");
+        data[sh + 8..sh + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[sh + 12..sh + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[sh + 16..sh + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        data[sh + 20..sh + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        let ed = 0x200;
+        data[ed + 12..ed + 16].copy_from_slice(&0x1028u32.to_le_bytes());
+        data[ed + 16..ed + 20].copy_from_slice(&1u32.to_le_bytes());
+        data[ed + 20..ed + 24].copy_from_slice(&1u32.to_le_bytes());
+        data[ed + 24..ed + 28].copy_from_slice(&1u32.to_le_bytes());
+        data[ed + 28..ed + 32].copy_from_slice(&0x1030u32.to_le_bytes());
+        data[ed + 32..ed + 36].copy_from_slice(&0x1034u32.to_le_bytes());
+        data[ed + 36..ed + 40].copy_from_slice(&0x1038u32.to_le_bytes());
+        data[0x228..0x22A].copy_from_slice(b"f\0");
+        data[0x230..0x234].copy_from_slice(&target_rva.to_le_bytes());
+        data[0x234..0x238].copy_from_slice(&0x1028u32.to_le_bytes());
+        data[0x238..0x23A].copy_from_slice(&0u16.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn export_address_at_size_of_image_is_rejected() {
+        let data = build_pe_with_export(SIZE_OF_IMAGE);
+        let err = ImageInfo::parse(&data).expect_err("export at SizeOfImage is out of bounds");
+        assert!(
+            matches!(err, PeError::Malformed(_)),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn export_address_past_size_of_image_is_rejected() {
+        let data = build_pe_with_export(SIZE_OF_IMAGE + 1);
+        let err = ImageInfo::parse(&data).expect_err("export past SizeOfImage is out of bounds");
+        assert!(
+            matches!(err, PeError::Malformed(_)),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn export_address_inside_image_parses() {
+        let data = build_pe_with_export(0x1100);
+        let info = ImageInfo::parse(&data).expect("in-image export is valid");
+        assert_eq!(info.exports.len(), 1);
+        assert_eq!(info.exports[0].name.as_deref(), Some("f"));
+        assert_eq!(info.exports[0].rva, Some(0x1100));
+        assert!(info.exports[0].forward.is_none());
     }
 
     #[test]

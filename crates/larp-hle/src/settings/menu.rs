@@ -13,7 +13,7 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mouse;
 
-use super::{Selection, Pick, QUEUED, State, extra, file, save, state};
+use super::{Pick, QUEUED, Selection, State, extra, file, save, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -152,6 +152,8 @@ struct Rebind {
 
 #[derive(Default)]
 pub(super) struct Menu {
+    pub(super) review: Option<super::recommend::Review>,
+    pub(super) prompt_due: bool,
     open: bool,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
@@ -190,7 +192,10 @@ pub(super) struct Menu {
 
 /// The menu's own file as it stands: read once, then as changed.
 pub(super) fn values(s: &State) -> std::collections::BTreeMap<String, String> {
-    s.menu.values.clone().unwrap_or_else(|| super::menu_values(&s.path))
+    s.menu
+        .values
+        .clone()
+        .unwrap_or_else(|| super::menu_values(&s.path))
 }
 
 /// A value of the menu's own file.
@@ -241,7 +246,10 @@ pub(super) const SEE_DEFAULT: u8 = 20;
 
 /// How much of the game shows through the new look, in percent.
 pub(super) fn see(s: &State) -> u8 {
-    value(s, "see").and_then(|v| v.parse().ok()).filter(|v| SEES.contains(v)).unwrap_or(SEE_DEFAULT)
+    value(s, "see")
+        .and_then(|v| v.parse().ok())
+        .filter(|v| SEES.contains(v))
+        .unwrap_or(SEE_DEFAULT)
 }
 
 /// The see-through set to `to` and kept in the menu's file.
@@ -253,7 +261,10 @@ pub(super) fn set_see(s: &mut State, to: u8) {
 pub(super) fn switch_console(s: &mut State) {
     let to = !series_s(s);
     set_value(s, "console", Some(if to { "series-s" } else { "series-x" }));
-    println!("settings       menu: console at the next start -> {}", if to { "Series S" } else { "Series X" });
+    println!(
+        "settings       menu: console at the next start -> {}",
+        if to { "Series S" } else { "Series X" }
+    );
 }
 
 /// The other style, kept in its file.
@@ -283,18 +294,25 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
             }
         }
         list.push(STYLE_ROW);
-        list.extend([IMPORT_ROW, EXPORT_ROW]);
+        list.extend([IMPORT_ROW, EXPORT_ROW, RECOMMEND_ROW]);
     }
     list
 }
 
 /// Start options shown on the classic Picture page (new look has them in LAYOUT).
 /// `fg_preset` is omitted: official NGX/Streamline APIs cannot apply it.
-const CLASSIC_START_KEYS: &[&str] = &["dlss_preset", "sr_backend", "fg_backend", "mfg_unlocker"];
+const CLASSIC_START_KEYS: &[&str] = &[
+    "dlss_preset",
+    "dlss_rr_preset",
+    "sr_backend",
+    "fg_backend",
+    "mfg_unlocker",
+];
 
 /// The menu's style as a row of the classic panel (not one of the options).
 const IMPORT_ROW: usize = usize::MAX - 3;
 const EXPORT_ROW: usize = usize::MAX - 4;
+const RECOMMEND_ROW: usize = usize::MAX - 5;
 const STYLE_ROW: usize = usize::MAX;
 const DISPLAY_ROW: usize = usize::MAX - 1;
 /// Encodes a `STARTS` index as a classic-panel sentinel (`START_ROW_BASE - i`).
@@ -332,7 +350,10 @@ mod preset_tests {
         let mut s = super::super::preset::tests::state_for(path.clone(), text);
         s.menu.values = Some(Default::default());
         s.menu.open = true;
-        let preset = on_page(&s, TAB_PICTURE).iter().position(|&i| i == PRESET_ROW).unwrap();
+        let preset = on_page(&s, TAB_PICTURE)
+            .iter()
+            .position(|&i| i == PRESET_ROW)
+            .unwrap();
         s.menu.cursor[TAB_PICTURE] = preset;
         act_on(&mut s, CONFIRM);
         assert!(super::super::preset::active(&s.file));
@@ -343,7 +364,10 @@ mod preset_tests {
         for _ in preset..style {
             act_on(&mut s, DOWN);
         }
-        assert_eq!(on_page(&s, TAB_PICTURE)[s.menu.cursor[TAB_PICTURE]], STYLE_ROW);
+        assert_eq!(
+            on_page(&s, TAB_PICTURE)[s.menu.cursor[TAB_PICTURE]],
+            STYLE_ROW
+        );
         for _ in preset..style {
             act_on(&mut s, UP);
         }
@@ -362,7 +386,10 @@ mod preset_tests {
 
 /// Where `pick` stands in an option's picks: the default first.
 pub(super) fn index(pick: Pick) -> usize {
-    match pick { Some(Selection::Preset(i)) => i + 1, _ => 0 }
+    match pick {
+        Some(Selection::Preset(i)) => i + 1,
+        _ => 0,
+    }
 }
 
 pub(super) fn pick(index: usize) -> Pick {
@@ -404,7 +431,12 @@ fn release_step(until: Instant, now: Instant, anything: bool) -> Option<Instant>
 
 /// Bounded variant of [`release_step`]: caps the post-dialog wait at
 /// `started + SWALLOW_MAX` so a stuck key cannot wedge input indefinitely.
-fn release_step_bounded(started: Instant, until: Instant, now: Instant, anything: bool) -> Option<Instant> {
+fn release_step_bounded(
+    started: Instant,
+    until: Instant,
+    now: Instant,
+    anything: bool,
+) -> Option<Instant> {
     let cap = started + SWALLOW_MAX;
     if now >= cap {
         return None;
@@ -466,7 +498,8 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     }
     if let Some((started, until)) = s.menu.dialog_release {
         let dialog_held = held != 0 || pad_buttons != 0 || !raw_vks.is_empty();
-        s.menu.dialog_release = release_step_bounded(started, until, now, dialog_held).map(|next| (started, next));
+        s.menu.dialog_release =
+            release_step_bounded(started, until, now, dialog_held).map(|next| (started, next));
         // The wait can end by the cap with a key still down: remember it as
         // held, so the next poll does not take it for a fresh press.
         s.menu.held = held;
@@ -508,10 +541,19 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             } else if vk == 0x2E {
                 match mouse::rebind_control_slot(meta.key, rb.slot, None) {
                     Ok((_, path)) => {
-                        s.menu.note = Some(i18n::format("controls.status.cleared", &[&meta.label(), &path.file_name().unwrap_or_default().to_string_lossy()]));
+                        s.menu.note = Some(i18n::format(
+                            "controls.status.cleared",
+                            &[
+                                &meta.label(),
+                                &path.file_name().unwrap_or_default().to_string_lossy(),
+                            ],
+                        ));
                     }
                     Err(e) => {
-                        s.menu.note = Some(i18n::format("controls.status.clear_failed", &[&meta.label(), &e]));
+                        s.menu.note = Some(i18n::format(
+                            "controls.status.clear_failed",
+                            &[&meta.label(), &e],
+                        ));
                     }
                 }
             } else {
@@ -523,10 +565,20 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
                             name,
                             path.display()
                         );
-                        s.menu.note = Some(i18n::format("controls.status.bound", &[&meta.label(), &name, &path.file_name().unwrap_or_default().to_string_lossy()]));
+                        s.menu.note = Some(i18n::format(
+                            "controls.status.bound",
+                            &[
+                                &meta.label(),
+                                &name,
+                                &path.file_name().unwrap_or_default().to_string_lossy(),
+                            ],
+                        ));
                     }
                     Err(e) => {
-                        s.menu.note = Some(i18n::format("controls.status.bind_failed", &[&meta.label(), &e]));
+                        s.menu.note = Some(i18n::format(
+                            "controls.status.bind_failed",
+                            &[&meta.label(), &e],
+                        ));
                     }
                 }
             }
@@ -549,11 +601,28 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
 
     let pressed = held & !s.menu.held;
     s.menu.held = held;
+    if s.menu.prompt_due && !s.menu.open {
+        s.menu.prompt_due = false;
+        if super::recommend::open(s, true) {
+            s.menu.open = true;
+            super::set_menu_open(true);
+            s.menu.swallow = None;
+            show(s);
+            return true;
+        }
+    }
     if pressed & FIRST_PERSON != 0
-        && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
+        && let Some(o) = s
+            .opts
+            .iter()
+            .position(|o| o.def.target == Target::FirstPerson)
     {
         // Its choices are off, on.
-        change(s, o, Some(Selection::Preset(usize::from(!crate::firstperson::on()))));
+        change(
+            s,
+            o,
+            Some(Selection::Preset(usize::from(!crate::firstperson::on()))),
+        );
         if s.menu.open {
             show(s);
         }
@@ -571,8 +640,13 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         return true;
     }
     if !s.menu.open {
-        let snapshot = s.menu.swallow.as_ref().map(|sw| (sw.actions, sw.pad_buttons));
-        let (block, expired_while_held) = post_close_step(&mut s.menu.swallow, held, pad_buttons, raw_vks, now);
+        let snapshot = s
+            .menu
+            .swallow
+            .as_ref()
+            .map(|sw| (sw.actions, sw.pad_buttons));
+        let (block, expired_while_held) =
+            post_close_step(&mut s.menu.swallow, held, pad_buttons, raw_vks, now);
         if expired_while_held && let Some((actions, sw_pad)) = snapshot {
             tracing::warn!(
                 actions = held & actions,
@@ -606,6 +680,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
 }
 
 pub(super) fn close(s: &mut State) {
+    s.menu.review = None;
     s.menu.open = false;
     s.menu.look.choosing = None;
     super::set_menu_open(false);
@@ -637,6 +712,10 @@ fn keep_cursor_in_view(s: &mut State) {
 }
 
 fn act_on(s: &mut State, act: u32) {
+    if s.menu.review.is_some() {
+        super::recommend::act_on(s, act);
+        return;
+    }
     if super::look::act_on_mfg_ask(s, act) {
         return;
     }
@@ -657,6 +736,10 @@ fn act_on(s: &mut State, act: u32) {
         super::share::action(s, o == IMPORT_ROW);
         return;
     }
+    if o == RECOMMEND_ROW && act & CONFIRM != 0 {
+        super::recommend::open(s, false);
+        return;
+    }
     if o == PRESET_ROW && act & CONFIRM != 0 {
         super::preset::set(s, !super::preset::active(&s.file));
         return;
@@ -666,7 +749,11 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| {
-        o != STYLE_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW
+        o != STYLE_ROW
+            && o != PRESET_ROW
+            && o != IMPORT_ROW
+            && o != EXPORT_ROW
+            && o != RECOMMEND_ROW
     }) {
         let start_i = if o == DISPLAY_ROW {
             Some(display_option())
@@ -705,7 +792,13 @@ fn act_on(s: &mut State, act: u32) {
         s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
-    } else if act & CONFIRM != 0 && o != STYLE_ROW && o != PRESET_ROW && o != IMPORT_ROW && o != EXPORT_ROW {
+    } else if act & CONFIRM != 0
+        && o != STYLE_ROW
+        && o != PRESET_ROW
+        && o != IMPORT_ROW
+        && o != EXPORT_ROW
+        && o != RECOMMEND_ROW
+    {
         let start_i = if o == DISPLAY_ROW {
             Some(display_option())
         } else {
@@ -738,8 +831,13 @@ fn act_on(s: &mut State, act: u32) {
 fn control_choice_count(row: ControlRow) -> usize {
     match row {
         ControlRow::Extra(i) => mouse::extra_count(i),
-        ControlRow::Enabled | ControlRow::InvertY | ControlRow::WheelInvert | ControlRow::KeyboardDriving => 2,
-        ControlRow::ControllerLayout | ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults => 3,
+        ControlRow::Enabled
+        | ControlRow::InvertY
+        | ControlRow::WheelInvert
+        | ControlRow::KeyboardDriving => 2,
+        ControlRow::ControllerLayout
+        | ControlRow::VehicleAutoCenter
+        | ControlRow::ResetDefaults => 3,
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -767,16 +865,29 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
 fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
     let key = match row {
         ControlRow::Extra(i) => return mouse::extra_choice(i, idx),
-        ControlRow::ControllerLayout => match idx { 1 => "controls.layout.classic", 2 => "controls.layout.left_handed", _ => "controls.layout.default" },
-        ControlRow::Enabled | ControlRow::InvertY | ControlRow::WheelInvert | ControlRow::KeyboardDriving => {
-            if idx == 0 { "menu.choice.off" } else { "menu.choice.on" }
+        ControlRow::ControllerLayout => match idx {
+            1 => "controls.layout.classic",
+            2 => "controls.layout.left_handed",
+            _ => "controls.layout.default",
+        },
+        ControlRow::Enabled
+        | ControlRow::InvertY
+        | ControlRow::WheelInvert
+        | ControlRow::KeyboardDriving => {
+            if idx == 0 {
+                "menu.choice.off"
+            } else {
+                "menu.choice.on"
+            }
         }
         ControlRow::VehicleAutoCenter => match idx {
             0 => "menu.choice.off",
             1 => "controls.choice.auto",
             _ => "menu.choice.on",
         },
-        ControlRow::Sensitivity => return format!("{:.2}", SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
+        ControlRow::Sensitivity => {
+            return format!("{:.2}", SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]);
+        }
         ControlRow::ResetDefaults => match idx {
             1 => "controls.choice.standard",
             2 => "controls.choice.fps",
@@ -793,7 +904,9 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
         ControlRow::ControllerLayout => mouse::set_controller_layout(idx),
         ControlRow::Enabled => mouse::set_live_enabled(idx != 0),
         ControlRow::KeyboardDriving => mouse::set_keyboard_driving(idx != 0),
-        ControlRow::Sensitivity => mouse::set_sensitivity(SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
+        ControlRow::Sensitivity => {
+            mouse::set_sensitivity(SENS_STEPS[idx.min(SENS_STEPS.len() - 1)])
+        }
         ControlRow::InvertY => mouse::set_invert_y(idx != 0),
         ControlRow::WheelInvert => mouse::set_wheel_invert(idx != 0),
         ControlRow::VehicleAutoCenter => mouse::set_vehicle_auto_center_mode(match idx {
@@ -813,7 +926,13 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             let file = path.file_name().unwrap_or_default().to_string_lossy();
             match row {
                 ControlRow::ResetDefaults => i18n::format(
-                    if idx == 1 { "controls.status.standard" } else { "controls.status.fps" }, &[&file]),
+                    if idx == 1 {
+                        "controls.status.standard"
+                    } else {
+                        "controls.status.fps"
+                    },
+                    &[&file],
+                ),
                 _ => {
                     let (label, value, _, _) = control_row_info(row);
                     i18n::format("controls.status.changed", &[&label, &value, &file])
@@ -860,9 +979,7 @@ fn act_on_controls(s: &mut State, act: u32) {
     } else if act & CONFIRM != 0 {
         match cur {
             ControlRow::Enabled if mouse::controls_mode() == mouse::ControlsMode::Pad => {
-                s.menu.note = Some(
-                    i18n::text("controls.status.fixed").to_owned(),
-                );
+                s.menu.note = Some(i18n::text("controls.status.fixed").to_owned());
             }
             ControlRow::Bind(control_idx) => {
                 begin_rebind(s, control_idx);
@@ -881,25 +998,38 @@ fn act_on_controls(s: &mut State, act: u32) {
 /// Shared by both menu styles; the selected slot is the only one replaced.
 pub(super) fn begin_rebind(s: &mut State, control_idx: usize) {
     mouse::set_capturing_rebind(true);
-    s.menu.rebind = Some(Rebind { control_idx, slot: s.menu.binding_slot, wait_release: true });
+    s.menu.rebind = Some(Rebind {
+        control_idx,
+        slot: s.menu.binding_slot,
+        wait_release: true,
+    });
     s.menu.note = Some(i18n::text("controls.rebind.prompt").to_owned());
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
-    if s.opts[o].wanted == to { return; }
+    if s.opts[o].wanted == to {
+        return;
+    }
     let def = s.opts[o].def;
     let fresh_text = match super::read_text_strict(&s.path) {
         Ok(text) => text,
-        Err(e) => { s.menu.note = Some(i18n::format("settings.save_failed", &[&e.to_string()])); return; }
+        Err(e) => {
+            s.menu.note = Some(i18n::format("settings.save_failed", &[&e.to_string()]));
+            return;
+        }
     };
     let mut file = file::File::parse(&fresh_text);
     if file.get(def.key) != s.file.get(def.key) {
         s.menu.note = Some(i18n::text("settings.external_conflict").into());
         return;
     }
-    file.set(def.key, &to.map_or_else(|| "default".to_owned(), |pick| pick.text(def)), def.page);
+    file.set(
+        def.key,
+        &to.map_or_else(|| "default".to_owned(), |pick| pick.text(def)),
+        def.page,
+    );
     // Layer-owned live options (FG, DLSS 5 NR, Reflex, …): apply before the
     // disk write. Waiting on antivirus / cloud sync of settings.ini made
     // Streamline FG and NR toggles look like they took effect late.
@@ -966,7 +1096,7 @@ pub(super) fn apply_change(s: &mut State, o: usize, to: Pick) {
 }
 
 /// Words / characters of `text` in lines of at most `width` display columns.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     let mut col = 0usize;
     let mut is_first_word = true;
@@ -1017,13 +1147,18 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 /// Clip translated text on character boundaries, respecting CJK display columns.
 fn fit_columns(text: &str, width: usize) -> String {
-    if i18n::display_width(text) <= width { return text.to_owned(); }
+    if i18n::display_width(text) <= width {
+        return text.to_owned();
+    }
     let budget = width.saturating_sub(3);
     let mut used = 0;
-    let mut result: String = text.chars().take_while(|&ch| {
-        used += i18n::char_width(ch);
-        used <= budget
-    }).collect();
+    let mut result: String = text
+        .chars()
+        .take_while(|&ch| {
+            used += i18n::char_width(ch);
+            used <= budget
+        })
+        .collect();
     result.push_str(&"..."[..width.min(3)]);
     result
 }
@@ -1090,11 +1225,26 @@ fn title_row(page: usize) -> Row {
 }
 
 fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'static str) {
-    let on_off = |v: bool| if v { i18n::text("menu.choice.on").to_owned() } else { i18n::text("menu.choice.off").to_owned() };
+    let on_off = |v: bool| {
+        if v {
+            i18n::text("menu.choice.on").to_owned()
+        } else {
+            i18n::text("menu.choice.off").to_owned()
+        }
+    };
     match item {
-        ControlRow::Extra(i) => (mouse::extra_label(i), mouse::extra_choice(i, mouse::extra_value(i)), "now", mouse::extra_about(i)),
-        ControlRow::ControllerLayout => (i18n::text("controls.layout.label"),
-            control_edit_choice_text(item, mouse::controller_layout() as usize), "now", i18n::text("controls.layout.about")),
+        ControlRow::Extra(i) => (
+            mouse::extra_label(i),
+            mouse::extra_choice(i, mouse::extra_value(i)),
+            "now",
+            mouse::extra_about(i),
+        ),
+        ControlRow::ControllerLayout => (
+            i18n::text("controls.layout.label"),
+            control_edit_choice_text(item, mouse::controller_layout() as usize),
+            "now",
+            i18n::text("controls.layout.about"),
+        ),
         ControlRow::Enabled => (
             i18n::text("controls.enabled.label"),
             on_off(mouse::live_enabled()),
@@ -1126,7 +1276,11 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
         ControlRow::KeyboardDriving => (
             i18n::text("look.start.keyboard_driving.label"),
             on_off(mouse::keyboard_driving_wanted()),
-            if crate::vehicle::keyboard_driving_supported() { "now" } else { "unsupported" },
+            if crate::vehicle::keyboard_driving_supported() {
+                "now"
+            } else {
+                "unsupported"
+            },
             i18n::text("look.start.keyboard_driving.about"),
         ),
         ControlRow::VehicleAutoCenter => (
@@ -1186,7 +1340,11 @@ fn show_controls(s: &State) {
             value = mouse::format_binding_slot(mouse::CONTROLS[i].key, s.menu.binding_slot);
         }
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, fit_columns(label, (VALUE_AT - LABEL_AT - 1) as usize), label_tone)];
+        let mut spans = vec![span(
+            LABEL_AT,
+            fit_columns(label, (VALUE_AT - LABEL_AT - 1) as usize),
+            label_tone,
+        )];
         let tag_text = i18n::text(match tag {
             "unsupported" => "controls.driving.unavailable",
             "env" => "menu.when.env",
@@ -1200,8 +1358,16 @@ fn show_controls(s: &State) {
             _ => Tone::Now,
         };
         if selected && s.menu.rebind.is_some() {
-            spans.push(span(VALUE_AT, i18n::text("controls.rebind.press"), Tone::Later));
-            spans.push(span(WHEN_AT, i18n::text("controls.tag.listening"), Tone::Later));
+            spans.push(span(
+                VALUE_AT,
+                i18n::text("controls.rebind.press"),
+                Tone::Later,
+            ));
+            spans.push(span(
+                WHEN_AT,
+                i18n::text("controls.tag.listening"),
+                Tone::Later,
+            ));
         } else if selected && let Some(e) = s.menu.edit {
             spans.push(span(
                 VALUE_AT,
@@ -1213,7 +1379,9 @@ fn show_controls(s: &State) {
             spans.push(span(VALUE_AT, value, Tone::Value));
             spans.push(span(WHEN_AT, tag_text, tag_tone));
         }
-        if spans.iter().any(|sp| sp.column == VALUE_AT && i18n::display_width(&sp.text) as u16 >= WHEN_AT - VALUE_AT) {
+        if spans.iter().any(|sp| {
+            sp.column == VALUE_AT && i18n::display_width(&sp.text) as u16 >= WHEN_AT - VALUE_AT
+        }) {
             spans.retain(|sp| sp.column != WHEN_AT);
         }
         rows.push(row(
@@ -1240,9 +1408,14 @@ fn show_controls(s: &State) {
     let effect_text = if s.menu.rebind.is_some() {
         i18n::text("controls.effect.rebind").to_owned()
     } else if matches!(list.get(at), Some(ControlRow::KeyboardDriving)) {
-        super::extra::driving_note().unwrap_or(i18n::text("controls.effect.live")).to_owned()
+        super::extra::driving_note()
+            .unwrap_or(i18n::text("controls.effect.live"))
+            .to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
-        i18n::format("controls.effect.default", &[&mouse::CONTROLS[i].default_text])
+        i18n::format(
+            "controls.effect.default",
+            &[&mouse::CONTROLS[i].default_text],
+        )
     } else {
         i18n::text("controls.effect.live").to_owned()
     };
@@ -1263,8 +1436,9 @@ fn show_controls(s: &State) {
         ));
     }
 
-    let status = s.menu.note.clone().unwrap_or_else(||
-        i18n::format("controls.status.file", &[&mouse::controls_path().display()]));
+    let status = s.menu.note.clone().unwrap_or_else(|| {
+        i18n::format("controls.status.file", &[&mouse::controls_path().display()])
+    });
     let status = fit_columns(&status, (COLUMNS - 2) as usize);
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
@@ -1288,6 +1462,10 @@ fn show_controls(s: &State) {
 /// the classic panel if it is chosen or the new look cannot be painted.
 /// MFG Unlocker confirm uses the look overlay even while classic is selected.
 fn show(s: &State) {
+    if s.menu.review.is_some() {
+        super::recommend::show(s);
+        return;
+    }
     if (!classic(s) || s.menu.look.ask_mfg) && super::look::show(s) {
         return;
     }
@@ -1332,37 +1510,122 @@ fn show_classic(s: &State) {
                 as_start_row(o).expect("start row")
             };
             let fixed = extra::fixed(i);
-            let choice = s.menu.edit.filter(|_| selected).unwrap_or_else(|| extra::current(s, i));
+            let choice = s
+                .menu
+                .edit
+                .filter(|_| selected)
+                .unwrap_or_else(|| extra::current(s, i));
             let value = extra::name(extra::STARTS[i].values[choice].1);
-            let value = if selected && s.menu.edit.is_some() { format!("< {value} >") } else { value.to_owned() };
+            let value = if selected && s.menu.edit.is_some() {
+                format!("< {value} >")
+            } else {
+                value.to_owned()
+            };
             let label_key = format!("look.start.{}.label", extra::STARTS[i].key);
             let label = i18n::text(&label_key).to_owned();
             rows.push(row(
-                if selected { Band::Selected } else { Band::Plain },
+                if selected {
+                    Band::Selected
+                } else {
+                    Band::Plain
+                },
                 vec![
-                    span(LABEL_AT, label, if selected { Tone::Heading } else { Tone::Text }),
-                    span(VALUE_AT, value, if fixed { Tone::Fixed } else { Tone::Value }),
-                    span(WHEN_AT, i18n::text(if fixed { "menu.when.env" } else { "menu.when.now" }), if fixed { Tone::Fixed } else { Tone::Now }),
+                    span(
+                        LABEL_AT,
+                        label,
+                        if selected { Tone::Heading } else { Tone::Text },
+                    ),
+                    span(
+                        VALUE_AT,
+                        value,
+                        if fixed { Tone::Fixed } else { Tone::Value },
+                    ),
+                    span(
+                        WHEN_AT,
+                        i18n::text(if fixed {
+                            "menu.when.env"
+                        } else {
+                            "menu.when.now"
+                        }),
+                        if fixed { Tone::Fixed } else { Tone::Now },
+                    ),
+                ],
+            ));
+            continue;
+        }
+        if o == RECOMMEND_ROW {
+            rows.push(row(
+                if selected {
+                    Band::Selected
+                } else {
+                    Band::Plain
+                },
+                vec![
+                    span(LABEL_AT, i18n::text("recommend.row.label"), Tone::Text),
+                    span(VALUE_AT, i18n::text("recommend.row.value"), Tone::Value),
                 ],
             ));
             continue;
         }
         if matches!(o, IMPORT_ROW | EXPORT_ROW) {
-            rows.push(row(if selected { Band::Selected } else { Band::Plain }, vec![span(LABEL_AT, super::share::label(o == IMPORT_ROW), Tone::Text), span(VALUE_AT, "Enter", Tone::Value)]));
+            rows.push(row(
+                if selected {
+                    Band::Selected
+                } else {
+                    Band::Plain
+                },
+                vec![
+                    span(LABEL_AT, super::share::label(o == IMPORT_ROW), Tone::Text),
+                    span(VALUE_AT, "Enter", Tone::Value),
+                ],
+            ));
             continue;
         }
         if o == PRESET_ROW {
-            rows.push(row(if selected { Band::Selected } else { Band::Plain }, vec![span(LABEL_AT, larp_core::i18n::text("look.start.graphics_preset.label"), Tone::Text),
-                span(VALUE_AT, larp_core::i18n::text(if super::preset::active(&s.file) { "look.preset.performance" } else { "look.preset.restore" }), Tone::Now)]));
+            rows.push(row(
+                if selected {
+                    Band::Selected
+                } else {
+                    Band::Plain
+                },
+                vec![
+                    span(
+                        LABEL_AT,
+                        larp_core::i18n::text("look.start.graphics_preset.label"),
+                        Tone::Text,
+                    ),
+                    span(
+                        VALUE_AT,
+                        larp_core::i18n::text(if super::preset::active(&s.file) {
+                            "look.preset.performance"
+                        } else {
+                            "look.preset.restore"
+                        }),
+                        Tone::Now,
+                    ),
+                ],
+            ));
             continue;
         }
         if o == STYLE_ROW {
             let tone = if selected { Tone::Heading } else { Tone::Text };
             rows.push(row(
-                if selected { Band::Selected } else { Band::Plain },
+                if selected {
+                    Band::Selected
+                } else {
+                    Band::Plain
+                },
                 vec![
-                    span(LABEL_AT, larp_core::i18n::text("look.menu_style.label"), tone),
-                    span(VALUE_AT, larp_core::i18n::text("look.menu_style.classic"), Tone::Value),
+                    span(
+                        LABEL_AT,
+                        larp_core::i18n::text("look.menu_style.label"),
+                        tone,
+                    ),
+                    span(
+                        VALUE_AT,
+                        larp_core::i18n::text("look.menu_style.classic"),
+                        Tone::Value,
+                    ),
                     span(WHEN_AT, larp_core::i18n::text("menu.when.now"), Tone::Now),
                 ],
             ));
@@ -1373,7 +1636,11 @@ fn show_classic(s: &State) {
         let mut spans = vec![span(LABEL_AT, setting_label(opt.def), label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((_, value)), _) => {
-                spans.push(span(VALUE_AT, super::display_choice(opt.def.target, &opt.number(*value)), Tone::Fixed));
+                spans.push(span(
+                    VALUE_AT,
+                    super::display_choice(opt.def.target, &opt.number(*value)),
+                    Tone::Fixed,
+                ));
                 spans.push(span(
                     WHEN_AT,
                     larp_core::i18n::text("menu.when.env"),
@@ -1396,7 +1663,10 @@ fn show_classic(s: &State) {
             }
         }
         // A value longer than its column: the when-column gives way to it.
-        if spans.iter().any(|sp| sp.column == VALUE_AT && larp_core::i18n::display_width(&sp.text) as u16 >= WHEN_AT - VALUE_AT) {
+        if spans.iter().any(|sp| {
+            sp.column == VALUE_AT
+                && larp_core::i18n::display_width(&sp.text) as u16 >= WHEN_AT - VALUE_AT
+        }) {
             spans.retain(|sp| sp.column != WHEN_AT);
         }
         rows.push(row(
@@ -1427,16 +1697,30 @@ fn show_classic(s: &State) {
                 && o != PRESET_ROW
                 && o != IMPORT_ROW
                 && o != EXPORT_ROW
+                && o != RECOMMEND_ROW
                 && as_start_row(o).is_none()
         })
         .map(|&o| &s.opts[o]);
     let mut about = match selected {
         Some(o) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
-        None if matches!(list.get(at), Some(&IMPORT_ROW) | Some(&EXPORT_ROW)) => wrap(super::share::help(), (COLUMNS - 2) as usize),
-        None if list.get(at) == Some(&PRESET_ROW) => wrap(larp_core::i18n::text("look.start.graphics_preset.about"), (COLUMNS - 2) as usize),
-        None if style_row => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
+        None if matches!(list.get(at), Some(&IMPORT_ROW) | Some(&EXPORT_ROW)) => {
+            wrap(super::share::help(), (COLUMNS - 2) as usize)
+        }
+        None if list.get(at) == Some(&PRESET_ROW) => wrap(
+            larp_core::i18n::text("look.start.graphics_preset.about"),
+            (COLUMNS - 2) as usize,
+        ),
+        None if list.get(at) == Some(&RECOMMEND_ROW) => {
+            wrap(i18n::text("recommend.row.about"), (COLUMNS - 2) as usize)
+        }
+        None if style_row => wrap(
+            larp_core::i18n::text("look.menu_style.about"),
+            (COLUMNS - 2) as usize,
+        ),
         None if display_row || start_about.is_some() => {
-            let key = start_about.as_deref().unwrap_or("look.start.display_mode.about");
+            let key = start_about
+                .as_deref()
+                .unwrap_or("look.start.display_mode.about");
             wrap(i18n::text(key), (COLUMNS - 2) as usize)
         }
         None => Vec::new(),
@@ -1511,12 +1795,23 @@ mod translation_tests {
 
     #[test]
     fn classic_display_mode_can_be_saved_reloaded_and_cancelled() {
-        let dir = std::env::temp_dir().join(format!("zlarp-display-menu-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-display-menu-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let mut s = State {
-            path: dir.join("settings.ini"), file: file::File::parse(""), opts: Vec::new(),
-            menu: Menu::default(), manager: None, live: true, applied: false,
+            path: dir.join("settings.ini"),
+            file: file::File::parse(""),
+            opts: Vec::new(),
+            menu: Menu::default(),
+            manager: None,
+            live: true,
+            applied: false,
         };
         let page = on_page(&s, TAB_PICTURE);
         assert_eq!(page.first(), Some(&DISPLAY_ROW));
@@ -1525,7 +1820,10 @@ mod translation_tests {
             let i = extra::start(key).expect(key);
             assert!(page.contains(&start_row(i)), "{key}");
         }
-        assert!(page.windows(3).any(|w| w == [STYLE_ROW, IMPORT_ROW, EXPORT_ROW]));
+        assert!(
+            page.windows(3)
+                .any(|w| w == [STYLE_ROW, IMPORT_ROW, EXPORT_ROW])
+        );
         assert_eq!(extra::current(&s, display_option()), 0);
         act_on(&mut s, CONFIRM);
         act_on(&mut s, DOWN);
@@ -1553,18 +1851,38 @@ mod translation_tests {
 
     #[test]
     fn topmost_choice_is_saved_and_applied_without_a_frame_reset() {
-        let dir = std::env::temp_dir().join(format!("zlarp-topmost-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-topmost-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("options.ini");
         let initial = "[picture]\nwindow_topmost = default\n; keep user comments\n";
         std::fs::write(&path, initial).unwrap();
-        let def = larp_game::settings::SETTINGS.iter().find(|s| s.target == Target::WindowTopmost).unwrap();
+        let def = larp_game::settings::SETTINGS
+            .iter()
+            .find(|s| s.target == Target::WindowTopmost)
+            .unwrap();
         assert_eq!(def.target.layer_default(), Some("off"));
         let mut s = State {
-            path: path.clone(), file: file::File::parse(initial),
-            opts: vec![super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None }],
-            menu: Menu::default(), manager: None, live: false, applied: true,
+            path: path.clone(),
+            file: file::File::parse(initial),
+            opts: vec![super::super::Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            }],
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: true,
         };
         assert!(on_page(&s, TAB_PICTURE).contains(&0));
         assert_eq!(s.opts[0].when(false), When::Now);
@@ -1576,7 +1894,10 @@ mod translation_tests {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.contains("; keep user comments"));
             let loaded = file::File::parse(&text);
-            assert_eq!(super::super::parse(def, loaded.get(def.key).unwrap()), Some(pick));
+            assert_eq!(
+                super::super::parse(def, loaded.get(def.key).unwrap()),
+                Some(pick)
+            );
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1584,18 +1905,38 @@ mod translation_tests {
     #[test]
     fn ime_choice_is_saved_and_applied_without_a_frame_reset() {
         let _serial = crate::modules::lifecycle::ime_test_lock();
-        let dir = std::env::temp_dir().join(format!("zlarp-ime-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-ime-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("options.ini");
         let initial = "[picture]\nblock_ime = default\n; keep user comments\n";
         std::fs::write(&path, initial).unwrap();
-        let def = larp_game::settings::SETTINGS.iter().find(|s| s.target == Target::BlockIme).unwrap();
+        let def = larp_game::settings::SETTINGS
+            .iter()
+            .find(|s| s.target == Target::BlockIme)
+            .unwrap();
         assert_eq!(def.target.layer_default(), Some("on"));
         let mut s = State {
-            path: path.clone(), file: file::File::parse(initial),
-            opts: vec![super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None }],
-            menu: Menu::default(), manager: None, live: false, applied: true,
+            path: path.clone(),
+            file: file::File::parse(initial),
+            opts: vec![super::super::Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            }],
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: true,
         };
         assert!(on_page(&s, TAB_PICTURE).contains(&0));
         assert_eq!(s.opts[0].when(false), When::Now);
@@ -1607,7 +1948,10 @@ mod translation_tests {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.contains("; keep user comments"));
             let loaded = file::File::parse(&text);
-            assert_eq!(super::super::parse(def, loaded.get(def.key).unwrap()), Some(pick));
+            assert_eq!(
+                super::super::parse(def, loaded.get(def.key).unwrap()),
+                Some(pick)
+            );
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1624,16 +1968,25 @@ mod translation_tests {
 
     #[test]
     fn every_bundled_language_is_selectable_in_settings() {
-        let language = larp_game::settings::SETTINGS.iter()
-            .find(|setting| setting.target == larp_game::settings::Target::Language).unwrap();
+        let language = larp_game::settings::SETTINGS
+            .iter()
+            .find(|setting| setting.target == larp_game::settings::Target::Language)
+            .unwrap();
         for (tag, _) in i18n::languages() {
-            assert!(language.choices.iter().any(|choice| choice.text == tag), "missing language choice {tag}");
+            assert!(
+                language.choices.iter().any(|choice| choice.text == tag),
+                "missing language choice {tag}"
+            );
         }
     }
 
     #[test]
     fn translated_columns_fit_without_splitting_utf8() {
-        for text in ["繁體中文控制設定", "设置 Settings", "Français / Türkçe / Łódź"] {
+        for text in [
+            "繁體中文控制設定",
+            "设置 Settings",
+            "Français / Türkçe / Łódź",
+        ] {
             for width in 0..32 {
                 assert!(i18n::display_width(&fit_columns(text, width)) <= width);
                 for line in wrap(text, 12) {
@@ -1651,7 +2004,6 @@ mod translation_tests {
                 assert!(i18n::lookup(&key).is_some(), "missing {key}");
             }
         }
-
     }
 
     #[test]
@@ -1660,17 +2012,31 @@ mod translation_tests {
         let until = t0 + DIALOG_RELEASE;
         // Enter still down: the wait starts over from now.
         let later = t0 + DIALOG_RELEASE * 2;
-        assert_eq!(release_step(until, later, true), Some(later + DIALOG_RELEASE));
+        assert_eq!(
+            release_step(until, later, true),
+            Some(later + DIALOG_RELEASE)
+        );
         // Nothing down but the time is not up (focus may not be back yet).
-        assert_eq!(release_step(until, t0 + Duration::from_millis(10), false), Some(until));
+        assert_eq!(
+            release_step(until, t0 + Duration::from_millis(10), false),
+            Some(until)
+        );
         // Up for the whole time: over.
         assert_eq!(release_step(until, until, false), None);
         // Bounded variant stops extending once SWALLOW_MAX elapses even if a key stays stuck.
         assert_eq!(
-            release_step_bounded(t0, until, t0 + SWALLOW_MAX - Duration::from_millis(50), true),
+            release_step_bounded(
+                t0,
+                until,
+                t0 + SWALLOW_MAX - Duration::from_millis(50),
+                true
+            ),
             Some(t0 + SWALLOW_MAX)
         );
-        assert_eq!(release_step_bounded(t0, until, t0 + SWALLOW_MAX, true), None);
+        assert_eq!(
+            release_step_bounded(t0, until, t0 + SWALLOW_MAX, true),
+            None
+        );
     }
 }
 
@@ -1683,17 +2049,35 @@ mod swallow_tests {
         let t0 = Instant::now();
         let mut sw = Some(Swallow::start(TOGGLE, 0x3, &[0x79], t0));
         // Held immediately after close: blocks title and keeps swallow armed.
-        assert_eq!(post_close_step(&mut sw, TOGGLE, 0x3, &[0x79], t0 + Duration::from_millis(50)), (true, false));
+        assert_eq!(
+            post_close_step(
+                &mut sw,
+                TOGGLE,
+                0x3,
+                &[0x79],
+                t0 + Duration::from_millis(50)
+            ),
+            (true, false)
+        );
         assert!(sw.is_some());
         // Released cleanly: unblocks title, clears swallow, no expiry warning.
-        assert_eq!(post_close_step(&mut sw, 0, 0, &[], t0 + Duration::from_millis(80)), (false, false));
+        assert_eq!(
+            post_close_step(&mut sw, 0, 0, &[], t0 + Duration::from_millis(80)),
+            (false, false)
+        );
         assert!(sw.is_none());
         // Subsequent polls with no swallow stay unblocked.
-        assert_eq!(post_close_step(&mut sw, 0, 0, &[b'W'], t0 + Duration::from_millis(100)), (false, false));
+        assert_eq!(
+            post_close_step(&mut sw, 0, 0, &[b'W'], t0 + Duration::from_millis(100)),
+            (false, false)
+        );
 
         // Stuck key hitting SWALLOW_MAX: unblocks title, clears swallow, signals expiry.
         let mut stuck = Some(Swallow::start(TOGGLE, 0, &[0x79], t0));
-        assert_eq!(post_close_step(&mut stuck, TOGGLE, 0, &[0x79], t0 + SWALLOW_MAX), (false, true));
+        assert_eq!(
+            post_close_step(&mut stuck, TOGGLE, 0, &[0x79], t0 + SWALLOW_MAX),
+            (false, true)
+        );
         assert!(stuck.is_none());
     }
 

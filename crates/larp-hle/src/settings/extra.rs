@@ -38,33 +38,77 @@ const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.of
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
-    Start { key: "graphics_preset", store: Store::Menu,
-        values: &[("0", "look.preset.restore"), ("1", "look.preset.performance")], first: None },
-    Start { key: "keyboard_driving", store: Store::Controls, values: ON_OFF, first: Some("LARP_KEYBOARD_DRIVING") },
+    Start {
+        key: "graphics_preset",
+        store: Store::Menu,
+        values: &[
+            ("0", "look.preset.restore"),
+            ("1", "look.preset.performance"),
+        ],
+        first: None,
+    },
+    Start {
+        key: "keyboard_driving",
+        store: Store::Controls,
+        values: ON_OFF,
+        first: Some("LARP_KEYBOARD_DRIVING"),
+    },
     Start {
         key: "vehicle_auto_center",
         store: Store::Controls,
-        values: &[("1", "menu.choice.on"), ("auto", "menu.choice.auto"), ("0", "menu.choice.off")],
+        values: &[
+            ("1", "menu.choice.on"),
+            ("auto", "menu.choice.auto"),
+            ("0", "menu.choice.off"),
+        ],
         first: Some("LARP_VEHICLE_AUTO_CENTER"),
     },
     Start {
         key: "sensitivity",
         store: Store::Controls,
-        values: &[("1", "1"), ("0.25", "0.25"), ("0.5", "0.5"), ("0.75", "0.75"), ("1.25", "1.25"), ("1.5", "1.5"), ("2", "2"), ("3", "3")],
+        values: &[
+            ("1", "1"),
+            ("0.25", "0.25"),
+            ("0.5", "0.5"),
+            ("0.75", "0.75"),
+            ("1.25", "1.25"),
+            ("1.5", "1.5"),
+            ("2", "2"),
+            ("3", "3"),
+        ],
         first: Some("LARP_MOUSE_SENS"),
     },
-    Start { key: "invert_y", store: Store::Controls, values: OFF_ON, first: Some("LARP_MOUSE_INVERT_Y") },
-    Start { key: "wheel_invert", store: Store::Controls, values: OFF_ON, first: Some("LARP_WHEEL_SCROLL_INVERT") },
+    Start {
+        key: "invert_y",
+        store: Store::Controls,
+        values: OFF_ON,
+        first: Some("LARP_MOUSE_INVERT_Y"),
+    },
+    Start {
+        key: "wheel_invert",
+        store: Store::Controls,
+        values: OFF_ON,
+        first: Some("LARP_WHEEL_SCROLL_INVERT"),
+    },
     Start {
         key: "prompts",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("xbox", "Xbox"),
+            ("playstation", "PlayStation"),
+            ("keys", "look.prompts.keys"),
+        ],
         first: Some("LARP_PROMPTS"),
     },
     Start {
         key: "ds_triggers",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("1", "menu.choice.on"),
+            ("0", "menu.choice.off"),
+        ],
         first: Some("LARP_DS_TRIGGERS"),
     },
     Start {
@@ -95,7 +139,11 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "ds_haptics",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("1", "menu.choice.on"),
+            ("0", "menu.choice.off"),
+        ],
         first: Some("LARP_DS_HAPTICS"),
     },
     Start {
@@ -112,7 +160,12 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("LARP_HAPTICS_GAIN_DB"),
     },
-    Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("LARP_MFG_UNLOCKER") },
+    Start {
+        key: "mfg_unlocker",
+        store: Store::Menu,
+        values: OFF_ON,
+        first: Some("LARP_MFG_UNLOCKER"),
+    },
     Start {
         key: "dlss_preset",
         store: Store::Menu,
@@ -137,6 +190,17 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("LARP_DLSS_PRESET"),
     },
     Start {
+        key: "dlss_rr_preset",
+        store: Store::Menu,
+        values: &[
+            ("default", "menu.choice.auto"),
+            ("d", "D"),
+            ("e", "E"),
+            ("f", "F"),
+        ],
+        first: Some("LARP_DLSS_RR_PRESET"),
+    },
+    Start {
         // Official NGX / Streamline DLSS-G expose no model-preset API; keep the
         // row for future unlocker/proxy hooks and honest "not applied" status.
         key: "fg_preset",
@@ -152,7 +216,10 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "sr_backend",
         store: Store::Menu,
-        values: &[("ngx", "look.sr_backend.ngx"), ("streamline", "look.sr_backend.streamline")],
+        values: &[
+            ("ngx", "look.sr_backend.ngx"),
+            ("streamline", "look.sr_backend.streamline"),
+        ],
         first: Some("LARP_SR_BACKEND"),
     },
     Start {
@@ -168,20 +235,45 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "perf_overlay",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: &[
+            ("0", "menu.choice.off"),
+            ("mini", "look.perf.small"),
+            ("1", "look.perf.medium"),
+        ],
         first: Some("LARP_PERF_OVERLAY"),
     },
-    Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("LARP_NO_ADVISOR") },
+    Start {
+        key: "advisor",
+        store: Store::Menu,
+        values: ON_OFF,
+        first: Some("LARP_NO_ADVISOR"),
+    },
     Start {
         key: "panel_shown",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: &[
+            ("0", "menu.choice.off"),
+            ("mini", "look.perf.small"),
+            ("1", "look.perf.medium"),
+        ],
         first: None,
     },
     Start {
         key: "panel_scale",
         store: Store::Menu,
-        values: &[("50", "50%"), ("60", "60%"), ("70", "70%"), ("80", "80%"), ("90", "90%"), ("100", "100%"), ("110", "110%"), ("120", "120%"), ("130", "130%"), ("140", "140%"), ("150", "150%")],
+        values: &[
+            ("50", "50%"),
+            ("60", "60%"),
+            ("70", "70%"),
+            ("80", "80%"),
+            ("90", "90%"),
+            ("100", "100%"),
+            ("110", "110%"),
+            ("120", "120%"),
+            ("130", "130%"),
+            ("140", "140%"),
+            ("150", "150%"),
+        ],
         first: Some("LARP_PANEL_SCALE"),
     },
     Start {
@@ -198,16 +290,38 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "panel_opacity",
         store: Store::Menu,
-        values: &[("50", "50%"), ("0", "0%"), ("25", "25%"), ("75", "75%"), ("100", "100%")],
+        values: &[
+            ("50", "50%"),
+            ("0", "0%"),
+            ("25", "25%"),
+            ("75", "75%"),
+            ("100", "100%"),
+        ],
         first: Some("LARP_PANEL_OPACITY"),
     },
     Start {
         key: "panel_color",
         store: Store::Menu,
-        values: &[("black", "look.color.black"), ("plum", "look.color.plum"), ("graphite", "look.color.graphite"), ("navy", "look.color.navy"), ("petrol", "look.color.petrol"), ("forest", "look.color.forest"), ("wine", "look.color.wine"), ("violet", "look.color.violet"), ("brown", "look.color.brown"), ("midnight", "look.color.midnight")],
+        values: &[
+            ("black", "look.color.black"),
+            ("plum", "look.color.plum"),
+            ("graphite", "look.color.graphite"),
+            ("navy", "look.color.navy"),
+            ("petrol", "look.color.petrol"),
+            ("forest", "look.color.forest"),
+            ("wine", "look.color.wine"),
+            ("violet", "look.color.violet"),
+            ("brown", "look.color.brown"),
+            ("midnight", "look.color.midnight"),
+        ],
         first: Some("LARP_PANEL_COLOR"),
     },
-    Start { key: "panel_small_detail", store: Store::Menu, values: ON_OFF, first: Some("LARP_PANEL_SMALL_DETAIL") },
+    Start {
+        key: "panel_small_detail",
+        store: Store::Menu,
+        values: ON_OFF,
+        first: Some("LARP_PANEL_SMALL_DETAIL"),
+    },
     Start {
         key: "display_mode",
         store: Store::Menu,
@@ -218,17 +332,36 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("LARP_DISPLAY_MODE"),
     },
-    Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("LARP_STRETCH") },
+    Start {
+        key: "stretch",
+        store: Store::Menu,
+        values: OFF_ON,
+        first: Some("LARP_STRETCH"),
+    },
     Start {
         key: "stream_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
+        values: &[
+            ("", "menu.value.default"),
+            ("2000", "2000 MB"),
+            ("3000", "3000 MB"),
+            ("4000", "4000 MB"),
+            ("5000", "5000 MB"),
+            ("6000", "6000 MB"),
+        ],
         first: Some("--stream-budget"),
     },
     Start {
         key: "card_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")],
+        values: &[
+            ("", "menu.value.default"),
+            ("4096", "4096 MB"),
+            ("6144", "6144 MB"),
+            ("8192", "8192 MB"),
+            ("10240", "10240 MB"),
+            ("12288", "12288 MB"),
+        ],
         first: Some("--card-budget"),
     },
 ];
@@ -254,7 +387,14 @@ pub(super) fn name(text: &'static str) -> &'static str {
 pub(super) fn live_now(i: usize) -> bool {
     let o = &STARTS[i];
     match o.key {
-        "ds_trigger_strength" | "ds_lightbar" | "haptics_gain" | "graphics_preset" | "display_mode" | "sensitivity" | "invert_y" | "wheel_invert" => true,
+        "ds_trigger_strength"
+        | "ds_lightbar"
+        | "haptics_gain"
+        | "graphics_preset"
+        | "display_mode"
+        | "sensitivity"
+        | "invert_y"
+        | "wheel_invert" => true,
         key if key.starts_with("panel_") => true,
         "keyboard_driving" => crate::vehicle::keyboard_driving_supported(),
         "vehicle_auto_center" => crate::vehicle::auto_center_hook_active(),
@@ -288,11 +428,16 @@ fn nearest_f32_choice(values: &[(&str, &str)], cur: f32) -> usize {
 
 /// The index of a start option's value as kept (0, the default, when not kept).
 pub(super) fn current(s: &State, i: usize) -> usize {
-    if STARTS[i].key == "graphics_preset" { return usize::from(super::preset::active(&s.file)); }
+    if STARTS[i].key == "graphics_preset" {
+        return usize::from(super::preset::active(&s.file));
+    }
     let o = &STARTS[i];
-    if o.key == "panel_shown" { return larp_gpu::overlay::perf::size() as usize; }
+    if o.key == "panel_shown" {
+        return larp_gpu::overlay::perf::size() as usize;
+    }
     if o.key == "display_mode" && fixed(i) {
-        return std::env::var("LARP_DISPLAY_MODE").ok()
+        return std::env::var("LARP_DISPLAY_MODE")
+            .ok()
             .and_then(|v| larp_gpu::DisplayMode::parse(&v))
             .and_then(|mode| o.values.iter().position(|(v, _)| *v == mode.as_str()))
             .unwrap_or(0);
@@ -315,10 +460,16 @@ pub(super) fn current(s: &State, i: usize) -> usize {
     }
 }
 
-pub(super) fn default(i: usize) -> usize { default_of(&STARTS[i]) }
+pub(super) fn default(i: usize) -> usize {
+    default_of(&STARTS[i])
+}
 
 fn default_of(o: &Start) -> usize {
-    if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
+    if o.key == "panel_scale" {
+        o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0)
+    } else {
+        0
+    }
 }
 
 /// Whether what goes first (the environment, the command line) fixes the option.
@@ -330,8 +481,16 @@ pub(super) fn fixed(i: usize) -> bool {
         return false;
     }
     match o.first {
-        Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
-        Some(var) => std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
+        Some(first) if first.starts_with("--") => {
+            std::env::args().any(|a| a == first || a.starts_with(&format!("{first}=")))
+        }
+        Some(var) => {
+            std::env::var_os(var).is_some_and(|v| !v.is_empty())
+                && !SET_BY_MENU
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&var)
+        }
         None => false,
     }
 }
@@ -341,22 +500,35 @@ static SET_BY_MENU: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 /// Notes that `var` was set from the menu's file at the start.
 pub fn set_by_menu(var: &'static str) {
-    SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).push(var);
+    SET_BY_MENU
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(var);
 }
 
 /// A start option set to its value `to` and kept.
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
-    if STARTS[i].key == "graphics_preset" { super::preset::set(s, to == 1); return; }
+    if STARTS[i].key == "graphics_preset" {
+        super::preset::set(s, to == 1);
+        return;
+    }
     let o = &STARTS[i];
     let value = o.values[to].0;
     if o.key == "panel_shown" {
         // At once and not kept: the panel at the start is `perf_overlay`'s.
         larp_gpu::overlay::perf::set_size(larp_gpu::overlay::perf::Size::of(to as u32));
-        println!("settings       menu: panel_shown -> {}", name(o.values[to].1));
+        println!(
+            "settings       menu: panel_shown -> {}",
+            name(o.values[to].1)
+        );
         return;
     }
     match o.store {
-        Store::Menu => menu::set_value(s, o.key, (to != default_of(o) && !value.is_empty()).then_some(value)),
+        Store::Menu => menu::set_value(
+            s,
+            o.key,
+            (to != default_of(o) && !value.is_empty()).then_some(value),
+        ),
         Store::Controls => {
             // Route through `mouse::LiveStore` so changes take effect live and stay
             // synchronized with classic `F10 -> Controls`, `[`/`]`, and `F8` (Issue #371).
@@ -374,7 +546,10 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
                 println!("settings       menu: controls.ini not written ({e})");
             }
             if o.key == "keyboard_driving" && !crate::vehicle::keyboard_driving_supported() {
-                println!("settings       menu: keyboard_driving -> {} (unsupported title build)", value);
+                println!(
+                    "settings       menu: keyboard_driving -> {} (unsupported title build)",
+                    value
+                );
                 return;
             }
             if live_now(i) {
@@ -393,17 +568,27 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // Also at once, as Alt+Enter does.
         let mode = larp_gpu::DisplayMode::parse(value).unwrap_or_default();
         let now = larp_gpu::set_display_mode(mode);
-        println!("settings       menu: display_mode -> {}{}", name(o.values[to].1), if now { "" } else { " at the next start" });
+        println!(
+            "settings       menu: display_mode -> {}{}",
+            name(o.values[to].1),
+            if now { "" } else { " at the next start" }
+        );
         return;
     }
     if o.key == "ds_trigger_strength" {
         crate::modules::gameinput::set_dualsense_trigger_intensity(value);
-        println!("settings       menu: ds_trigger_strength -> {}", name(o.values[to].1));
+        println!(
+            "settings       menu: ds_trigger_strength -> {}",
+            name(o.values[to].1)
+        );
         return;
     }
     if o.key == "ds_lightbar" {
         crate::modules::gameinput::set_dualsense_lightbar((value != "dynamic").then_some(value));
-        println!("settings       menu: ds_lightbar -> {}", name(o.values[to].1));
+        println!(
+            "settings       menu: ds_lightbar -> {}",
+            name(o.values[to].1)
+        );
         return;
     }
     if o.key == "ds_haptics" {
@@ -419,10 +604,17 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         if let Ok(db) = value.parse::<f32>() {
             crate::modules::gameinput::set_dualsense_haptics_gain_db(db);
         }
-        println!("settings       menu: haptics_gain -> {}", name(o.values[to].1));
+        println!(
+            "settings       menu: haptics_gain -> {}",
+            name(o.values[to].1)
+        );
         return;
     }
-    println!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
+    println!(
+        "settings       menu: {} at the next start -> {}",
+        o.key,
+        name(o.values[to].1)
+    );
 }
 
 // ---------------------------------------------------------------- restart
@@ -431,7 +623,9 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
 /// variables `larp run` set from the menu's file are left out, so the new
 /// run reads that file again. False if the new run could not be started.
 pub(super) fn restart() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
     for var in SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -459,13 +653,17 @@ static HEAP: Mutex<Option<Option<u32>>> = Mutex::new(None);
 
 /// The shader heap as `larp run` read it at the start.
 pub fn shader_heap_is(read: Option<Option<u32>>) {
-    if let Some(line) = heap_line(read) { println!("nvidia         {line}"); }
+    if let Some(line) = heap_line(read) {
+        println!("nvidia         {line}");
+    }
     *HEAP.lock().unwrap_or_else(|e| e.into_inner()) = read;
 }
 
 fn heap_line(read: Option<Option<u32>>) -> Option<String> {
     Some(match read? {
-        None => "shader heap: 512 MiB, driver default (`.\\larp.exe nv-profile` raises it)".to_owned(),
+        None => {
+            "shader heap: 512 MiB, driver default (`.\\larp.exe nv-profile` raises it)".to_owned()
+        }
         Some(mb) => format!("shader heap: {mb} MiB, from the driver profile"),
     })
 }
@@ -499,23 +697,44 @@ unsafe extern "system" {
 /// Runs `larp nv-profile --mb <mb>` as Administrator (Windows asks first)
 /// for larp.exe and the title's executable. True if it was started.
 pub(super) fn set_heap(mb: u32) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
     let mut params = format!("nv-profile --mb {mb}");
     // `larp run <title exe> ...`: the title's executable by its name.
-    if let Some(title) = std::env::args().nth(2).as_deref().and_then(|a| std::path::Path::new(a).file_name().map(|n| n.to_string_lossy().into_owned()))
-        && title.to_ascii_lowercase().ends_with(".exe")
+    if let Some(title) = std::env::args().nth(2).as_deref().and_then(|a| {
+        std::path::Path::new(a)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+    }) && title.to_ascii_lowercase().ends_with(".exe")
     {
         params.push_str(&format!(" --exe \"{title}\""));
     }
     let wide = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(&params));
     // SAFETY: zero-ended strings that live through the call; no window.
-    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 0) };
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            0,
+        )
+    };
     let started = r > 32;
     if started {
         *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(mb);
     }
-    println!("settings       menu: shader heap {mb} MiB {}", if started { "asked as Administrator" } else { "not asked (refused)" });
+    println!(
+        "settings       menu: shader heap {mb} MiB {}",
+        if started {
+            "asked as Administrator"
+        } else {
+            "not asked (refused)"
+        }
+    );
     started
 }
 
@@ -527,8 +746,15 @@ mod tests {
     fn shader_heap_log_reports_driver_default_or_profile() {
         assert_eq!(heap_line(None), None);
         assert!(heap_line(Some(None)).unwrap().contains("512 MiB"));
-        assert!(heap_line(Some(None)).unwrap().contains(".\\larp.exe nv-profile"));
-        assert_eq!(heap_line(Some(Some(2048))).unwrap(), "shader heap: 2048 MiB, from the driver profile");
+        assert!(
+            heap_line(Some(None))
+                .unwrap()
+                .contains(".\\larp.exe nv-profile")
+        );
+        assert_eq!(
+            heap_line(Some(Some(2048))).unwrap(),
+            "shader heap: 2048 MiB, from the driver profile"
+        );
     }
 
     #[test]
@@ -545,9 +771,12 @@ mod tests {
     #[test]
     fn panel_controls_apply_live_and_reset_to_runtime_defaults() {
         for (key, value) in [
-            ("panel_shown", "0"), ("panel_scale", "100"),
-            ("panel_corner", "top-left"), ("panel_opacity", "50"),
-            ("panel_color", "black"), ("panel_small_detail", "1"),
+            ("panel_shown", "0"),
+            ("panel_scale", "100"),
+            ("panel_corner", "top-left"),
+            ("panel_opacity", "50"),
+            ("panel_color", "black"),
+            ("panel_small_detail", "1"),
         ] {
             let i = start(key).expect(key);
             assert!(live_now(i), "{key} should apply live");
@@ -568,6 +797,8 @@ mod tests {
             assert!(live_now(i), "{key} should apply live");
             assert!(!fixed(i), "{key} should remain editable via LiveStore");
         }
-        assert!(!fixed(start("vehicle_auto_center").expect("vehicle_auto_center")));
+        assert!(!fixed(
+            start("vehicle_auto_center").expect("vehicle_auto_center")
+        ));
     }
 }

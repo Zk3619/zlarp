@@ -20,12 +20,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{
+    ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource,
+};
 use windows::core::Interface;
 
 use crate::dlss::{
-    CreateFeature, DestroyParams, EvaluateFeature, Map, NGX_FEATURE_FRAME_GENERATION, NGX_VERSION_API, Params,
-    ReleaseFeature, result_text, succeeded,
+    CreateFeature, DestroyParams, EvaluateFeature, Map, NGX_FEATURE_FRAME_GENERATION,
+    NGX_VERSION_API, Params, ReleaseFeature, result_text, succeeded,
 };
 
 /// The success code the provider expects from a parameter getter.
@@ -170,9 +172,14 @@ fn load(device: &ID3D12Device) -> Result<Provider, String> {
         .map_err(|why| format!("ANR frame generation: {}: {why}", path.display()))?;
     // Optional: without it the creation parameters below are all the
     // provider gets, and it reports no cap.
-    let populate = export::<PopulateParameters>(module, c"NVSDK_NGX_D3D12_PopulateParameters_Impl").ok();
-    let temp = temp_path()
-        .map_err(|e| format!("ANR frame generation: {}: Windows temporary directory lookup failed ({e})", path.display()))?;
+    let populate =
+        export::<PopulateParameters>(module, c"NVSDK_NGX_D3D12_PopulateParameters_Impl").ok();
+    let temp = temp_path().map_err(|e| {
+        format!(
+            "ANR frame generation: {}: Windows temporary directory lookup failed ({e})",
+            path.display()
+        )
+    })?;
     // SAFETY: the provider's export of this signature; the device is the
     // host's live one and the paths live for the call.
     let result = unsafe {
@@ -194,7 +201,15 @@ fn load(device: &ID3D12Device) -> Result<Provider, String> {
         ));
     }
     let cap = reported_cap(populate);
-    Ok(Provider { _library: library, init, create, evaluate, release, populate, cap })
+    Ok(Provider {
+        _library: library,
+        init,
+        create,
+        evaluate,
+        release,
+        populate,
+        cap,
+    })
 }
 
 /// The provider's cap: its `DLSSG.MultiFrameCountMax` after a successful
@@ -272,7 +287,9 @@ fn temp_path() -> std::io::Result<[u16; 261]> {
     // GetTempPathW's maximum size is MAX_PATH + 1, including the NUL.
     let mut path = [0; 261];
     // SAFETY: the buffer is writable for its given length.
-    let len = unsafe { windows_sys::Win32::Storage::FileSystem::GetTempPathW(path.len() as u32, path.as_mut_ptr()) };
+    let len = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetTempPathW(path.len() as u32, path.as_mut_ptr())
+    };
     if len == 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -360,7 +377,13 @@ impl Feature {
                 result_text(result)
             ));
         }
-        Ok(Self { map, handle, provider, real, picture })
+        Ok(Self {
+            map,
+            handle,
+            provider,
+            real,
+            picture,
+        })
     }
 
     /// The picture the provider writes the real frame into.
@@ -401,12 +424,7 @@ impl Feature {
         // values the map points to live until the list runs (the caller's
         // contract for `write`).
         unsafe {
-            (self.provider.evaluate)(
-                list.as_raw(),
-                self.handle,
-                map.params,
-                std::ptr::null(),
-            )
+            (self.provider.evaluate)(list.as_raw(), self.handle, map.params, std::ptr::null())
         }
     }
 }
@@ -445,11 +463,19 @@ struct Value {
 
 impl Value {
     fn number(number: f64) -> Self {
-        Self { kind: Kind::Number, number, pointer: std::ptr::null_mut() }
+        Self {
+            kind: Kind::Number,
+            number,
+            pointer: std::ptr::null_mut(),
+        }
     }
 
     fn pointer(pointer: *mut c_void, kind: Kind) -> Self {
-        Self { kind, number: 0.0, pointer }
+        Self {
+            kind,
+            number: 0.0,
+            pointer,
+        }
     }
 }
 
@@ -561,7 +587,10 @@ unsafe fn set(this: *mut Params, name: *const c_char, value: Value) {
 
 // SAFETY: as `set`; `f` returns before the call returns, and no reference
 // to a value leaves it.
-unsafe fn with_values<T>(this: *mut Params, f: impl FnOnce(&mut HashMap<Vec<u8>, Value>) -> T) -> Option<T> {
+unsafe fn with_values<T>(
+    this: *mut Params,
+    f: impl FnOnce(&mut HashMap<Vec<u8>, Value>) -> T,
+) -> Option<T> {
     if this.is_null() {
         return None;
     }
@@ -574,7 +603,10 @@ unsafe fn with_values<T>(this: *mut Params, f: impl FnOnce(&mut HashMap<Vec<u8>,
 }
 
 // SAFETY: as `with_values`, read-only.
-unsafe fn with_value<T>(this: *const Params, f: impl FnOnce(&HashMap<Vec<u8>, Value>) -> T) -> Option<T> {
+unsafe fn with_value<T>(
+    this: *const Params,
+    f: impl FnOnce(&HashMap<Vec<u8>, Value>) -> T,
+) -> Option<T> {
     if this.is_null() {
         return None;
     }
@@ -602,7 +634,11 @@ unsafe fn read_number<T>(
     // SAFETY: as `with_value`.
     let found = unsafe { with_value(this, |values| values.get(name).copied()) }.flatten();
     match found {
-        Some(Value { kind: Kind::Number, number, .. }) => {
+        Some(Value {
+            kind: Kind::Number,
+            number,
+            ..
+        }) => {
             // SAFETY: `out` is the provider's writable pointer.
             unsafe { out.write(convert(number)) };
             NGX_SUCCESS
@@ -629,7 +665,8 @@ unsafe fn read_pointer(
     let found = unsafe { with_value(this, |values| values.get(name).copied()) }.flatten();
     match found {
         Some(Value { kind, pointer, .. })
-            if kind != Kind::Number && (asked == Kind::Any || kind == Kind::Any || kind == asked) =>
+            if kind != Kind::Number
+                && (asked == Kind::Any || kind == Kind::Any || kind == asked) =>
         {
             // SAFETY: `out` is the provider's writable pointer.
             unsafe { out.write(pointer) };
@@ -688,19 +725,31 @@ unsafe extern "C" fn set_u64(this: *mut Params, name: *const c_char, value: u64)
 }
 
 // SAFETY: as `read_number`.
-unsafe extern "C" fn get_pointer(this: *const Params, name: *const c_char, out: *mut *mut c_void) -> u32 {
+unsafe extern "C" fn get_pointer(
+    this: *const Params,
+    name: *const c_char,
+    out: *mut *mut c_void,
+) -> u32 {
     // SAFETY: the caller's arguments.
     unsafe { read_pointer(this, name, out, Kind::Any) }
 }
 
 // SAFETY: as `read_number`.
-unsafe extern "C" fn get_d3d12(this: *const Params, name: *const c_char, out: *mut *mut c_void) -> u32 {
+unsafe extern "C" fn get_d3d12(
+    this: *const Params,
+    name: *const c_char,
+    out: *mut *mut c_void,
+) -> u32 {
     // SAFETY: the caller's arguments.
     unsafe { read_pointer(this, name, out, Kind::D3d12) }
 }
 
 // SAFETY: as `read_number`.
-unsafe extern "C" fn get_d3d11(this: *const Params, name: *const c_char, out: *mut *mut c_void) -> u32 {
+unsafe extern "C" fn get_d3d11(
+    this: *const Params,
+    name: *const c_char,
+    out: *mut *mut c_void,
+) -> u32 {
     // SAFETY: the caller's arguments.
     unsafe { read_pointer(this, name, out, Kind::D3d11) }
 }
@@ -790,9 +839,15 @@ mod tests {
         unsafe {
             let get_u32 = object.slot::<GetU32>(12);
             assert_eq!(get_u32(this, c"count".as_ptr(), &mut count), 0x1);
-            assert_eq!(object.slot::<GetF32>(14)(this, c"count".as_ptr(), &mut as_float), 0x1);
+            assert_eq!(
+                object.slot::<GetF32>(14)(this, c"count".as_ptr(), &mut as_float),
+                0x1
+            );
             assert_eq!(get_u32(this, c"half".as_ptr(), &mut half), 0x1);
-            assert_eq!(object.slot::<GetI32>(11)(this, c"minus".as_ptr(), &mut minus), 0x1);
+            assert_eq!(
+                object.slot::<GetI32>(11)(this, c"minus".as_ptr(), &mut minus),
+                0x1
+            );
         }
         assert_eq!(count, 7);
         assert_eq!(as_float, 7.0);
@@ -818,7 +873,11 @@ mod tests {
         // SAFETY: as above.
         let result = unsafe { (VTABLE.get_d3d12)(this, c"missing".as_ptr(), &mut missing) };
         assert!(!succeeded(result), "a missing value is a failure");
-        assert_eq!(missing, std::ptr::dangling_mut(), "the out pointer is not written");
+        assert_eq!(
+            missing,
+            std::ptr::dangling_mut(),
+            "the out pointer is not written"
+        );
     }
 
     #[test]
@@ -856,7 +915,10 @@ mod tests {
             let mut out = opaque;
             assert_eq!(get_d3d12(this, c"eleven".as_ptr(), &mut out), NGX_FAIL);
             assert_eq!(get_d3d11(this, c"twelve".as_ptr(), &mut out), NGX_FAIL);
-            assert_eq!(out, opaque, "wrong resource kinds must not write the out pointer");
+            assert_eq!(
+                out, opaque,
+                "wrong resource kinds must not write the out pointer"
+            );
         }
 
         // SAFETY: a live map and NUL-terminated name.
@@ -865,8 +927,16 @@ mod tests {
         let mut pointer_for_number = 1u32;
         // SAFETY: as above.
         unsafe {
-            assert!(!succeeded((VTABLE.get_d3d12)(this, c"number".as_ptr(), &mut number_for_pointer)));
-            assert!(!succeeded((VTABLE.get_u32)(this, c"twelve".as_ptr(), &mut pointer_for_number)));
+            assert!(!succeeded((VTABLE.get_d3d12)(
+                this,
+                c"number".as_ptr(),
+                &mut number_for_pointer
+            )));
+            assert!(!succeeded((VTABLE.get_u32)(
+                this,
+                c"twelve".as_ptr(),
+                &mut pointer_for_number
+            )));
         }
         assert_eq!(number_for_pointer, std::ptr::dangling_mut());
         assert_eq!(pointer_for_number, 1);
@@ -887,7 +957,10 @@ mod tests {
         assert_eq!(count, 7);
         // SAFETY: as above.
         let result = unsafe { (VTABLE.get_u32)(this, c"count".as_ptr(), &mut count) };
-        assert!(!succeeded(result), "a reset map has no value under the name");
+        assert!(
+            !succeeded(result),
+            "a reset map has no value under the name"
+        );
     }
 
     #[test]

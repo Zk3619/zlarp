@@ -113,7 +113,7 @@
 
 ### PR 维护工具（4 个路径）
 
-新增 `tools/pr-groups/` 的脚本、18 项回归及说明，配套 `docs/backlog-maintenance.md`。按共享提交、显式引用、非 hub 源文件分组，处理多层分页、离线规范 JSON、Windows UTF-8 和 Markdown 转义；移除自动评论、`--post` 和治理写入。工具只辅助评估，分组不证明功能覆盖；本轮没有刷新开放 PR 数量，也没有恢复社区自动化工作流。
+新增 `tools/pr-groups/` 的脚本、18 项回归及说明，配套 `docs/backlog-maintenance.md`。按共享提交、显式引用、非 hub 源文件分组，处理多层分页、离线规范 JSON、Windows UTF-8 和 Markdown 转义；移除自动评论、`--post` 和治理写入。工具只辅助评估，分组不证明功能覆盖；本轮当时没有刷新开放 PR 数量（后续 959 开放快照见 [pr-open-queue-2026-12-09.md](pr-open-queue-2026-12-09.md)），也没有恢复社区自动化工作流。
 
 ### 用户文档（8 个路径）
 
@@ -149,4 +149,4 @@
 
 本次 17 路径备份及日志位于主库同级 `community-06c7b85-remaining17-2026-12-08/`，包括起始清单/补丁、17 路径的本地/社区/基线副本和区间 diff、`workspace-tests.log`、`diagnostics-check.log`、`hle-tests.log`、`pr-groups-tests.log`。GNU 源码和脚本已接入，但所需交叉工具链未安装，未执行其检查。
 
-本轮没有刷新社区开放 PR 数量；PR 状态、源码适配和实机验收继续分别记录。本次代码与清单留在本地工作区，供后续审阅和实机验收。
+本轮当时没有刷新社区开放 PR 数量；PR 状态、源码适配和实机验收继续分别记录。后续 Search 快照见 [2026-12-09 队列](pr-open-queue-2026-12-09.md)（开放 **959**）与 [评估清单](pr-evaluation-2026-12-07.md)。本次代码与清单留在本地工作区，供后续审阅和实机验收。

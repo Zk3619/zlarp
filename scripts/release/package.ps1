@@ -57,6 +57,13 @@ $ShaderDirectory = (Resolve-Path -LiteralPath $ShaderDirectory).Path
 
 # Only explicitly selected files enter a package: never caches, game paths, saves, mods or logs.
 $shared = [ordered]@{}
+$localeDirectory = Join-Path $root 'locales'
+if (-not (Test-Path -LiteralPath $localeDirectory -PathType Container)) {
+    throw "Missing locale catalog directory: $localeDirectory"
+}
+foreach ($locale in Get-ChildItem -LiteralPath $localeDirectory -Filter '*.json' -File | Sort-Object Name) {
+    $shared["Larp/locales/$($locale.Name)"] = $locale.FullName
+}
 $rootEntrypoints = @('configure.cmd', 'series-x.cmd', 'series-s.cmd')
 Get-ChildItem -LiteralPath (Join-Path $root 'scripts\launchers') -File | Where-Object {
     $_.Extension -in '.cmd', '.bat'
@@ -89,6 +96,8 @@ if (-not (Test-Path -LiteralPath $runtimeManifestPath -PathType Leaf)) {
 $shared['Larp/controls.example.ini'] = Join-Path $root 'docs\controls.example.ini'
 $shared['Larp/LICENSE'] = Join-Path $root 'LICENSE'
 $shared['Larp/RUNTIME-NOTICE.md'] = Join-Path $PackagingRoot 'windows\RUNTIME-NOTICE.md'
+# User-facing performance self-test + log feedback (Chinese body; ASCII zip path).
+$shared['Larp/PERF-SELFTEST.zh-CN.md'] = Join-Path $root 'docs\user-perf-selftest.zh-CN.md'
 
 $shared['Larp/runtime-manifest.json'] = $runtimeManifestPath
 $runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw | ConvertFrom-Json
@@ -146,7 +155,9 @@ the folder containing game_scarlett_master.exe.
 Start series-x.cmd / series-s.cmd. Input-specific keyboard/gamepad launchers
 and the alternate game-folder selector live in scripts/launchers/.
 NVIDIA shader heap setup and the optional Defender exclusion shortcut live
-in scripts/maintenance/. The GPU timing shortcut lives in scripts/diagnostics/.
+in scripts/maintenance/. GPU timing and log-bundle shortcuts live in scripts/diagnostics/.
+Performance self-test (Chinese): open PERF-SELFTEST.zh-CN.md,
+or run scripts\diagnostics\perf-selftest-zh.cmd; then scripts\diagnostics\zip-logs.cmd.
 F10 opens settings. Frame-rate limits are controlled and saved in F10 (default: unlimited).
 Legacy options.ini frame_rate entries are ignored, including the old default of 60.
 

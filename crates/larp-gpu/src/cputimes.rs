@@ -372,7 +372,10 @@ mod tests {
             let mut t = Totals::default();
             t.add(phase, 8, 1000, Some(50));
             assert_eq!(t.name, "title records a phase");
-            assert_eq!((t.weighted_calls, t.weighted_wall_ns, t.weighted_cycles), (8, 8000, 400));
+            assert_eq!(
+                (t.weighted_calls, t.weighted_wall_ns, t.weighted_cycles),
+                (8, 8000, 400)
+            );
         }
         assert!(title_phase(256, "invalid").start.is_none());
     }

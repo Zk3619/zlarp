@@ -225,6 +225,22 @@ class AnalyzeTests(unittest.TestCase):
         self.assertTrue(md_path.is_file())
         support.assert_valid_report(self, json.loads(report_path.read_text(encoding="utf-8")))
 
+    def test_unreadable_csv_still_writes_a_report(self):
+        from unittest import mock
+
+        real = analyze.read_text
+
+        def read_text(path):
+            if path.name.endswith(".presentmon.csv"):
+                raise PermissionError(13, "The process cannot access the file", str(path))
+            return real(path)
+
+        with mock.patch.object(analyze, "read_text", read_text):
+            code, report, _, _ = self.run_case()
+        self.assertEqual(code, 2)
+        self.assertIsNotNone(report)
+        self.assertIn("csv_unreadable", report["flags"])
+
     # -- fail: crash / device removal ---------------------------------------
 
     def test_crash_in_log(self):
@@ -241,12 +257,65 @@ class AnalyzeTests(unittest.TestCase):
         self.assertIn("crash", report["flags"])
         self.assertEqual(report["capture"]["title_exit_code"], -1073741819)
 
+    def test_all_known_fatal_windows_exception_codes_are_crashes(self):
+        for code in sorted(analyze.CRASH_EXIT_CODES):
+            with self.subTest(code=code):
+                log = support.GOOD_LOG.replace("title exited with 0", f"title exited with {code}")
+                result, report, _, _ = self.run_case(log_text=log)
+                self.assertEqual(result, 1)
+                self.assertIn("crash", report["flags"])
+
     def test_device_removal_in_log(self):
         log = support.GOOD_LOG + "host GPU device removed after a submission of 3 lists; device removed: DXGI_ERROR_DEVICE_REMOVED (0x887A0005)\n"
         code, report, _, _ = self.run_case(log_text=log)
         self.assertEqual(code, 1)
         self.assertEqual(report["status"], "fail")
         self.assertIn("device_removed", report["flags"])
+
+    def test_current_larp_log_formats_are_classified(self):
+        cases = (
+            (
+                "2026-12-06T12:00:30.000000Z \x1b[32m INFO\x1b[0m "
+                "larp_hle::modules::kernel: title: exits \x1b[3mcode\x1b[0m\x1b[2m=\x1b[0m-1073741819\n",
+                "crash",
+            ),
+            (
+                "2026-12-06T12:00:30.000000Z INFO larp_hle::modules::kernel: "
+                "title: terminates the process code=3221226505\n",
+                "crash",
+            ),
+            ("2026-12-06T12:00:30.000000Z ERROR larp_gpu::host: device removal: pending\n", "device_removed"),
+            (
+                "2026-12-06T12:00:30.000000Z ERROR larp_gpu::draw: host device: removed while making views\n",
+                "device_removed",
+            ),
+        )
+        for line, flag in cases:
+            with self.subTest(flag=flag, line=line):
+                code, report, _, _ = self.run_case(log_text=support.GOOD_LOG + line)
+                self.assertEqual(code, 1)
+                self.assertIn(flag, report["flags"])
+
+    def test_device_hung_is_removed_but_unsupported_is_not(self):
+        code, report, _, _ = self.run_case(summary=support.make_summary(title_exit_code=-2005270522))
+        self.assertEqual(code, 1)
+        self.assertIn("device_removed", report["flags"])
+
+        _, report, _, _ = self.run_case(summary=support.make_summary(title_exit_code=-2005270524))
+        self.assertNotIn("device_removed", report["flags"])
+
+    def test_abort_and_terminate_are_crashes_even_with_crt_exit_code_three(self):
+        for marker in (
+            "title: aborts",
+            "title: calls terminate",
+            "title: passed an invalid parameter",
+            "host abort (invalid parameter)",
+        ):
+            with self.subTest(marker=marker):
+                log = support.GOOD_LOG.replace("title exited with 0", "title exited with 3")
+                code, report, _, _ = self.run_case(log_text=log + f"ERROR larp_hle: {marker}\n")
+                self.assertEqual(code, 1)
+                self.assertIn("crash", report["flags"])
 
     def test_device_removal_exit_code_in_log(self):
         log = support.GOOD_LOG.replace("title exited with 0", "title exited with -2005270523")
@@ -450,6 +519,11 @@ class AnalyzeTests(unittest.TestCase):
         }
         for text, want in cases.items():
             self.assertEqual(analyze.redact(text), want, text)
+
+    def test_apostrophes_inside_usernames_do_not_end_path_redaction(self):
+        for path in (r"C:\Users\O'Brien\Larp\logs\play.log", "C:/Users/O'Brien/Larp", "/home/o'brien/larp/cache"):
+            with self.subTest(path=path):
+                self.assertNotIn("Brien", analyze.redact(path))
 
     def test_profile_folders_with_separators_in_the_name_are_redacted_whole(self):
         for text in (r"C:\Users\Smith,Jane\builds\larp.exe", r"C:\Users\a;b\x", r"C:\Users\Jane (work)\x",

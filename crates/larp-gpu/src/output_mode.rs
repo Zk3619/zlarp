@@ -11,7 +11,10 @@ struct SelectedSize(AtomicU64);
 impl SelectedSize {
     fn set(&self, width: u32, height: u32) {
         if width != 0 && height != 0 {
-            self.0.store(u64::from(width) | (u64::from(height) << 32), Ordering::Release);
+            self.0.store(
+                u64::from(width) | (u64::from(height) << 32),
+                Ordering::Release,
+            );
         }
     }
 
@@ -43,7 +46,12 @@ pub(crate) fn for_planes(scene: Size, overlays: impl Iterator<Item = Size>) -> S
     resolve(SELECTED.get(), MAX_IMPLICIT.get().copied(), scene, overlays)
 }
 
-fn resolve(selected: Option<Size>, cap: Option<Size>, scene: Size, overlays: impl Iterator<Item = Size>) -> Size {
+fn resolve(
+    selected: Option<Size>,
+    cap: Option<Size>,
+    scene: Size,
+    overlays: impl Iterator<Item = Size>,
+) -> Size {
     selected.unwrap_or_else(|| {
         let (w, h) = overlays.fold(scene, |(w, h), (x, y)| (w.max(x), h.max(y)));
         match cap {
@@ -67,7 +75,15 @@ mod tests {
             selected.set(0, output.1);
             selected.set(output.0, 0);
             assert_eq!(selected.get(), Some(output));
-            assert_eq!(resolve(selected.get(), Some((1920, 1080)), (1920, 1080), [].into_iter()), output);
+            assert_eq!(
+                resolve(
+                    selected.get(),
+                    Some((1920, 1080)),
+                    (1920, 1080),
+                    [].into_iter()
+                ),
+                output
+            );
         }
     }
 
@@ -77,23 +93,47 @@ mod tests {
         let uhd = (3840, 2160);
         for output in [hd, (2560, 1440), uhd] {
             for (scene, planes) in [(uhd, &[][..]), (hd, &[uhd][..]), (hd, &[][..])] {
-                assert_eq!(resolve(Some(output), None, scene, planes.iter().copied()), output);
+                assert_eq!(
+                    resolve(Some(output), None, scene, planes.iter().copied()),
+                    output
+                );
             }
         }
     }
 
     #[test]
     fn without_a_mode_the_title_still_sizes_the_display_with_all_its_planes() {
-        assert_eq!(resolve(None, None, (1280, 720), [].into_iter()), (1280, 720));
-        assert_eq!(resolve(None, None, (1920, 1080), [(3840, 2160)].into_iter()), (3840, 2160));
-        assert_eq!(resolve(None, None, (1920, 1200), [(2560, 1080)].into_iter()), (2560, 1200));
+        assert_eq!(
+            resolve(None, None, (1280, 720), [].into_iter()),
+            (1280, 720)
+        );
+        assert_eq!(
+            resolve(None, None, (1920, 1080), [(3840, 2160)].into_iter()),
+            (3840, 2160)
+        );
+        assert_eq!(
+            resolve(None, None, (1920, 1200), [(2560, 1080)].into_iter()),
+            (2560, 1200)
+        );
     }
 
     #[test]
-    fn series_s_default_cap_prevents_4k_ui_overlay_from_inflating_swapchain_but_preserves_explicit_mode() {
+    fn series_s_default_cap_prevents_4k_ui_overlay_from_inflating_swapchain_but_preserves_explicit_mode()
+     {
         let cap = Some((1920, 1080));
-        assert_eq!(resolve(None, cap, (1920, 1080), [(3840, 2160)].into_iter()), (1920, 1080));
+        assert_eq!(
+            resolve(None, cap, (1920, 1080), [(3840, 2160)].into_iter()),
+            (1920, 1080)
+        );
         assert_eq!(resolve(None, cap, (1280, 720), [].into_iter()), (1280, 720));
-        assert_eq!(resolve(Some((2560, 1440)), cap, (2560, 1440), [(3840, 2160)].into_iter()), (2560, 1440));
+        assert_eq!(
+            resolve(
+                Some((2560, 1440)),
+                cap,
+                (2560, 1440),
+                [(3840, 2160)].into_iter()
+            ),
+            (2560, 1440)
+        );
     }
 }

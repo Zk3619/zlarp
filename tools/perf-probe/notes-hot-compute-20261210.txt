@@ -1,0 +1,221 @@
+Hot compute/pixel naming from LARP_SHADER_SAVE 20261210-185758 (default quality 1K uncap).
+Containers: F:\GTA.6.Recomp-InsaneRamZes\larp\performance-evidence\shader-save-gather-20261210-185758\
+
+hash                 stage    title name
+----------------------------------------------------------------------------------------------
+84eafa50504bc9ef     compute  CS_Gather_Classified_16_255b235d_Wrapped
+8a7b68076089f7a8     compute  CS_Gather_Classified_17_255b235d_Wrapped
+7c1419b5888b6d38     compute  CS_Gather_Classified_4_255b235d_Wrapped  (already has march_k replace)
+6697dff15287e544     compute  CS_GatherRaymarchedLocalLightsClassified16_0f05597d_Wrapped
+2dc364df5d3278b8     compute  CS_FinalGather_0_1_1_0_a1d0fa7d_Wrapped
+5cf00dc39042edaf     compute  CS_GenerateShadowMasks_Checkerboard_NoHair_5e982407_Wrapped
+5a51983c7d66607b     compute  CS_IrradianceCache_ShadeVerify_eb726d0c_Wrapped
+34fb51b8a0312e82     compute  CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_a911b49c_Wrapped
+2fe078146e7045ff     compute  CS_Primary_Shade_e186f854_Wrapped
+6f225b641c5b0708     compute  CS_TransmissionVolumetrics_Tiled_LocalLights_ff333313_Wrapped (WaveWide already)
+19acd330dacc8f32     pixel    PS_VehicleLiveryOffDetailMapsOffDeferred_NoDeform_34f92402_Wrapped
+
+Translate (LARP_SHADER_REPLACE=0 --pipelines --list) Classified_16:
+  2136 IR / 1642 vector; branches 44 per-lane + 16 uniform; LDS meetings 0
+  Same wrap id 255b235d as Classified_4 → next knife: port march_k replace from 7c1419b5 family.
+
+Container sizes (title .cdxil / translated .dxil):
+  _16 12632 / 45468
+  _17 14116 / 53476
+  _4  13216 / 48264  (replace DXIL in bin is 66372 — march_k expanded)
+
+Mainline plan: Classified_16+_17 march_k replaces first (picture-safe, same source wrap as existing _4).
+Fallback-only: quality cuts / DLSS.
+
+---
+Emit / knife triage (from hash-name pass; by_hash has none of these eight yet):
+
+hash              knife                                              note
+--------------------------------------------------------------------------------
+5cf00dc3…         WaveWide candidate AFTER tile/list proof           siblings HairOnly /
+                                                                     GenerateShadowMasks /
+                                                                     _Raytraced already WaveWide
+                                                                     + idle_lds; Checkerboard_NoHair
+                                                                     translate shows LDS meetings=0
+                                                                     (5746 IR) — do NOT hang blind
+8a7b6807…         hand-replace march_k (align _4/_18)                LDS meetings=0 → not WaveWide
+84eafa50…         hand-replace march_k (same 255b235d as _4)         same family as 8a7b
+6697dff1…         hand-replace march_k (raymarched Classified)       not WaveWide first
+2dc364df…         family hand-replace later; already OVER split      not WaveWide
+34fb51b8…         skip WaveWide / hand-replace for now               wave32-ish / lean
+5a51983c…         dump/hotspot first; no WaveWide yet                large ShadeVerify
+2fe07814…         defer hand-replace (Primary_Shade picture-critical)
+f8425d3c…         low priority (MatMulAligned; tiny)
+
+Priority for native-60 mainline: (1) Classified_16/17 march_k  (2) prove then WaveWide 5cf00
+(3) GatherRaymarched16 march_k. Quality/DLSS remain兜底 only.
+
+---
+2026-12-10 evening update (decompile-tools hoist survey):
+
+WaveWide on 5cf00: NO. Console ISA is wave32 (`s_or_saveexec_b32` / `s_bcnt1_i32_b32`);
+HairOnly/GenerateShadowMasks WaveWide targets wave64 tile reductions (`…_b64` + readlane 32).
+
+Classified_16/17 march_k From-translation: NO_WIN path on *current* translator DXIL.
+  _16/_4 loops have ~0 dword Loads left inside the march (already outside);
+  hoist → march_k=0. Empty replaces deleted; do not ship.
+
+5cf00 Checkerboard_NoHair march_k: tried → NO_WIN.
+  hoist ~20 unique uniform dword loads; keep 32x1+WaveSize(32); dxc OK; log confirmed replaced.
+  Pair shadowmasks-marchk-pair-*-20261210-191613: off 20.5 ms / ms1k 2.138 → on 20.6 / 2.192.
+  Archived under that evidence dir; removed from shaders/replace and bin.
+
+Other hoist (restore wave=False survey): 6697 raw_loads high / uniform 0;
+2fe078/5a51983c ~6 uniform; FinalGather 2dc364 raw 28 / uniform 0.
+
+---
+2026-12-10 gate revision (>1 ms WIN, not 2 ms):
+  LARP_PRESENT_QUEUE: presentq-pair-*-184650 Δ−1.3 + ms1k better → WIN; unset default = graphics.
+  LARP_OPT_COPY_MEMO: copymemo-pair Δ≈−1 + ms1k better → WIN; unset default on.
+  Sample scripts gate: Δms ≤ −1.0.
+  Deployed release SHA E0042C839CC3BA05C0EB815AFA095136789703580D24C42AC1F98BDF4DB791F1
+  Next picture-safe >1 ms: pixel/lighting cluster (19acd330 ~0.95 ms alone); not quality cuts.
+
+Next GPU knife triage (cardtimes prio-on heavy window):
+  mesh df4b2c7798c14c90 + pixel d9fcb8a4425fc59b ~0.84 ms (12 draws) — top single pair
+  pixel d9fc: 358 IR / 277 vec / live-quad; containers already in shader-save-gather-185758
+  mesh df4b: large (cdxil 18k / dxil 96k) — cost likely mesh+fill, not pixel ALU
+  pixel 19acd330 VehicleLivery deferred: multi-mesh aggregate; already named
+  Do NOT expect >1 ms from d9fc pixel-only replace; need mesh path or broader deferred/lighting cluster.
+
+Named top CardTimes draw pair (from cdxil embedded strings):
+  pixel d9fcb8a4425fc59b = PS_DeferredTexturedStdNC_48fb7423_Wrapped  (358 IR, live-quad)
+  mesh  df4b2c7798c14c90 = MS_VS_TransformTerrainNormalTint_e74ae427_Wrapped (large)
+  ~0.84 ms/frame @ 12 draws → terrain deferred fill; knife = mesh path / terrain cluster, not pixel ALU hoist.
+
+---
+Mesh tight-counts (next architectural knife):
+  lower.rs mesh_prologue always SetMeshOutputCounts(max_vertices, max_primitives).
+  Console: s_sendmsg MSG_GS_ALLOC_REQ with m0 = verts | (prims<<12) from firstlane
+  (df4b @ 005490: readfirstlane s6/s7 from v1/v2; clamp compares vs 0x80=128).
+  Host tax: unused vertex/prim slots for every mesh draw (~2.7 ms exclusive in window).
+  DXIL constraint: SetMeshOutputCounts must dominate all output writes → need counts
+  before stores (two-phase body or hoist alloc math). Comment already says try if
+  frame time shows it.
+
+Named top meshes (cdxil strings):
+  df4b MS_VS_TransformTerrainNormalTint + d9fc PS_DeferredTexturedStdNC ~0.84
+  29f7 MS_VS_TransformSkinD_DetailMapsOff_NoDeform + 19ac VehicleLivery ~0.23
+  b7a8 MS_VS_TransformD + 43e2 PS_DeferredTextured ~0.19
+  fe66 MSNC_VS_TransformSkinD + b0e2 PS_DeferredTextured ~0.19
+  321d MSNC_VS_LinearDepthSkin + 4e1c PS_LinearDepthOpaque ~0.18
+  adc5 MS_VS_PropFoliageDeferred + 64ea PS_PropFoliageDeferredTo_GBuffer ~0.17
+
+Scripts: Sample-1k-Ordinary-Baseline.ps1 (floor after PresentQ+CopyMemo);
+         Sample-1k-GrassLod-Pair.ps1 (兜底 grass_lod default vs 0.25).
+
+Ordinary baseline after fix (CopyMemo was blocked by settings.ini copy_memo=off → LARP_OPT_COPY_MEMO=0):
+  broken: 22.6 ms / 44 fps / ms1k 2.400 (CopyMemo on=false)
+  fixed:  20.1 ms / 50 fps / ms1k 2.130 (CopyMemo on=true, PresentQueue graphics)
+  Gap to 60fps (~16.7 ms): ~3.4 ms. Next: mesh GS_ALLOC tight counts.
+
+---
+2026-12-10 gate → ≤−0.5 ms:
+  Sample scripts updated.
+  Re-adjudicate: grass_lod Δ−0.6 → 兜底 WIN (not mainline default).
+  zerosleep Δ−0.9 → WIN (already in tree).
+  sendprep Δ−0.5 + ms1k better → edge WIN candidate; re-pair under PresentQ+CopyMemo.
+
+Mesh tight-counts revision:
+  GS_ALLOC is AFTER full body on all sampled meshes (df4b/29f7/adc5/b7a8).
+  All 128 threads already ran terrain/skin work; SetMeshOutputCounts(max) only taxes
+  unused output slots (prims already culled 0,0,0). Expected wall-clock from tight
+  counts alone may be <<0.5 ms. Need early-out / amp / different mesh knife, or
+  defer SetMeshOutputCounts only if we also skip pre-alloc work (not present here).
+
+SendPrep re-pair 20261210-195351 (PresentQ graphics + CopyMemo on):
+  off 26.0 ms / 38 fps / ms1k 2.571 → on 23.8 / 42 / 2.262 → WIN Δ−2.2
+  Landed: LARP_OPT_SENDPREP default on (env_bool). Deploy SHA 44CAF3E7…
+  ordinary-baseline-20261210-201306 (stack on): 23.8 ms / 42 / draws~9661 / ms1k 2.452
+  Gate ≤−0.5. Quality toggles (tree/grass/shadow/lighting/DLSS) = 兜底 ONLY, not mainline.
+  tree_quality pair aborted (user): even completed legs default 21.7 == low 21.7 → NO_WIN.
+  Mainline next: mesh body-前 counts (s88/s89 @000390 then early execz) / SendPrep PARTS>2;
+  not tight-counts alone, not quality settings.
+
+---
+2026-12-10 evening (held sendprep + mesh ISA):
+  df4b: ALL exp after GS_ALLOC @0054b0; counts s88/s89 ready @000390 before body.
+  Host mesh_prologue still SetMeshOutputCounts(max) at entry → hoist candidate.
+  Landed: sendprep::execute_ordered on release_held Held::Run (unique-order only).
+  Pair next: Sample-1k-SendPrepParts-Pair.ps1 (PARTS 2 vs 3) and/or ordinary before/after
+  held-path deploy (same default-on SendPrep; held split is additive).
+
+---
+2026-12-10 night (mesh tight counts):
+  Verified expBeforeAlloc=0 on df4b/29f7/adc5/b7a8.
+  Landed opt-in LARP_OPT_MESH_TIGHT_COUNTS: defer SetMeshOutputCounts to GS_ALLOC m0
+  when alloc dominates exports (lower.rs mesh_late_counts / mesh_gs_alloc).
+  Pair: Sample-1k-MeshTightCounts-Pair.ps1 (needs release build + cold shader cache).
+  Note: body still runs before alloc; if Δ<<0.5, next = body-前 early-out / amp.
+
+---
+2026-12-10 crash on enter (counts-off first A/B):
+  Log release-20261210-213255-695-28304.log. Exit -1073740791 = 0xC0000409
+  (STATUS_STACK_BUFFER_OVERRUN / abort). Entered world ~21:40 after ~7 min at
+  account select while PSO overlay still ~78k/94k. Menu commit already ~29/36 GiB
+  (process ~5.9 GiB private). Root cause class: SWITCHES += LARP_OPT_MESH_TIGHT_COUNTS
+  invalidated whole translation cache → cold translate+PSO storm + world load.
+  Not evidence against tight-counts codegen (leg was COUNTS=0). Mitigation: pair
+  script now LARP_PRELOAD_THREADS=low, 8 min account-select warm before Enter,
+  crash detection, 22 min ready. Retest after headroom free.
+
+---
+2026-12-10 MeshTightCounts pair (safe retest, stamp 214313): NO_WIN
+  off: 19.9 ms / 50 fps / draws 9675 / ms1k 2.042
+  on:  19.5 ms / 51 fps / draws 9895 / ms1k 1.960
+  Δms=-0.4 (gate ≤−0.5); ms1k same direction. No crash. Next mesh knife:
+  body-前 early-out / amp (tight counts alone <<0.5 as predicted).
+
+---
+2026-12-10 further analysis (keep −0.4 + next):
+  - Default-ON LARP_OPT_MESH_TIGHT_COUNTS (0/off to disable).
+  - Body-gate early counts: df4b+adc5 have firstlane×2 → cmpx_lt → execz;
+    now SetMeshOutputCounts there (uniform, before body). 29f7/b7a8: GS_ALLOC only.
+  - Ranking next picture-safe measure:
+    1) SendPrep PARTS=3 (script ready, never adjudicated)
+    2) SendPrep Held off↔on (default already on; confirm Δ)
+    3) Mesh amp / DispatchMesh(0) for empty groups (larger lift, more work)
+  - Gap to 60 on heavy window still ~3+ ms after stack.
+
+---
+2026-12-10 SendPrep PARTS pair INVALID (stamp 215112):
+  Script printed WIN Δ−0.5 but both legs logged parts=2 (Start-Process series-x.cmd
+  dropped LARP_OPT_SENDPREP_PARTS). draws 9666→10873 drawsOk=False.   Fixed script:
+  cmd /c set PARTS=N && series-x; require log parts=N; WIN needs drawsOk.
+  Retest still parts=2: launch.ps1 line clears ALL inherited LARP_*. Real fix:
+  -SendPrepParts N on series-x / launch.ps1 (deployed); pair re-running.
+
+---
+2026-12-10 SendPrep PARTS valid pair (stamp 220046): NO_WIN
+  parts=2/3 confirmed in logs. 20.2→20.0 ms (Δ−0.2); ms1k 1.956→2.069 worse;
+  drawsOk. Do NOT default PARTS=3. Keep default 2.
+
+---
+2026-12-10 night plan (1K native 60; gap ~2.8–3.5 ms on ~19.5–20.2 heavy):
+  Stack keep: PresentQ graphics, CopyMemo, SendPrep PARTS=2, Held (pending A/B),
+  RecordPriority, zerosleep, MESH_TIGHT (Δ−0.4).
+  NOW: Sample-1k-SendPrepHeld-Pair via -SendPrepHeld (launch clears LARP_*).
+  NEXT mainline code: opt-in mesh amp empty-skip (LARP_OPT_MESH_AMP_EMPTY);
+  host DispatchMesh(0) early-return alone ≈0; need AS inject for df4b/adc5.
+  兜底 only: quality/DLSS.
+
+---
+2026-12-10: Identity AS plumbing landed (LARP_OPT_MESH_AMP_EMPTY, default off).
+  `identity_amp()` → DispatchMesh(1,1,1), 0-byte payload; mesh PSO stream + AS subobject.
+  Pair: Sample-1k-MeshAmpEmpty-Pair.ps1 (-MeshAmpEmpty 0|1); log `mesh amp empty on=…`.
+  TODO NEXT: predicate empty groups → DispatchMesh(0,…) for df4b/adc5 (real skip, not identity).
+
+---
+2026-12-10 night (Held A/B + mesh amp identity):
+  Held pair blocked: rapid relaunch dies at Americas (~1 draw) with DXGI max-latency
+  warn + NVIDIA AV (held on/off both). series-x.cmd pause on crash stranded retries
+  — scripts now use launch.ps1 + reap series-x cmds. Keep LARP_OPT_SENDPREP_HELD default ON
+  until a clean A/B survives boot.
+  Mesh amp identity AS plumbing landed (opt-in LARP_OPT_MESH_AMP_EMPTY, default off):
+  emit/amp.rs identity_amp() unit test OK; host mesh stream AS+MS; -MeshAmpEmpty launch.
+  Empty DispatchMesh(0) cull for df4b/adc5 still TODO. Pair script Sample-1k-MeshAmpEmpty-Pair.ps1.

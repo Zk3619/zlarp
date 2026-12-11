@@ -64,12 +64,16 @@ fn parse(text: &str) -> Result<Import, String> {
             section = line[1..line.len() - 1].to_ascii_lowercase();
             continue;
         }
-        let (k, v) = line.split_once('=').ok_or(larp_core::i18n::text("settings.share.malformed"))?;
+        let (k, v) = line
+            .split_once('=')
+            .ok_or(larp_core::i18n::text("settings.share.malformed"))?;
         let k = k.trim().to_ascii_lowercase();
         // Resolve aliases before duplicate detection: old and current names
         // address the same option, including in community-format imports.
         let k = if section == "settings" {
-            larp_game::settings::renamed_key(&k).unwrap_or(&k).to_owned()
+            larp_game::settings::renamed_key(&k)
+                .unwrap_or(&k)
+                .to_owned()
         } else {
             k
         };
@@ -202,13 +206,17 @@ const PREVIOUS_CLASSIC_FLIGHT: &[(&str, &str)] = &[
 ];
 
 fn upgrade_previous_classic_flight(input: &mut Values) {
-    let previous = PREVIOUS_CLASSIC_FLIGHT.iter().all(|(k, v)| {
-        input.get(*k).is_some_and(|got| got.eq_ignore_ascii_case(v))
-    });
+    let previous = PREVIOUS_CLASSIC_FLIGHT
+        .iter()
+        .all(|(k, v)| input.get(*k).is_some_and(|got| got.eq_ignore_ascii_case(v)));
     if !previous {
         return;
     }
-    for (k, v) in COMMUNITY_CLASSIC.iter().copied().filter(|(k, _)| k.starts_with("flight_")) {
+    for (k, v) in COMMUNITY_CLASSIC
+        .iter()
+        .copied()
+        .filter(|(k, _)| k.starts_with("flight_"))
+    {
         input.insert((*k).into(), (*v).into());
     }
 }
@@ -365,10 +373,34 @@ pub(super) fn export(s: &State) -> Result<String, String> {
     file.write_all(out.as_bytes())
         .and_then(|_| file.sync_all())
         .map_err(|e| e.to_string())?;
+    const NOTE_COLUMNS: usize = 74;
+    let path = path.to_string_lossy();
+    let template = larp_core::i18n::format("settings.share.exported", &[&""]);
+    let path_columns = NOTE_COLUMNS.saturating_sub(larp_core::i18n::display_width(&template));
+    let path_note = shorten_path_tail(&path, path_columns);
     Ok(larp_core::i18n::format(
         "settings.share.exported",
-        &[&path.display()],
+        &[&path_note],
     ))
+}
+
+fn shorten_path_tail(path: &str, columns: usize) -> String {
+    use larp_core::i18n::{char_width, display_width};
+
+    if display_width(path) <= columns {
+        return path.to_owned();
+    }
+    let mut used = 0usize;
+    let mut start = path.len();
+    for (at, character) in path.char_indices().rev() {
+        let width = char_width(character);
+        if used + width > columns.saturating_sub(3) {
+            break;
+        }
+        used += width;
+        start = at;
+    }
+    format!("...{}", &path[start..])
 }
 pub(super) fn action(s: &mut State, importing: bool) {
     s.menu.note = Some(if importing {
@@ -406,6 +438,17 @@ mod tests {
     use super::*;
     const H: &str = "[larp-settings]\nformat=larp-settings\nversion=1\nlayout=zlarp-semantic-v1\n";
     #[test]
+    fn export_path_note_fits_display_columns_with_cjk_paths() {
+        let path = "C:\\用户\\游戏\\设置\\zlarp-settings-123.ini";
+        let note = shorten_path_tail(path, 34);
+
+        assert!(note.starts_with("..."));
+        assert!(note.ends_with("zlarp-settings-123.ini"));
+        assert!(larp_core::i18n::display_width(&note) <= 34);
+        assert!(larp_core::i18n::display_width(&note) >= 32);
+        assert_eq!(shorten_path_tail("short.ini", 34), "short.ini");
+    }
+    #[test]
     fn reject_duplicate_and_future() {
         assert!(parse(&format!("{H}[controls]\njump=W\njump=Q\n")).is_err());
         assert!(parse(&H.replace("version=1", "version=2")).is_err());
@@ -416,9 +459,17 @@ mod tests {
             let p = parse(&format!("{H}[settings]\n{old}=default\n")).unwrap();
             assert_eq!(p.settings.get(new).map(String::as_str), Some("default"));
             assert!(!p.settings.contains_key(old));
-            for keys in [format!("{old}=default\n{new}=default"), format!("{new}=default\n{old}=default")] {
+            for keys in [
+                format!("{old}=default\n{new}=default"),
+                format!("{new}=default\n{old}=default"),
+            ] {
                 assert!(parse(&format!("{H}[settings]\n{keys}\n")).is_err());
-                assert!(parse(&format!("[larp-settings]\nformat=larp-settings\nversion=1\n[settings]\n{keys}\n")).is_err());
+                assert!(
+                    parse(&format!(
+                        "[larp-settings]\nformat=larp-settings\nversion=1\n[settings]\n{keys}\n"
+                    ))
+                    .is_err()
+                );
             }
         }
     }

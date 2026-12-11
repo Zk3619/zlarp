@@ -33,19 +33,31 @@ pub(crate) fn fast_heap_tables() -> bool {
 #[inline]
 pub(crate) fn opt_copy_batch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_COPY_BATCH", "copy-upload batching & coalescing")
+    env_bool(
+        &ON,
+        "LARP_OPT_COPY_BATCH",
+        "copy-upload batching & coalescing",
+    )
 }
 
 #[inline]
 pub(crate) fn opt_view_mirror() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_VIEW_MIRROR", "descriptor view mirror fast path")
+    env_bool(
+        &ON,
+        "LARP_OPT_VIEW_MIRROR",
+        "descriptor view mirror fast path",
+    )
 }
 
 #[inline]
 pub(crate) fn opt_list_reuse() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_LIST_REUSE", "command-list reset/recycle fast path")
+    env_bool(
+        &ON,
+        "LARP_OPT_LIST_REUSE",
+        "command-list reset/recycle fast path",
+    )
 }
 
 #[inline]
@@ -113,7 +125,10 @@ pub(crate) fn opt_cbv_reuse() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = flag_explicitly_on(std::env::var_os("LARP_OPT_CBV_REUSE").as_deref());
-        tracing::info!(on, "perf: reuse close-filled CBV slots (LARP_OPT_CBV_REUSE)");
+        tracing::info!(
+            on,
+            "perf: reuse close-filled CBV slots (LARP_OPT_CBV_REUSE)"
+        );
         on
     })
 }
@@ -143,15 +158,21 @@ pub(crate) fn opt_feed_spin() -> bool {
     })
 }
 
-/// Opt-in (§10.6 bind tax): per-list thread-local weak shadow memo for
-/// `find_in_list` (`descriptor::host::copy_memo`). Also honors legacy
-/// `LARP_COPY_MEMO`. Default **off**.
+/// Per-list thread-local weak shadow memo for `find_in_list`
+/// (`descriptor::host::copy_memo`). Also honors legacy `LARP_COPY_MEMO`.
+/// Default **on** (`copymemo-pair-cmp-*` Δ≈−1 ms / ms/1k better; >1 ms gate).
+/// `0` / `off` disables.
 #[inline]
 pub(crate) fn opt_copy_memo() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = flag_explicitly_on(std::env::var_os("LARP_OPT_COPY_MEMO").as_deref())
-            || flag_explicitly_on(std::env::var_os("LARP_COPY_MEMO").as_deref());
+        let opt = std::env::var_os("LARP_OPT_COPY_MEMO");
+        let legacy = std::env::var_os("LARP_COPY_MEMO");
+        let on = match (opt.as_deref(), legacy.as_deref()) {
+            (Some(v), _) => flag_on(Some(v)),
+            (None, Some(v)) => flag_on(Some(v)),
+            (None, None) => true,
+        };
         tracing::info!(
             on,
             "perf: per-list copy memo (LARP_OPT_COPY_MEMO / LARP_COPY_MEMO)"
@@ -168,8 +189,7 @@ pub(crate) fn opt_copy_memo() -> bool {
 pub(crate) fn opt_table_snapshot_reuse() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on =
-            flag_explicitly_on(std::env::var_os("LARP_OPT_TABLE_SNAPSHOT_REUSE").as_deref());
+        let on = flag_explicitly_on(std::env::var_os("LARP_OPT_TABLE_SNAPSHOT_REUSE").as_deref());
         tracing::info!(
             on,
             "perf: per-stand table snapshot reuse (LARP_OPT_TABLE_SNAPSHOT_REUSE)"
@@ -185,8 +205,7 @@ pub(crate) fn opt_table_snapshot_reuse() -> bool {
 pub(crate) fn opt_exact_prior_carry() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on =
-            flag_explicitly_on(std::env::var_os("LARP_OPT_EXACT_PRIOR_CARRY").as_deref());
+        let on = flag_explicitly_on(std::env::var_os("LARP_OPT_EXACT_PRIOR_CARRY").as_deref());
         tracing::info!(
             on,
             "perf: transient exact prior carry (LARP_OPT_EXACT_PRIOR_CARRY)"
@@ -209,6 +228,68 @@ pub(crate) fn opt_stable_desc() -> bool {
     })
 }
 
+/// Split large late `submit_cut` batches at safe closed list boundaries so
+/// earlier groups reach the GPU while the CPU prepares later ones
+/// (`sendprep`). Default **on** (`sendprep-pair` under PresentQueue+CopyMemo:
+/// Δ≈−2.2 ms / ms/1k better, ≤−0.5 ms gate). `0` / `off` disables.
+#[inline]
+pub(crate) fn opt_sendprep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_OPT_SENDPREP",
+        "sendprep split late submissions",
+    )
+}
+
+/// Also split held `Run` releases (`release_held` → `execute_ordered`).
+/// Default **on** when unset (same polarity as [`opt_sendprep`]); `0` / `off`
+/// keeps submit_cut SendPrep but leaves held Runs as one `execute_late`.
+/// Requires [`opt_sendprep`] on.
+#[inline]
+pub(crate) fn opt_sendprep_held() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_OPT_SENDPREP_HELD",
+        "sendprep split held Run releases",
+    )
+}
+
+/// Opt-in (upstream #2733): raise submit/pacer/staging worker thread priorities.
+/// Default **off** on this tree (RecordPriority already uses HIGHEST on record
+/// threads; SMT-off 8c/8t needs a measured A/B before default-on). Enable with
+/// `LARP_OPT_THREAD_PRIORITY=1` or `LARP_THREAD_PRIORITY=1`.
+#[inline]
+pub(crate) fn opt_thread_priority() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = flag_explicitly_on(std::env::var_os("LARP_OPT_THREAD_PRIORITY").as_deref())
+            || flag_explicitly_on(std::env::var_os("LARP_THREAD_PRIORITY").as_deref());
+        tracing::info!(
+            on,
+            "perf: host thread priority tiers (LARP_OPT_THREAD_PRIORITY)"
+        );
+        on
+    })
+}
+
+/// Opt-in: attach a synthesized identity amplification shader to mesh PSOs
+/// (`DispatchMesh(1,1,1)`, zero-byte payload) so AS/MS plumbing can be A/B'd
+/// before empty-group `DispatchMesh(0,…)` for df4b/adc5. Default **off**.
+#[inline]
+pub(crate) fn opt_mesh_amp_empty() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = flag_explicitly_on(std::env::var_os("LARP_OPT_MESH_AMP_EMPTY").as_deref());
+        tracing::info!(
+            on,
+            "perf: mesh amp empty (LARP_OPT_MESH_AMP_EMPTY)"
+        );
+        on
+    })
+}
+
 /// Opt-in (§10.6): when vertex/index inputs already stand on the host list,
 /// skip repeating `Shadow::used_by` / open-lock notes until `bufobj::opened`
 /// (or refresh/frame/slots) changes. Still calls `used_again` for window GC.
@@ -218,7 +299,10 @@ pub(crate) fn opt_prepare_io() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = flag_explicitly_on(std::env::var_os("LARP_OPT_PREPARE_IO").as_deref());
-        tracing::info!(on, "perf: prepare-draw input-use skip (LARP_OPT_PREPARE_IO)");
+        tracing::info!(
+            on,
+            "perf: prepare-draw input-use skip (LARP_OPT_PREPARE_IO)"
+        );
         on
     })
 }
@@ -237,10 +321,7 @@ pub(crate) fn opt_bind_memo() -> BindMemo {
     static MODE: OnceLock<BindMemo> = OnceLock::new();
     *MODE.get_or_init(|| {
         let owned = std::env::var_os("LARP_OPT_BIND_MEMO");
-        let raw = owned
-            .as_deref()
-            .and_then(|v| v.to_str())
-            .map(str::trim);
+        let raw = owned.as_deref().and_then(|v| v.to_str()).map(str::trim);
         let mode = match raw {
             Some(v) if v.eq_ignore_ascii_case("count") => BindMemo::Count,
             Some(v)

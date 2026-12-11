@@ -41,12 +41,21 @@ pub const RR_OPTIONAL_OR_SR: &[&str] = &[
 
 /// What today's DLSS / Streamline SR evaluate already tags (`slsr::evaluate`).
 pub const SR_BOUND_BUFFER_TAGS: &[(&str, &str)] = &[
-    ("BUFFER_SCALING_INPUT_COLOR (3)", "FFX dispatch color @ 0x18"),
+    (
+        "BUFFER_SCALING_INPUT_COLOR (3)",
+        "FFX dispatch color @ 0x18",
+    ),
     ("BUFFER_DEPTH (0)", "FFX dispatch depth @ 0x48"),
     ("BUFFER_MOTION_VECTORS (1)", "FFX dispatch MV @ 0x78"),
-    ("BUFFER_SCALING_OUTPUT_COLOR (4)", "FFX dispatch output @ 0x138"),
+    (
+        "BUFFER_SCALING_OUTPUT_COLOR (4)",
+        "FFX dispatch output @ 0x138",
+    ),
     ("BUFFER_EXPOSURE (13)", "optional @ 0xA8"),
-    ("BUFFER_BIAS_CURRENT_COLOR_HINT (29)", "optional FFX reactive @ 0xD8"),
+    (
+        "BUFFER_BIAS_CURRENT_COLOR_HINT (29)",
+        "optional FFX reactive @ 0xD8",
+    ),
 ];
 
 fn env_probe() -> bool {

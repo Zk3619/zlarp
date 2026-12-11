@@ -92,7 +92,10 @@ fn config() -> Result<PathBuf, String> {
     if path.is_file() {
         Ok(path)
     } else {
-        Err(format!("LARP_MAKO_CONFIG names no file: {}", path.display()))
+        Err(format!(
+            "LARP_MAKO_CONFIG names no file: {}",
+            path.display()
+        ))
     }
 }
 
@@ -234,7 +237,9 @@ pub(crate) fn status(count: u32) -> String {
         Some(Said::Generates(each)) => {
             larp_core::i18n::format("status.fg_mako_active", &[&each, &(each + 1)])
         }
-        Some(Said::Asked(_)) => return larp_core::i18n::format("status.fg_next_present", &[&"MAKO"]),
+        Some(Said::Asked(_)) => {
+            return larp_core::i18n::format("status.fg_next_present", &[&"MAKO"]);
+        }
         Some(Said::Not(why)) => {
             return larp_core::i18n::format("status.not_there", &[&format!("MAKO: {why}")]);
         }

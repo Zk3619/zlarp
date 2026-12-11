@@ -120,6 +120,15 @@ pub(crate) fn prepare() {
     let _ = pass();
 }
 
+/// Drop decoded-guide textures and descriptor heaps kept for RR. Call when
+/// leaving Ray Reconstruction so mid-session RR→DLSS/off does not keep three
+/// RGBA16F render-sized copies (and their heaps) resident for the rest of the run.
+pub(crate) fn release() {
+    *OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    HEAP_LIST.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
+    NEXT_HEAP.store(0, Ordering::Relaxed);
+}
+
 /// Whether the pass is made.
 pub(crate) fn ready() -> bool {
     pass().is_some()

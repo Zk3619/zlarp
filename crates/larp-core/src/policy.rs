@@ -144,7 +144,10 @@ mod tests {
             .join("..")
             .join("inside");
         assert!(
-            matches!(ensure_outside_repo(&path), Err(PolicyError::InsideRepo { .. })),
+            matches!(
+                ensure_outside_repo(&path),
+                Err(PolicyError::InsideRepo { .. })
+            ),
             "expected non-existing path resolving inside repo to return InsideRepo: {path:?}"
         );
     }

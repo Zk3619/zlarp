@@ -55,7 +55,10 @@ fn source_contents() -> Vec<(String, Vec<u8>)> {
 fn check(files: &[(String, Vec<u8>)], registered: &[&str]) -> Result<(), String> {
     let mut remaining: Vec<&str> = registered.to_vec();
     for (path, content) in files {
-        let Some(index) = remaining.iter().position(|entry| entry.as_bytes() == content) else {
+        let Some(index) = remaining
+            .iter()
+            .position(|entry| entry.as_bytes() == content)
+        else {
             return Err(format!("{path}: not registered in sources()"));
         };
         remaining.remove(index);
@@ -100,8 +103,7 @@ fn sources_check_catches_an_unregistered_file() {
         "emit/added_later.rs".to_string(),
         b"// a source added later\n".to_vec(),
     ));
-    let error =
-        check(&files, &registered()).expect_err("an unregistered source file must fail");
+    let error = check(&files, &registered()).expect_err("an unregistered source file must fail");
     eprintln!("simulated unregistered file: {error}");
     assert!(error.contains("emit/added_later.rs"), "{error}");
 }

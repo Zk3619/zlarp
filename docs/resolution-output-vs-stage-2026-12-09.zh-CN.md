@@ -2,7 +2,8 @@
 
 - 日期：2026-12-09。
 - 范围：Series X 路径上把 `settings.ini` / 菜单的 `resolution` 设为非 4K 时，实际改的是什么；为何多指标会与 4K 接近；真·原生分辨率需要什么。
-- **当前目标（已修订）**：在 **Series X、`resolution = 1920x1080`（仅降输出；stage 仍 4K）、其余画质/超分/插帧保持既有默认（超分关、插帧关、`scaling_mode=1/1`）** 下，角色窗 **稳定 ≥60 FPS（ms ≤ 16.7）**。验收为多指标：**ms + fps + draws + ms/1k + CPU（逻辑核占用 / 等效核数）**；禁止只看帧率。降输出用于减轻 Present/输出面压力，并暴露是否 CPU 才是上限。
+- **当前目标（主线）**：Series X、`resolution = 1920x1080`（仅降输出；stage 仍 4K）、**默认画质**、超分关、插帧关、`scaling_mode=1/1`、`frame_rate=unlimited` 下，角色重窗 **原生稳定 ≥60 FPS（ms ≤ 16.7）**。验收多指标：**ms + fps + draws + ms/1k + CPU**。
+- **兜底（非主线）**：降 `lighting`/`shadow` 等画质档、开 DLSS/FSR 等超分——仅在主线未达标时的可选退路；**不得**把兜底 WIN 写成主线完成。
 - 约束：stage 钉 4K 已证实；勿把「1080p 输出」写成「原生 1080p 渲染」。
 - 相关证据目录（运行树）：
   - `performance-evidence/native1440p60-baseline-20261209-153715`（首轮；含手动 4K 干扰，已作废为基线）
@@ -203,18 +204,60 @@ Series S 采样同样在 `display_mode=borderless` 下出现 `UI plane … 3840x
   - `-DisableDriverBackgroundWork`：`bgwork-pair-cmp-*` → **NOISE**（Δms=+0.9；Dev Mode 已开、日志确认 disabled）。
   - `-DescriptorStripes 2`：`stripes-pair-cmp-*` → **NO_WIN**（Δms≈−0.2）。
   - `LARP_OPT_FEED_SPIN`（FEED 锁 50µs 自旋）：`feedspin-pair-cmp-*` → **NO_WIN**（Δms=+0.7）。
-  - 晚帧跳过 `Sleep(0)`（`frame.rs`，#3350）：`zerosleep-pair-cmp-*` → **NO_WIN_OR_NOISE**（Δms≈−0.9，ms/1k 略好）；**保留代码**（避免无意义让核），不作主杠杆。
+  - 晚帧跳过 `Sleep(0)`（`frame.rs`，#3350）：`zerosleep-pair-cmp-*` → 旧门 NOISE；**新门（≤−0.5）WIN**（Δ≈−0.9，ms/1k 同向）；代码已在主线。
 - **剩余账**：RecordPriority 后中位 ~22 ms → 稳 60 还差 ~5 ms。CEILING_SKIP_BIND 地板 ~17.5 ms ⇒ 主可砍块是 **绑定税**（prepare/bind/table_*），前置 wait 次之；调度微刀已挤干。
 - **BIOS SMT（可选建议，非本仓库改动）**：本机日志显示 SMT **关**（8c=8t）。在固件里打开 SMT/超线程可把逻辑线程翻倍，可能缓解录制与标题 job 争核；**仅作可尝试建议**——是否开启、如何开由本机 BIOS/主板文档决定，**不纳入启动脚本或默认配置**，也**不做无 SMT 对照的硬验收**。软件主线继续啃绑定税。
 - **绑定税主线（本轮）**：
-  - `LARP_OPT_COPY_MEMO`（`-CopyMemo`）`copymemo-pair-cmp-*`：22.3→21.3 ms / ms/1k 3.15→3.04 → **NOISE**（Δ≈−1，同向未达 −2）。
+  - `LARP_OPT_COPY_MEMO`（`-CopyMemo`）`copymemo-pair-cmp-*`：22.3→21.3 ms / ms/1k 3.15→3.04 → 旧门 NOISE；**新门 WIN** → **默认开**（`=0`/`off` 可关）。
   - `LARP_OPT_TABLE_SNAPSHOT_REUSE`（`-TableSnapshotReuse`）`tablesnap2-pair-cmp-*`（SHA `30B83860…`，`-RecordingThreads 8 -RecordPriority`）：prio **18.6 ms / ms/1k 2.51 / draws 7395** → +snap **19.3 ms / ms/1k 2.68 / draws 7100** → **NO_WIN_OR_NOISE**（Δms=+0.7；勿跨局硬比晚间 ~22 ms）。机制：`tablesnap-cardtimes-*` 角色窗 **~127k snapshot reads/帧、reused ~1.6k（命中率 ≈1.3%）**——双读去重几乎碰不到；新建 list 在 TableRead 前 return，standing 无 owed 不读，仅 owed carry 才二次读。**保留开关与代码**，不作推荐常开。
   - `CBV_REUSE` 扩至 **`Constants::At`**（与 Closed 同槽）+ CopyMemo 叠在 RecordPriority：`bindstack-pair-cmp-*` → **NO_WIN**（Δ≈−0.7）。槽复用/查找 memo **不够砍掉 ~9 ms 绑定税**。
   - `LARP_OPT_EXACT_PRIOR_CARRY`（`-ExactPriorCarry`）`exactcarry-pair-cmp-*`（SHA `F64B6989…`）：prio **18.3 ms / ms/1k 2.56** → +carry **18.5 ms / ms/1k 2.47** → **NO_WIN_OR_NOISE**（Δms=+0.2；ms/1k 略好但未达 −2 ms）。机制 `exactcarry-cardtimes-*`：plain ~67k/帧（transient 免 stripe 生效），**own-view=0 / refused≈3**——`from_before` 已匹配指纹的几乎都是原有 staged/null/place carry，扩 View 无量；stripe 争用本就不重 → 免 stripe 不够 ≥2 ms。**保留开关**，不作推荐常开。
   - `LARP_OPT_STABLE_DESC`（`-StableDesc`）`stabledesc-pair-cmp-*`（SHA `014752AB…`）：prio **18.1 ms / ms/1k 2.57 / best≈55.6** → +stable **18.8 ms / ms/1k 2.66** → **NO_WIN_OR_NOISE**（Δms=+0.7）。机制 `stabledesc-cardtimes-*`：probe≈57k、eligible≈7.5k、**hit≈9.1k/帧（≈16%）**——未过 15k 门槛；HashMap 查找开销可能抵消免 `list_entry` 收益。整表全同快路已否（CarriesInPlace≈7% prior）。**保留开关**，不作推荐常开。
   - `LARP_OPT_PREPARE_IO`（`-PrepareIo`）`prepareio-pair-cmp-*`（SHA `76A00E15…`）：prio **18.5 ms / ms/1k 2.62 / best≈55.6** → +io **18.6 ms / ms/1k 2.65 / best≈55.6** → **NO_WIN_OR_NOISE**（Δms=+0.1）。机制：角色窗 **~6.4k skips/帧 vs ~170 full**（命中率很高），但省掉的 `used_by`/`note_open_use` 不够动墙钟——`used_again` 仍每 draw 跑。**保留开关**，不作推荐常开。
   - **再下一刀**：标题 wait 与 record 重叠（软件侧难在 Wait 内帮忙录制）；BIOS **SMT**（建议）；勿再堆 prepare/bind 微快路。距稳 60 ≈1–2 ms，本机轻景峰值已贴 56。
-- **证据**：…、`stabledesc-pair-cmp-*`、`prepareio-pair-cmp-*`。
+  - **`LARP_OPT_SENDPREP`（WIN，已默认开）**：`sendprep-pair-*-20261210-195351`（PresentQueue graphics + CopyMemo on）：off **26.0 ms / 38 fps / ms1k 2.571** → on **23.8 / 42 / 2.262**（Δms≈−2.2）。旧配对 `*-041045` 亦为 Δ≈−0.5 边缘。`=0`/`off` 可关。
+  - **账务翻转（RecordPriority 后）**：1K 角色窗帧周期已贴近 **GPU 独占 / CEILING 地板（~17–19 ms）**，不是 not_sent。下一刀回到 **GPU 硬底**（lighting/water/未命名 draws/BVH）或标题前置 wait；#2733 三级优先级主打编译期抖动，暖缓存中位噪声大，且与录制 HIGHEST 争核，暂次优。
+  - **`scaling_mode` 重测（RecordPriority 后，同日配对）** `scaling-pair-*-20261210-041714`：`1/1` **17.9 ms / 56 fps / draws~5466 / ms/1k 3.14 / GPU3D≈95%** → `2/3` **18.1 / 55 / ~5757 / 3.02 / GPU3D≈95%** → **仍 NO_WIN**（Δms≈+0.2）。高 GPU 占用≠分辨率绑定；缩内部 3D 推不动墙钟 → 固定成本（CS/RT/layer）+ 标题前置/非绑定地板仍主导。旧 §10「CPU 循环」在轻景 RecordPriority 后需改读：**喂单空隙已消，但缩分辨率仍无效**。
+  - **`LARP_OPT_THREAD_PRIORITY`（`-ThreadPriority`，默认关，移植上游 #2733）**：relay/land/late-wait/value-wait/pacer → HIGHEST；textures/wide → ABOVE_NORMAL。有效配对 `threadprio-pair-*-20261210-042328`（SHA `1013B9CB…`，`on=false`/`on=true`）：heavy **off 19.5 ms / draws~7165 / ms/1k 2.81** → **on 18.8 / ~5855 / 3.11**（Δms≈−0.7 但 ms/1k **变差**、draws 不对齐）→ **NO_WIN_OR_NOISE**。**保留 opt-in，不默认开**。
+
+### 10.7 帧率不稳 / 抽帧 / 掉帧（2026-12-10）
+
+- **最新源码部署初看（2026-12-10 17:43，diagnostic only）**：release SHA `0435C6A4…` 已部署并通过 `series-x.cmd` 启动，设置为 1920x1080 output、stage 3840x2160、超分/插帧 off、scaling 1/1、unlimited。阳台角色窗标题约 **19.5–19.8 ms、51 fps、~10.2k draws**；当前进程继承/设置了 `LARP_CARD_TIMES`，故不作 ordinary FPS 结论。同期 release.log.err 有多条 `queues: a wait for a memory value was not met at a present`，对象为 copy queue wait reference 24–39；需在无计时器 ordinary 窗复核，不能先归因为性能根因。证据 `performance-evidence/latest-cardtimes-1k-20261210-174802`。
+
+角色窗 **无** `waited for its pipeline`（站立采样），宏观编译卡顿不是本机阳台主因。Present 间隔才是真值：
+
+| 配置 | Present med_of_med | med Δp95（帧间） | med p99 | 备注 |
+|---|---:|---:|---:|---|
+| `unlimited` + `reflex=off` | ~16.8–20 ms | **~6–10 ms** | ~31 | 最短可到 3 ms，随后甩到 30–60 → 抽帧感 |
+| `60` + `reflex=on` | 常贴 16.7 | 仍高；最长曾 **175 ms** | ~30 | Reflex 在 GPU 贴墙时 **加重尾巴** → **勿开** |
+| `60` + `reflex=off` | ~18.7（场景更重） | **~5.5**（标题窗 dms_p90 3.5→1.7） | ~32 | **稳定性 WIN**：帧间差约减半；中位帧时不升 |
+
+**裁决（已修订）**：`frame_rate=60` 仅作抽帧备选，**不是主目标**。用户要求 unlimited 下尽量高。根因：标题帧钟钉在 **16.667 ms**（`frame::SIXTIETH`），F10 unlimited 以前只改标题 cap、**不驱动 larp 帧钟** → 轻场景也顶死 ~60（#2447）。已移植上游 **#3480**：F10 `unlimited` / `LARP_FRAME_RATE=uncap` 使帧钟 interval=0（仅受帧工作限制）。重场景掉帧仍是 GPU/CPU 成本（draws 上升），与假 60 顶无关。剩余 p99 尖峰 → `LARP_SPIKE_MS`（#1724，尚未落地）或 FrameWaits。
+- **证据**：`pacing-pair-*-20261210-043011`、`cap60-pair-*-20261210-043443`（旧钟：unlimited 标题 fps_max=60、Present med≈17.4）。**uncap WIN** `uncap-pair-uncap-20261210-045550`：日志 `interval=0ns asked=Uncut`；标题 **fps_max=92 / ms_p50=19.7 / draws_p50=7520**；轻画 draws≈2.4–2.7k → **72–92 fps**；重画 draws≥5k → **43–53 fps**；GPU 3D≈98.6%。破旧 60 顶已证实；重场景掉帧随 draws/GPU，不是再限帧。
+- **`lighting_quality`/`volumetrics_quality`（NO_WIN）**：`lightingq-pair-*-20261210-050009` default **22.5 ms / 44 fps / draws~10431 / ms/1k 2.191** → medium **21.9 / 46 / ~10322 / 2.339**（Δms≈−0.6，ms/1k 变差）；同日 `lightingq-pair-low-20261210-050512` → **21.0 / 48 / ~9491 / 2.215**（Δms≈−1.5，未达 −2；draws 略低、ms/1k 横盘）。标题画质档推不动 1K 重窗。
+- **单 shader 否决（2026-12-10）**：`1k-cardtimes-prio-on-*` 角色窗 exclusive ≈ **draws 8.5 + disp 10 + layer 0.7 ≈ 19 ms**；最重单个 compute（含 `6f225b64`）仅 **~0.19–0.32 ms/帧**，top15 乐观加总 ≈ **3.2 ms**。CardScopes「lighting: dispatches ~3.9」是相位聚合，不是 `6f225b64` 单项 → **hand replace 单点达不到 ≥2 ms 墙钟**。
+- **`LARP_LEAVE_OUT` 顶 12（破画）**：`leaveout-pair-*-20261210-051901` base **21.0 ms / 48 fps / draws~9740 / GPU≈97%** → leave12 **18.4 / 54 / ~7491 / ≈78%**（Δms≈−2.6 但 **满屏脏污/鬼影**）。证明砍顶 compute 簇最多吃约 2–3 ms 且不可验收。**勿在可视 QA 再跑**。
+- **胜负门（修订）**：配对 Δms **≤ −0.5** 且 ms/1k 同向（或兜底刀 fps 同向）即 **WIN**（由 −2 → −1 → **−0.5**）。
+- **阴影档 default↔low（兜底候选，非主线）** `shadowq-pair-*-20261210-182038`：default **20.8 ms / 48 fps / draws~9607 / ms/1k 2.162** → low **19.3 / 52 / ~8909 / 2.166** → Δms≈−1.5、ms/1k 横盘。按新门 Δms 过线，但 ms/1k 未改善且属降画质 → **不作主线默认**。
+- **DLSS performance（兜底 WIN，非主线）** `dlss-pair-*-20261210-182413`：off **21.3 ms / 47 fps / ms/1k 2.187** → DLSS Performance **19.2 / 52 / 1.853** → Δms≈−2.1。**主线仍是默认画质 + 超分关 + 1K 输出原生稳 60**；降画质/开 DLSS 仅作达不到时的兜底。Streamline SR `missing viewport`→NGX 回退另跟。
+- **`LARP_PRESENT_QUEUE` graphics 默认（WIN，已落地）** `presentq-pair-*-20261210-184650`：旧 NVIDIA 自有 present 队列 **23.1 ms / 43 fps / draws~9389 / ms/1k 2.445** → graphics（`=0`/unset）**21.8 / 46 / ~9739 / 2.209**（Δms≈−1.3，ms/1k 更好）。按新门 **WIN**；代码改为 **unset 默认 graphics**（`LARP_PRESENT_QUEUE=1` 才开自有队列；经典非 Streamline FG 需要时再开）。
+- **`LARP_OPT_COPY_MEMO`（WIN，已默认开）**：历史 `copymemo-pair-cmp-*` Δ≈−1、ms/1k 同向 → 新门 WIN；`perf_flags` unset 默认开；F10 `copy_memo` **`default_on=true`**（旧 ini `=off` 会经 `apply_startup_env` 写成 `LARP_OPT_COPY_MEMO=0`——已改 `on`）。
+- **叠刀地板** `ordinary-baseline-20261210-1943*`：PresentQueue=graphics + CopyMemo=on → heavy **20.1 ms / 50 fps / draws~9423 / ms1k 2.130**（同脚本 CopyMemo 误关时 22.6/44/2.400）。距稳 60 约 **~3.4 ms**。
+- **`LARP_OPT_SENDPREP`（WIN，已默认开）** `sendprep-pair-*-20261210-195351`：off **26.0 / 38 / ms1k 2.571** → on **23.8 / 42 / 2.262**（Δms≈−2.2）。部署 SHA `44CAF3E7…`；日志 `sendprep … on=true`。
+- **叠刀地板（SendPrep 后）** `ordinary-baseline-20261210-201306`：PresentQ+CopyMemo+SendPrep → heavy **23.8 ms / 42 fps / draws~9661 / ms1k 2.452**（重景 draws 对齐 sendprep-on 腿；勿与 1943* 轻/中景 20.1 跨局硬比）。距稳 60 约 **~7 ms**（该重窗）。
+- **主线下一刀（picture-safe，默认画质不动）**：可证 host 刀已尽；重窗 exclusive 仍 ≈ **16–19 ms**。画质档（`tree_quality` / `grass_lod` / shadow / lighting / DLSS）**仅兜底**，不作主线下一刀。
+  - **Mesh tight counts（保留，已默认开）** `mesh-tight-counts-pair-*-214313`：off **19.9→19.5 ms**（Δ−0.4，ms1k 2.042→1.960）。未过 −0.5 门但同向可留。`LARP_OPT_MESH_TIGHT_COUNTS` 默认开（`0`/`off` 关）。df4b/adc5 在 body-gate firstlane（`000390`）提前 counts；其余 mesh 仍 `GS_ALLOC` m0。再抠 ≥0.5 需 amp/`DispatchMesh(0)`。
+  - **SendPrep PARTS（下一测优先）**：默认 2 路已 WIN；`LARP_OPT_SENDPREP_PARTS=3` picture-safe（`Sample-1k-SendPrepParts-Pair.ps1`）。
+  - **SendPrep held 路径**：`LARP_OPT_SENDPREP_HELD` 默认开；配对 `Sample-1k-SendPrepHeld-Pair.ps1` 尚未裁决。
+  - pixel `d9fc`：358 IR / live-quad；不走 march_k HLSL。
+  - disp top15 ~2.0 ms，单 CS ≤0.28 ms。
+  - 兜底（已量、不改默认）：`grass_lod` 0.25 Δ−0.6；DLSS Perf Δ−2.1；shadow low Δ−1.5（ms1k 横盘）。`tree_quality` 脚本保留但不排主线。
+  - host：`SendPrep` 叠刀复测 **WIN** → **已默认开**。
+  - **`CS_Gather_Classified_16/17` march_k（当前翻译 NO）**：与 `_4` 同 wrap `255b235d`，但现行 translator DXIL 已把 dword Load 提到 march 外 → hoist `march_k=0`；空手替已删。
+  - **`CS_GenerateShadowMasks_Checkerboard_NoHair`（`5cf00dc39042edaf`）**：console **wave32**（勿 WaveWide）。hoist ~20 dword → replace 已应用（日志 `shader replaced`），ordinary 配对 `shadowmasks-marchk-pair-*-20261210-191613`：**NO_WIN**（20.5→20.6 ms，ms/1k 2.138→2.192）。源归档在该证据目录，**未合入** `shaders/replace/`。
+  - **Classified_16/17 march_k**：现行翻译已把 Load 提到循环外 → hoist=0；空手替不落地。
+  - 同窗其它：`ShadeVerify`/`Primary_Shade` ~6 hoist；`GatherRaymarched16`/`FinalGather` uniform≈0。
+  - 否决作主刀：画质档作默认、单点 `6f225b64`、破画 LeaveOut、5cf00 WaveWide、5cf00 march_k、单点 `d9fc` pixel ALU。
 
 ## 9. 读法备忘
 

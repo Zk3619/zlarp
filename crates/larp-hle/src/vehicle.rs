@@ -343,6 +343,11 @@ unsafe fn hold(ac: u64, h: f32, p: f32) {
 }
 
 /// The title is in play: no front end, pause or map, and a local player.
+pub(crate) fn playing() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    base != 0 && in_play(base)
+}
+
 fn in_play(base: usize) -> bool {
     if crate::mapmouse::is_map_active() {
         return false;
@@ -360,7 +365,9 @@ fn in_play(base: usize) -> bool {
 /// Known-build front-end / pause state, shared by input and prompt selection.
 pub(crate) fn frontend_active() -> bool {
     let base = BASE.load(Ordering::Acquire);
-    if base == 0 { return false; }
+    if base == 0 {
+        return false;
+    }
     // SAFETY: BASE is published only after validating build 1.0.2.1.
     unsafe {
         *((base + UI_FRONTEND_ACTIVE) as *const u8) != 0
@@ -452,7 +459,11 @@ pub fn is_cinematic_camera_active() -> bool {
         unsafe { cinematic_camera_active_in(base) }
     };
     if LAST.swap(active, Ordering::Relaxed) != active {
-        tracing::debug!(cinematic = active, director, "vehicle controls: cinematic camera changed");
+        tracing::debug!(
+            cinematic = active,
+            director,
+            "vehicle controls: cinematic camera changed"
+        );
     }
     active
 }
@@ -679,9 +690,17 @@ mod tests {
     #[test]
     fn auto_center_mode_delays_for_1_5s_and_cycles() {
         assert!(!should_bypass_auto_center_at(AutoCenterMode::On, 100, 200));
-        assert!(should_bypass_auto_center_at(AutoCenterMode::Off, 0, 10_000_000));
+        assert!(should_bypass_auto_center_at(
+            AutoCenterMode::Off,
+            0,
+            10_000_000
+        ));
         // Auto mode: no mouse motion yet -> allow centering.
-        assert!(!should_bypass_auto_center_at(AutoCenterMode::Auto, 0, 500_000));
+        assert!(!should_bypass_auto_center_at(
+            AutoCenterMode::Auto,
+            0,
+            500_000
+        ));
         // Within 1.5 s of mouse motion -> hold camera free.
         assert!(should_bypass_auto_center_at(
             AutoCenterMode::Auto,

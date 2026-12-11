@@ -20,17 +20,17 @@ use larp_formats::gfx::{
     self, Change, Contour, Depth, Edge, Movie, Placement, Point, ShapeBody, Sprite,
 };
 
+pub mod context;
 #[cfg(windows)]
 mod font;
+mod footer;
 #[cfg(windows)]
 pub mod hook;
-#[cfg(windows)]
-mod property;
+mod playstation;
 #[cfg(windows)]
 mod preview;
-mod playstation;
-pub mod context;
-mod footer;
+#[cfg(windows)]
+mod property;
 
 /// What the icon movie's button pictures become.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,7 +260,9 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         }
         b'A'..=b'Z' => {
             // As the player's keyboard prints it ([`use_printed_letters`]).
-            let letter = PRINTED.get().map_or(virtual_key, |p| p[usize::from(virtual_key - b'A')]);
+            let letter = PRINTED
+                .get()
+                .map_or(virtual_key, |p| p[usize::from(virtual_key - b'A')]);
             let at = usize::from(letter.wrapping_sub(b'A'));
             LETTERS.get(at..=at)?
         }
@@ -307,24 +309,24 @@ pub fn palette_icon_for_vk(virtual_key: u8) -> Option<u32> {
     Some(match virtual_key {
         b'A'..=b'Z' => 100 + u32::from(virtual_key - b'A'),
         b'0'..=b'9' => 126 + u32::from(virtual_key - b'0'),
-        0x01 => 136, // LMB
-        0x02 => 137, // RMB
-        0x04 => 138, // MMB
-        0x05 => 139, // M4
-        0x06 => 140, // M5
-        0x20 => 141, // Space
-        0x09 => 142, // Tab
+        0x01 => 136,               // LMB
+        0x02 => 137,               // RMB
+        0x04 => 138,               // MMB
+        0x05 => 139,               // M4
+        0x06 => 140,               // M5
+        0x20 => 141,               // Space
+        0x09 => 142,               // Tab
         0x10 | 0xA0 | 0xA1 => 143, // Shift
         0x11 | 0xA2 | 0xA3 => 144, // Ctrl
         0x12 | 0xA4 | 0xA5 => 145, // Alt
-        0x14 => 146, // Caps
-        0x1B => 147, // Esc
-        0x0D => 148, // Enter
-        0x08 => 149, // Backspace
-        0x25 => 150, // Left
-        0x26 => 151, // Up
-        0x27 => 152, // Right
-        0x28 => 153, // Down
+        0x14 => 146,               // Caps
+        0x1B => 147,               // Esc
+        0x0D => 148,               // Enter
+        0x08 => 149,               // Backspace
+        0x25 => 150,               // Left
+        0x26 => 151,               // Up
+        0x27 => 152,               // Right
+        0x28 => 153,               // Down
         _ => return None,
     })
 }
@@ -843,7 +845,10 @@ pub(crate) fn key_caps_with_palette(
         (PALETTE_ICON_LEFT_RIGHT, &["\u{2190}", "\u{2192}"][..]),
         (PALETTE_ICON_WASD, &["W", "A", "S", "D"][..]),
         (PALETTE_ICON_IJKL, &["I", "J", "K", "L"][..]),
-        (PALETTE_ICON_ARROWS, &["\u{2191}", "\u{2190}", "\u{2193}", "\u{2192}"][..]),
+        (
+            PALETTE_ICON_ARROWS,
+            &["\u{2191}", "\u{2190}", "\u{2193}", "\u{2192}"][..],
+        ),
     ] {
         if let Some(front_c) = label(&keys, &glyphs) {
             let back_id = alloc_id()?;
@@ -1076,7 +1081,9 @@ mod tests {
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
         place, tag,
     };
-    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
+    use super::{
+        Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label,
+    };
 
     #[test]
     fn look_prompts_match_the_stock_controls() {
@@ -1382,7 +1389,9 @@ mod tests {
         let redrawn = key_caps(&icon_movie(&known_icons()), &no_arrows).unwrap();
 
         // Icons 4 to 11 (and 27 in KeyCaps mode) are on the arrow keys.
-        redrawn_only(&redrawn, |id| !(4..=11).contains(&(id / 100)) && id / 100 != 27);
+        redrawn_only(&redrawn, |id| {
+            !(4..=11).contains(&(id / 100)) && id / 100 != 27
+        });
     }
 
     #[test]
@@ -1442,9 +1451,18 @@ mod tests {
             (PadControl::X, vec![0x20]),
             (PadControl::Y, vec![b'5']),
         ];
-        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::A]),
+            Some(vec!["Shift"])
+        );
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::RightTrigger]),
+            Some(vec!["LMB"])
+        );
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::X, PadControl::Y]),
+            Some(vec!["Space", "5"])
+        );
         // Not bound (the right stick is the mouse): the gamepad picture stays.
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.
@@ -1530,8 +1548,8 @@ mod tests {
 
     #[test]
     fn mouse_buttons_render_distinct_valid_vector_shapes() {
-        use larp_formats::gfx;
         use super::{BLACK, CELL_TWIPS, WHITE, mouse_icon_shapes, vector_icon_for};
+        use larp_formats::gfx;
         let bound = vec![
             (PadControl::RightTrigger, vec![0x01]),
             (PadControl::LeftTrigger, vec![0x02]),
@@ -1541,15 +1559,27 @@ mod tests {
             (PadControl::A, vec![0x20]),
             (PadControl::B, vec![b'C']),
         ];
-        assert_eq!(vector_icon_for(Some(&bound), &[PadControl::RightTrigger]), Some(0x01));
-        assert_eq!(vector_icon_for(Some(&bound), &[PadControl::LeftTrigger]), Some(0x02));
-        assert_eq!(vector_icon_for(Some(&bound), &[PadControl::RightStick]), Some(0x04));
+        assert_eq!(
+            vector_icon_for(Some(&bound), &[PadControl::RightTrigger]),
+            Some(0x01)
+        );
+        assert_eq!(
+            vector_icon_for(Some(&bound), &[PadControl::LeftTrigger]),
+            Some(0x02)
+        );
+        assert_eq!(
+            vector_icon_for(Some(&bound), &[PadControl::RightStick]),
+            Some(0x04)
+        );
         assert_eq!(vector_icon_for(Some(&bound), &[PadControl::X]), Some(0x05));
         assert_eq!(vector_icon_for(Some(&bound), &[PadControl::Y]), Some(0x06));
         assert_eq!(vector_icon_for(Some(&bound), &[PadControl::A]), Some(0x20));
         assert_eq!(vector_icon_for(Some(&bound), &[PadControl::B]), None);
         assert_eq!(
-            vector_icon_for(Some(&bound), &[PadControl::RightTrigger, PadControl::LeftTrigger]),
+            vector_icon_for(
+                Some(&bound),
+                &[PadControl::RightTrigger, PadControl::LeftTrigger]
+            ),
             None
         );
 
@@ -1643,8 +1673,11 @@ mod tests {
         let parsed = larp_formats::gfx::Movie::parse(&redrawn).unwrap();
         let stock = larp_formats::gfx::Movie::parse(&original).unwrap();
         for &id in stock.shape_counts().keys() {
-            assert_eq!(parsed.shape_look(id), stock.shape_look(id),
-                "appending keycaps must preserve the original pad icon");
+            assert_eq!(
+                parsed.shape_look(id),
+                stock.shape_look(id),
+                "appending keycaps must preserve the original pad icon"
+            );
         }
         let names: Vec<String> = parsed
             .classes()

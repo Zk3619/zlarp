@@ -73,7 +73,10 @@ fn input_offsets_saturate_without_wrapping_into_another_slot() {
         },
     ];
     let inputs = state.elements();
-    assert_eq!(inputs.iter().map(|e| e.offset).collect::<Vec<_>>(), [u32::MAX - 8, u32::MAX, 0]);
+    assert_eq!(
+        inputs.iter().map(|e| e.offset).collect::<Vec<_>>(),
+        [u32::MAX - 8, u32::MAX, 0]
+    );
 }
 
 /// What a creation does: made, refused by the host, or passed over

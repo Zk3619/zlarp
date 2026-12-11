@@ -14,9 +14,9 @@ pub fn run(
     card_budget: Option<u64>,
     title_args: &[String],
 ) -> Result<()> {
-    use std::sync::Arc;
     use larp_hle::{HleResolver, HostPolicy};
     use larp_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
+    use std::sync::Arc;
 
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
@@ -36,7 +36,10 @@ pub fn run(
     let manifest =
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
-    let settings = cfg.data_dir.join(format!("{:08X}", title.id)).join("settings.ini");
+    let settings = cfg
+        .data_dir
+        .join(format!("{:08X}", title.id))
+        .join("settings.ini");
     larp_hle::settings::apply_startup_env(&settings);
     larp_hle::modules::bink::configure_intro(larp_hle::settings::skip_intro_at_start(&settings));
     let keep = larp_hle::settings::layer_value(&settings, "keep_graphics_pipelines");
@@ -46,7 +49,10 @@ pub fn run(
         keep.as_deref(),
     ));
     let images = cfg.cache_subdir("images")?;
-    larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
+    larp_hle::modules::d3d12x::use_shader_cache(
+        cfg.cache_subdir("shaders")?,
+        pipelines_dir(&cfg, &settings)?,
+    );
     // Our replacement shaders, before the title starts.
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
@@ -93,7 +99,11 @@ pub fn run(
     // (kept beside the settings file), else Series X.
     let chosen = larp_hle::settings::chosen_console(&larp_hle::runtime::title().settings_file());
     larp_hle::settings::console_from_command_line(console.is_some());
-    let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
+    let console = console.unwrap_or(if chosen == Some(true) {
+        Console::SeriesS
+    } else {
+        Console::SeriesX
+    });
     larp_hle::console::set(match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,
@@ -157,10 +167,15 @@ pub fn run(
             let label = match style {
                 larp_game::prompts::Style::PlayStation => "PlayStation symbols",
                 larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
-                larp_game::prompts::Style::KeyCapsPlayStation => "Live keyboard / PlayStation symbols",
+                larp_game::prompts::Style::KeyCapsPlayStation => {
+                    "Live keyboard / PlayStation symbols"
+                }
             };
-            
-            if matches!(style, larp_game::prompts::Style::KeyCaps | larp_game::prompts::Style::KeyCapsPlayStation) {
+
+            if matches!(
+                style,
+                larp_game::prompts::Style::KeyCaps | larp_game::prompts::Style::KeyCapsPlayStation
+            ) {
                 larp_game::prompts::hook::set_live_icon_resolver(
                     larp_hle::modules::gameinput::mouse::live_icon_for,
                 );
@@ -202,6 +217,7 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    larp_hle::settings::recommend::offer();
     // SAFETY: mapped original-hash-verified image, before any title thread or
     // settings apply can install the presentation cap as a simulation step.
     unsafe { crate::timing::install(&hash, image.base())? };
@@ -209,7 +225,8 @@ pub fn run(
     unsafe { crate::frame_reset::install(&hash, image.base())? };
     let series_s = matches!(console, Console::SeriesS);
     let requested_output = larp_hle::settings::requested_resolution();
-    let initial_output = requested_output.unwrap_or(if series_s { (1920, 1080) } else { (3840, 2160) });
+    let initial_output =
+        requested_output.unwrap_or(if series_s { (1920, 1080) } else { (3840, 2160) });
     if larp_hle::settings::live_output_size(initial_output) {
         // Install before the one-shot budget patches; no title thread exists yet.
         unsafe { crate::resolution::install(&hash, image.base(), initial_output)? };
@@ -226,7 +243,11 @@ pub fn run(
                 (3840, 2160)
             };
             // SAFETY: the mapped image is live and no title thread has started.
-            if !crate::resolution::installed() { unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? }; }
+            if !crate::resolution::installed() {
+                unsafe {
+                    crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)?
+                };
+            }
             larp_core::NATIVE_OUTPUT.store(res);
             println!("resolution     native SDR display mode {}x{}", res.0, res.1);
         } else if !crate::resolution::installed() {
@@ -263,7 +284,8 @@ pub fn run(
     crate::hooks::range_allocator(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
-    crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
+    crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20))
+        .map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
     crate::hooks::render_phases(&hash, image.base());
@@ -304,13 +326,21 @@ pub fn run(
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
     crate::tintfix::install(&hash, image.base());
-    crate::weather::install(&hash, image.base());
+    // SAFETY: the mapped title image; no title thread runs yet. Failure aborts
+    // startup so a partly installed weather bundle is never executed.
+    unsafe { crate::weather::install(&hash, image.base(), image.info().size_of_image as usize) }
+        .map_err(anyhow::Error::msg)?;
     // Direct 1:1 mouse camera (`LARP_MOUSE_CAMERA=direct`), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::mousehook::install(image.base()) };
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
+    // SAFETY: the verified mapped image; no title thread runs yet.
+    unsafe {
+        larp_hle::fov::install(&hash, image.base());
+        larp_hle::screenfx::install(&hash, image.base());
+    }
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -324,8 +354,36 @@ pub fn run(
     }));
     // Join the watchdog before releasing the mapped image, also on error/unwind.
     let title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
+    // Start only in a host-identified build with a successfully installed game
+    // tick hook. This lifetime is released before the mapped image on all exits.
+    let _trainer = if build.is_some() && crate::hooks::trainer_tick_available() {
+        let directory =
+            cfg.data_subdir(&format!("{:08X}/trainer", larp_hle::runtime::title().id))?;
+        // SAFETY: the original-hash-verified title image is mapped; title
+        // threads have not started, and _trainer drops before image.
+        match unsafe { larp_trainer::Runtime::start(image.base(), &directory) } {
+            Ok(runtime) => {
+                println!(
+                    "trainer        enabled; {} opens modifications, F10 opens settings; {}",
+                    larp_trainer::open_key(),
+                    directory.display()
+                );
+                Some(runtime)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "trainer unavailable");
+                None
+            }
+        }
+    } else {
+        None
+    };
     // SAFETY: imports are bound; from here on we run title code.
-    let main = unsafe { image.clone().spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+    let main = unsafe {
+        image
+            .clone()
+            .spawn_main(dlls, larp_hle::modules::placement::title_thread)?
+    };
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
@@ -346,13 +404,26 @@ fn pipelines_dir(cfg: &larp_core::Config, settings: &Path) -> Result<std::path::
     if let Some((dir, from)) = pipelines_override(env.as_deref(), setting.as_deref()) {
         let by = match from {
             PipelinesFrom::Env => "LARP_PIPELINE_CACHE_DIR".to_owned(),
-            PipelinesFrom::Settings => larp_core::i18n::format("pipeline.cache.settings_source", &[&settings.display()]),
+            PipelinesFrom::Settings => {
+                larp_core::i18n::format("pipeline.cache.settings_source", &[&settings.display()])
+            }
         };
         match cache_dir_at(&dir) {
             Ok(dir) => {
-                let fixed = from == PipelinesFrom::Env && pipelines_override(None, setting.as_deref()).is_some();
-                let suffix = if fixed { larp_core::i18n::text("pipeline.cache.fixed") } else { "" };
-                println!("{}", larp_core::i18n::format("pipeline.cache.location", &[&dir.display(), &by, &suffix]));
+                let fixed = from == PipelinesFrom::Env
+                    && pipelines_override(None, setting.as_deref()).is_some();
+                let suffix = if fixed {
+                    larp_core::i18n::text("pipeline.cache.fixed")
+                } else {
+                    ""
+                };
+                println!(
+                    "{}",
+                    larp_core::i18n::format(
+                        "pipeline.cache.location",
+                        &[&dir.display(), &by, &suffix]
+                    )
+                );
                 return Ok(dir);
             }
             Err(e) => tracing::warn!(
@@ -399,14 +470,20 @@ mod pipeline_residency_tests {
         assert!(keep_graphics_pipelines(None, Some("on")));
         assert!(keep_graphics_pipelines(Some(OsStr::new("1")), Some("off")));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("0")), Some("on")));
-        assert!(!keep_graphics_pipelines(Some(OsStr::new("invalid")), Some("on")));
+        assert!(!keep_graphics_pipelines(
+            Some(OsStr::new("invalid")),
+            Some("on")
+        ));
     }
 
     #[test]
     fn the_environment_value_is_read_trimmed() {
         // cmd's `set NAME=1 && larp ...` keeps the space before `&&`.
         assert!(keep_graphics_pipelines(Some(OsStr::new("1 ")), None));
-        assert!(keep_graphics_pipelines(Some(OsStr::new(" 1\t")), Some("off")));
+        assert!(keep_graphics_pipelines(
+            Some(OsStr::new(" 1\t")),
+            Some("off")
+        ));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("0 ")), Some("on")));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("")), Some("on")));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("11")), None));
@@ -426,19 +503,36 @@ fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
     const PREBUILD: &str = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@";
     let imports = [
         (PREBUILD, bvh::prebuild as *const () as usize),
-        ("?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@", bvh::build as *const () as usize),
-        ("?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@", bvh::rehydrate as *const () as usize),
-        ("?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@", bvh::copy as *const () as usize),
+        (
+            "?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@",
+            bvh::build as *const () as usize,
+        ),
+        (
+            "?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@",
+            bvh::rehydrate as *const () as usize,
+        ),
+        (
+            "?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@",
+            bvh::copy as *const () as usize,
+        ),
     ];
     // All four first: one missing, or bound to nothing (the prebuild's is called without host
     // ray tracing), leaves every slot as it was.
-    let bound = |symbol: &str| image.bound_import(DLL, symbol).is_some_and(|(_, at)| at != 0);
+    let bound = |symbol: &str| {
+        image
+            .bound_import(DLL, symbol)
+            .is_some_and(|(_, at)| at != 0)
+    };
     if let Some((missing, _)) = imports.iter().find(|(symbol, _)| !bound(symbol)) {
-        tracing::warn!("hook: none for the ray-tracing structure builder: no bound import {missing}");
+        tracing::warn!(
+            "hook: none for the ray-tracing structure builder: no bound import {missing}"
+        );
         return Ok(());
     }
     if !crate::hooks::bvh_memory(hash, image.base()) {
-        tracing::warn!("hook: none for the ray-tracing structure builder: its structure memory's functions are not detoured");
+        tracing::warn!(
+            "hook: none for the ray-tracing structure builder: its structure memory's functions are not detoured"
+        );
         return Ok(());
     }
     let mut console_prebuild = 0;
@@ -482,12 +576,21 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         return Ok(());
     };
     let imports = [
-        ("ffxCreateContext", dlss::create_context as *const () as usize),
-        ("ffxDestroyContext", dlss::destroy_context as *const () as usize),
+        (
+            "ffxCreateContext",
+            dlss::create_context as *const () as usize,
+        ),
+        (
+            "ffxDestroyContext",
+            dlss::destroy_context as *const () as usize,
+        ),
         ("ffxDispatch", dlss::dispatch as *const () as usize),
         ("ffxQuery", dlss::query as *const () as usize),
     ];
-    if let Some((missing, _)) = imports.iter().find(|(symbol, _)| image.bound_import(DLL, symbol).is_none()) {
+    if let Some((missing, _)) = imports
+        .iter()
+        .find(|(symbol, _)| image.bound_import(DLL, symbol).is_none())
+    {
         not_used(&format!("no import {missing}"));
         return Ok(());
     }
@@ -514,8 +617,15 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         not_used("neither DLSS, FSR nor DittoSR is there");
         // #4191: frame generation goes by the layer's upscaler, and the menu
         // still takes it; said here, with what an UPDATE package alone lacks.
-        println!("dlss           no frame generation in this run either: it goes by the layer's upscaler");
-        if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
+        println!(
+            "dlss           no frame generation in this run either: it goes by the layer's upscaler"
+        );
+        if let Some(hint) = std::env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(runtimes_hint)
+        {
             println!("dlss           {hint}");
         }
         return Ok(());
@@ -541,7 +651,10 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
             .and_then(|p| p.parent())
             .and_then(|p| p.parent())
             .map(std::path::Path::to_path_buf);
-        println!("dlss 5         {}", larp_hle::dlssnr::prepare(data_dir.as_deref()));
+        println!(
+            "dlss 5         {}",
+            larp_hle::dlssnr::prepare(data_dir.as_deref())
+        );
     }
     Ok(())
 }
@@ -614,12 +727,8 @@ impl LateDlls {
             let new = {
                 let mut mapped = self.mapped.lock().unwrap_or_else(|e| e.into_inner());
                 let wanted = |dll: &str| title_dll(&self.host, dll) && image_named(dll).is_none();
-                let new = larp_loader::load_title_dll(
-                    file,
-                    &self.title_dir,
-                    &self.cache_dir,
-                    &wanted,
-                )?;
+                let new =
+                    larp_loader::load_title_dll(file, &self.title_dir, &self.cache_dir, &wanted)?;
                 let hle = larp_hle::HleResolver::new(self.host.clone());
                 let old = larp_loader::WithTitleDlls {
                     inner: &hle,
@@ -743,7 +852,9 @@ mod loader_lock_tests {
         let panicked = {
             let lock = lock.clone();
             let result = std::thread::spawn(move || {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lock.hold(|| panic!("dll load failed"))))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    lock.hold(|| panic!("dll load failed"))
+                }))
             })
             .join()
             .expect("the worker thread itself must not panic");
@@ -845,7 +956,11 @@ fn pick_prompt_style(
     if mode == ControlsMode::Mnk {
         Some(Style::KeyCaps)
     } else if playstation_pad() {
-        Some(if mode == ControlsMode::Pad { Style::PlayStation } else { Style::KeyCapsPlayStation })
+        Some(if mode == ControlsMode::Pad {
+            Style::PlayStation
+        } else {
+            Style::KeyCapsPlayStation
+        })
     } else if mode == ControlsMode::Pad {
         None
     } else {
@@ -884,24 +999,42 @@ mod prompt_style_tests {
 
     #[test]
     fn mouse_and_keyboard_asked_for_shows_key_caps_even_with_pads() {
-        assert_eq!(pick_prompt_style(ControlsMode::Mnk, || true, || true), Some(Style::KeyCaps));
+        assert_eq!(
+            pick_prompt_style(ControlsMode::Mnk, || true, || true),
+            Some(Style::KeyCaps)
+        );
     }
 
     #[test]
     fn playstation_pad_shows_playstation_symbols() {
-        assert_eq!(pick_prompt_style(ControlsMode::Auto, || true, || false), Some(Style::KeyCapsPlayStation));
-        assert_eq!(pick_prompt_style(ControlsMode::Pad, || true, || false), Some(Style::PlayStation));
+        assert_eq!(
+            pick_prompt_style(ControlsMode::Auto, || true, || false),
+            Some(Style::KeyCapsPlayStation)
+        );
+        assert_eq!(
+            pick_prompt_style(ControlsMode::Pad, || true, || false),
+            Some(Style::PlayStation)
+        );
     }
 
     #[test]
     fn xbox_pad_or_pad_mode_keeps_xbox_prompts() {
-        assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || true), Some(Style::KeyCaps));
-        assert_eq!(pick_prompt_style(ControlsMode::Pad, || false, || false), None);
+        assert_eq!(
+            pick_prompt_style(ControlsMode::Auto, || false, || true),
+            Some(Style::KeyCaps)
+        );
+        assert_eq!(
+            pick_prompt_style(ControlsMode::Pad, || false, || false),
+            None
+        );
     }
 
     #[test]
     fn no_controller_shows_key_caps() {
-        assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || false), Some(Style::KeyCaps));
+        assert_eq!(
+            pick_prompt_style(ControlsMode::Auto, || false, || false),
+            Some(Style::KeyCaps)
+        );
     }
 
     #[test]
@@ -920,12 +1053,21 @@ mod prompt_style_tests {
 /// environment does not set is set from it, each budget the command line
 /// does not give is taken from it. The caller supplies the NVIDIA shader
 /// heap before this runs. Run before the advisor, mods and title read them.
-pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Option<u64>, Option<u64>) {
-    let Ok(cfg) = larp_core::Config::load() else { return (stream, card) };
+pub fn menu_choices(
+    exe: &Path,
+    stream: Option<u64>,
+    card: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
+    let Ok(cfg) = larp_core::Config::load() else {
+        return (stream, card);
+    };
     let title_dir = exe.parent().unwrap_or(Path::new("."));
-    let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
+    let manifest =
+        std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
-    let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
+    let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else {
+        return (stream, card);
+    };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
     let vars: &[(&str, &'static str, fn(&str) -> Option<&'static str>)] = &[
@@ -940,12 +1082,16 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "1" => Some("1"),
             _ => None,
         }),
-        ("ds_trigger_strength", "LARP_DS_TRIGGER_STRENGTH", |v| match v {
-            "medium" => Some("medium"),
-            "weak" => Some("weak"),
-            "off" => Some("off"),
-            _ => None,
-        }),
+        (
+            "ds_trigger_strength",
+            "LARP_DS_TRIGGER_STRENGTH",
+            |v| match v {
+                "medium" => Some("medium"),
+                "weak" => Some("weak"),
+                "off" => Some("off"),
+                _ => None,
+            },
+        ),
         ("ds_lightbar", "LARP_DS_LIGHTBAR", |v| match v {
             "off" => Some("off"),
             "blue" => Some("blue"),
@@ -970,8 +1116,11 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "14" => Some("14"),
             _ => None,
         }),
-        ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
+        ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| {
+            (v == "1").then_some("1")
+        }),
         ("dlss_preset", "LARP_DLSS_PRESET", dlss_preset_from_menu),
+        ("dlss_rr_preset", "LARP_DLSS_RR_PRESET", dlss_rr_preset_from_menu),
         ("fg_preset", "LARP_FG_PRESET", fg_preset_from_menu),
         ("sr_backend", "LARP_SR_BACKEND", sr_backend_from_menu),
         ("fg_backend", "LARP_FG_BACKEND", fg_backend_from_menu),
@@ -1001,7 +1150,9 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "100" => Some("100"),
             _ => None,
         }),
-        ("panel_small_detail", "LARP_PANEL_SMALL_DETAIL", |v| (v == "0").then_some("0")),
+        ("panel_small_detail", "LARP_PANEL_SMALL_DETAIL", |v| {
+            (v == "0").then_some("0")
+        }),
         ("panel_scale", "LARP_PANEL_SCALE", |v| match v {
             "50" => Some("50"),
             "60" => Some("60"),
@@ -1040,7 +1191,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }
     }
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
-    (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
+    (
+        stream.or_else(|| budget("stream_budget")),
+        card.or_else(|| budget("card_budget")),
+    )
 }
 fn fg_backend_from_menu(value: &str) -> Option<&'static str> {
     match value {
@@ -1086,6 +1240,16 @@ fn dlss_preset_from_menu(value: &str) -> Option<&'static str> {
     }
 }
 
+fn dlss_rr_preset_from_menu(value: &str) -> Option<&'static str> {
+    match value.trim() {
+        "" | "default" | "auto" | "0" => None,
+        "d" | "D" | "4" => Some("d"),
+        "e" | "E" | "5" => Some("e"),
+        "f" | "F" | "6" => Some("f"),
+        _ => None,
+    }
+}
+
 fn fg_preset_from_menu(value: &str) -> Option<&'static str> {
     match value.trim() {
         "" | "default" | "auto" => None,
@@ -1098,7 +1262,10 @@ fn fg_preset_from_menu(value: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod fg_backend_tests {
-    use super::{dlss_preset_from_menu, fg_backend_from_menu, fg_preset_from_menu, sr_backend_from_menu};
+    use super::{
+        dlss_preset_from_menu, dlss_rr_preset_from_menu, fg_backend_from_menu, fg_preset_from_menu,
+        sr_backend_from_menu,
+    };
 
     #[test]
     fn explicit_ngx_blocks_mfg_auto_selection_while_auto_leaves_it_available() {
@@ -1130,6 +1297,11 @@ mod fg_backend_tests {
         assert_eq!(dlss_preset_from_menu("16"), None);
         assert_eq!(fg_preset_from_menu("auto"), None);
         assert_eq!(fg_preset_from_menu("B"), Some("B"));
+        assert_eq!(dlss_rr_preset_from_menu("default"), None);
+        assert_eq!(dlss_rr_preset_from_menu("d"), Some("d"));
+        assert_eq!(dlss_rr_preset_from_menu("E"), Some("e"));
+        assert_eq!(dlss_rr_preset_from_menu("6"), Some("f"));
+        assert_eq!(dlss_rr_preset_from_menu("c"), None);
     }
 }
 

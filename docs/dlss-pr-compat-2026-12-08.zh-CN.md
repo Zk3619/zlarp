@@ -1,8 +1,8 @@
 # 社区 PR 中的 DLSS／Streamline／MFG 兼容对照（2026-12-08）
 
-- 对照队列：[pr-open-queue-2026-12-08.md](pr-open-queue-2026-12-08.md)、[pr-evaluation-2026-12-07.md](pr-evaluation-2026-12-07.md)
+- 对照队列：[pr-open-queue-2026-12-09.md](pr-open-queue-2026-12-09.md)（开放 **959**；[12-08 stub](pr-open-queue-2026-12-08.md)）、[pr-evaluation-2026-12-07.md](pr-evaluation-2026-12-07.md)
 - 产品／真实性锚点：[authenticity](dlss-authenticity-and-defects-2026-12-08.zh-CN.md)、[功能差异评估](dlss-mfg-feature-assessment-2026-12-07.zh-CN.md)、[RR 门槛](dlss-rr-investigation-gate-2026-12-08.zh-CN.md)
-- 本文件只做**开放 PR 与本地实现的兼容裁定**；不重采 GitHub，不宣称与社区分支逐行等价。
+- 本文件只做**开放 PR 与本地实现的兼容裁定**；开放数已过 900+ 时仍以本表收口为准，不因队列膨胀自动重开；不宣称与社区分支逐行等价。
 
 ## 1. 政策（与队列标注一致）
 
@@ -75,7 +75,7 @@
 
 ## 7. 队列维护约定
 
-更新 [pr-open-queue](pr-open-queue-2026-12-08.md) 定向摘要或逐项「本地覆盖」时：
+更新 [pr-open-queue](pr-open-queue-2026-12-09.md) 定向摘要或逐项「本地覆盖」时：
 
 1. 命中本文件 **已覆盖／本轮已兼容** 的，写清本地符号，勿再标「可整包移植」。
 2. **延期·*** 必须链回 authenticity／RR 门槛／本文件 §6，禁止写成已实现。

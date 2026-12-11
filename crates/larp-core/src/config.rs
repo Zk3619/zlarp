@@ -1,5 +1,4 @@
-//! Where the user's files live: each from its environment variable, else
-//! the default.
+//! Startup paths from larp-launch.json, with legacy environment/default fallback.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -22,12 +21,64 @@ pub struct Config {
 }
 
 impl Config {
-    /// Loads configuration from the environment.
+    /// Loads file-backed startup paths before legacy environment variables.
     pub fn load() -> Result<Self> {
+        if let Some(path) = launch_config_path() {
+            return Self::from_file(&path);
+        }
         let env_path = |k: &str| std::env::var_os(k).and_then(|v| env_path_value(&v));
         let cache_dir = env_path("LARP_CACHE_DIR").map_or_else(|| default_dir("cache"), Ok)?;
         let data_dir = env_path("LARP_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
-        Ok(Config { game_dir: env_path("LARP_GAME_DIR"), cache_dir, data_dir })
+        Ok(Config {
+            game_dir: env_path("LARP_GAME_DIR"),
+            cache_dir,
+            data_dir,
+        })
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Paths {
+            game_dir: Option<PathBuf>,
+            cache_dir: PathBuf,
+            data_dir: PathBuf,
+        }
+        anyhow::ensure!(
+            std::fs::metadata(path)?.len() <= 65536,
+            "launch configuration exceeds 64 KiB"
+        );
+        let paths: Paths = serde_json::from_slice(&std::fs::read(path)?)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let resolve = |p: PathBuf| -> Result<PathBuf> {
+            anyhow::ensure!(!p.as_os_str().is_empty(), "startup paths must not be empty");
+            Ok(if p.is_absolute() {
+                p
+            } else {
+                path.parent().unwrap_or(Path::new(".")).join(p)
+            })
+        };
+        Ok(Self {
+            game_dir: paths.game_dir.map(resolve).transpose()?,
+            cache_dir: resolve(paths.cache_dir)?,
+            data_dir: resolve(paths.data_dir)?,
+        })
+    }
+
+    pub fn mods_disabled() -> bool {
+        if let Some(path) = launch_config_path() {
+            if let Ok(bytes) = std::fs::read(path) {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Mods {
+                    no_mods: bool,
+                }
+                return serde_json::from_slice::<Mods>(&bytes)
+                    .map(|value| value.no_mods)
+                    .unwrap_or(false);
+            }
+        }
+        std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1")
     }
 
     /// Returns `<cache>/<sub>`, creating it, after checking that it is outside the source tree.
@@ -39,6 +90,17 @@ impl Config {
     pub fn data_subdir(&self, sub: &str) -> Result<PathBuf> {
         subdir(&self.data_dir, sub)
     }
+}
+
+fn launch_config_path() -> Option<PathBuf> {
+    let mut roots = vec![std::env::current_dir().ok()?];
+    if let Ok(exe) = std::env::current_exe() {
+        roots.extend(exe.ancestors().skip(1).take(2).map(Path::to_path_buf));
+    }
+    roots
+        .into_iter()
+        .map(|root| root.join("larp-launch.json"))
+        .find(|path| path.is_file())
 }
 
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
@@ -61,7 +123,10 @@ pub enum PipelinesFrom {
 /// (`LARP_PIPELINE_CACHE_DIR`) before the settings file's
 /// (`pipeline_cache_dir`). An empty value, or `default` in the file, asks
 /// for none: `<cache>/pipelines` is then the folder.
-pub fn pipelines_override(env: Option<&OsStr>, setting: Option<&str>) -> Option<(PathBuf, PipelinesFrom)> {
+pub fn pipelines_override(
+    env: Option<&OsStr>,
+    setting: Option<&str>,
+) -> Option<(PathBuf, PipelinesFrom)> {
     // Surrounding spaces and quotes go, as cmd keeps them (`set X="D:\a b"`);
     // a value that is no Unicode is taken as it is.
     let env = env.map(|v| v.to_str().map_or(v, |s| OsStr::new(unquoted(s))));
@@ -83,7 +148,11 @@ fn unquoted(value: &str) -> &str {
 /// Unicode is taken as it is. Empty after that, as unset.
 fn env_path_value(v: &OsStr) -> Option<PathBuf> {
     let v = v.to_str().map_or(v, |s| OsStr::new(unquoted(s)));
-    if v.is_empty() { None } else { Some(PathBuf::from(v)) }
+    if v.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(v))
+    }
 }
 
 /// Returns `dir` as an absolute path, creating it, after checking that it is
@@ -98,12 +167,27 @@ pub fn cache_dir_at(dir: &Path) -> Result<PathBuf> {
 
 /// `%LOCALAPPDATA%/larp/<name>` (elsewhere the XDG or home cache).
 fn default_dir(name: &str) -> Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
+    let base = default_base(
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+        std::env::var_os("XDG_CACHE_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+    .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
     Ok(base.join("larp").join(name))
+}
+
+/// Empty or relative base-directory variables are unset so paths never depend
+/// on the directory from which larp was launched.
+fn default_base(
+    local: Option<&OsStr>,
+    xdg: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let absolute =
+        |value: Option<&OsStr>| value.map(PathBuf::from).filter(|path| path.is_absolute());
+    absolute(local)
+        .or_else(|| absolute(xdg))
+        .or_else(|| absolute(home).map(|path| path.join(".cache")))
 }
 
 #[cfg(test)]
@@ -112,6 +196,52 @@ mod tests {
 
     fn env(v: &str) -> Option<&OsStr> {
         Some(OsStr::new(v))
+    }
+
+    #[test]
+    fn startup_file_resolves_paths_relative_to_its_own_directory() {
+        let root = scratch("launch-file");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("larp-launch.json");
+        std::fs::write(
+            &path,
+            r#"{"gameDir":"game","cacheDir":"cache","dataDir":"data","noMods":true}"#,
+        )
+        .unwrap();
+        let config = Config::from_file(&path).unwrap();
+        assert_eq!(config.game_dir, Some(root.join("game")));
+        assert_eq!(config.cache_dir, root.join("cache"));
+        assert_eq!(config.data_dir, root.join("data"));
+        std::fs::write(&path, r#"{"cacheDir":"","dataDir":"data"}"#).unwrap();
+        assert!(Config::from_file(&path).is_err());
+        std::fs::write(&path, "{").unwrap();
+        assert!(Config::from_file(&path).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn empty_or_relative_default_bases_fall_back_to_absolute_home() {
+        let home = std::env::temp_dir().join("larp-config-home");
+        let expected = Some(home.join(".cache"));
+        assert_eq!(
+            default_base(None, env(""), Some(home.as_os_str())),
+            expected
+        );
+        assert_eq!(
+            default_base(env(""), None, Some(home.as_os_str())),
+            expected
+        );
+        assert_eq!(
+            default_base(env("relative"), env("cache"), Some(home.as_os_str())),
+            expected
+        );
+        assert_eq!(default_base(None, None, Some(OsStr::new(""))), None);
+
+        let absolute = std::env::temp_dir();
+        assert_eq!(
+            default_base(None, Some(absolute.as_os_str()), Some(home.as_os_str())),
+            Some(absolute)
+        );
     }
 
     #[test]
@@ -167,7 +297,10 @@ mod tests {
     fn the_settings_file_value_is_trimmed_and_unquoted() {
         assert_eq!(
             pipelines_override(None, Some("  \"E:\\my cache\\pipelines\" ")),
-            Some((PathBuf::from(r"E:\my cache\pipelines"), PipelinesFrom::Settings))
+            Some((
+                PathBuf::from(r"E:\my cache\pipelines"),
+                PipelinesFrom::Settings
+            ))
         );
     }
 
@@ -189,7 +322,10 @@ mod tests {
     /// A plain, unquoted value passes through byte-identical.
     #[test]
     fn a_plain_environment_value_is_taken_as_it_is() {
-        assert_eq!(env_path_value(OsStr::new(r"D:\pso")), Some(PathBuf::from(r"D:\pso")));
+        assert_eq!(
+            env_path_value(OsStr::new(r"D:\pso")),
+            Some(PathBuf::from(r"D:\pso"))
+        );
     }
 
     /// cmd keeps the quotes of `set LARP_CACHE_DIR="D:\my pso"`; the value is
@@ -205,7 +341,8 @@ mod tests {
 
     /// A folder of this test's own under the system's temporary folder.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("larp-core-config-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("larp-core-config-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -213,7 +350,8 @@ mod tests {
     #[test]
     fn a_cache_folder_elsewhere_is_created_and_absolute() {
         let root = scratch("made");
-        let made = cache_dir_at(&root.join("a").join("pipelines")).expect("a folder under the temporary folder");
+        let made = cache_dir_at(&root.join("a").join("pipelines"))
+            .expect("a folder under the temporary folder");
         assert!(made.is_absolute());
         assert!(made.is_dir());
         let _ = std::fs::remove_dir_all(&root);

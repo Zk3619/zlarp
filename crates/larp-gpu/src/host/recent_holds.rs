@@ -51,7 +51,10 @@ mod tests {
         }
         assert_eq!(owning_map.len(), 8);
         assert_eq!(slow_paths, 8, "only the first binding needs the owning map");
-        assert_eq!(std::mem::size_of::<RecentHolds>(), 8 * std::mem::size_of::<usize>());
+        assert_eq!(
+            std::mem::size_of::<RecentHolds>(),
+            8 * std::mem::size_of::<usize>()
+        );
     }
 
     #[test]

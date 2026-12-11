@@ -118,7 +118,11 @@ struct Sample {
 
 /// Whole percent of `part` in `whole`; 0 with no whole.
 fn pct(part: u64, whole: u64) -> u64 {
-    if whole == 0 { 0 } else { (part as u128 * 100 / whole as u128) as u64 }
+    if whole == 0 {
+        0
+    } else {
+        (part as u128 * 100 / whole as u128) as u64
+    }
 }
 
 /// Least-squares slope of `points` (seconds, bytes) in MB a minute; 0 with fewer
@@ -136,12 +140,18 @@ fn slope(points: &[(u64, u64)]) -> f64 {
         sxy += dx * (y as f64 - my);
         sxx += dx * dx;
     }
-    if sxx == 0.0 { 0.0 } else { sxy / sxx * 60.0 / f64::from(1 << 20) }
+    if sxx == 0.0 {
+        0.0
+    } else {
+        sxy / sxx * 60.0 / f64::from(1 << 20)
+    }
 }
 
 /// Categories by growth from `first` to `last`, the most first.
 fn growth(first: &[u64; CATS], last: &[u64; CATS]) -> Vec<(usize, i64)> {
-    let mut g: Vec<(usize, i64)> = (0..CATS).map(|i| (i, last[i] as i64 - first[i] as i64)).collect();
+    let mut g: Vec<(usize, i64)> = (0..CATS)
+        .map(|i| (i, last[i] as i64 - first[i] as i64))
+        .collect();
     g.sort_by_key(|&(_, d)| std::cmp::Reverse(d));
     g
 }
@@ -300,7 +310,11 @@ impl Watch {
         }
         for &(i, d) in &g {
             if self.cat_warn[i].passes(d as f64, WARN_CATEGORY as f64) {
-                said.push(format!("memory watch: {} grew {:+} MB in the last 30 minutes", category(i), d / (1 << 20)));
+                said.push(format!(
+                    "memory watch: {} grew {:+} MB in the last 30 minutes",
+                    category(i),
+                    d / (1 << 20)
+                ));
             }
         }
         said
@@ -385,7 +399,10 @@ fn summary() -> String {
 }
 
 fn env_num<T: std::str::FromStr>(name: &str, default: T) -> T {
-    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(default)
 }
 
 /// Starts the thread once (the frame line's second calls this).
@@ -485,7 +502,11 @@ fn run(mut w: Watch) {
                 columns: NOTICE.len() as u16,
                 rows: vec![crate::overlay::Row {
                     band: crate::overlay::Band::Plain,
-                    spans: vec![crate::overlay::Span { column: 0, text: NOTICE.into(), tone: crate::overlay::Tone::Text }],
+                    spans: vec![crate::overlay::Span {
+                        column: 0,
+                        text: NOTICE.into(),
+                        tone: crate::overlay::Tone::Text,
+                    }],
                 }],
             });
             std::thread::sleep(Duration::from_secs(NOTICE_FOR));
@@ -497,14 +518,24 @@ fn run(mut w: Watch) {
 
 /// One look at `at` seconds; `kept` holds the kept mip textures' last bytes.
 fn read(at: u64, kept: &mut u64) -> Sample {
-    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let mut s = Sample { at, ..Default::default() };
-    if let Some([own, shared]) = crate::host::host_if_initialized().and_then(|h| h.video_memory_groups()) {
+    let mut s = Sample {
+        at,
+        ..Default::default()
+    };
+    if let Some([own, shared]) =
+        crate::host::host_if_initialized().and_then(|h| h.video_memory_groups())
+    {
         s.card = [own[0], own[1], shared[0], shared[1]];
     }
-    let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    let mut c = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
     (s.private, s.working) = (c.PagefileUsage as u64, c.WorkingSetSize as u64);
@@ -513,7 +544,10 @@ fn read(at: u64, kept: &mut u64) -> Sample {
     m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: a sized structure.
     if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
-        s.commit = [m.ullTotalPageFile.saturating_sub(m.ullAvailPageFile), m.ullTotalPageFile];
+        s.commit = [
+            m.ullTotalPageFile.saturating_sub(m.ullAvailPageFile),
+            m.ullTotalPageFile,
+        ];
     }
     // zlarp does not publish a pipeline-creation counter on this path.
     s.pipelines = 0;
@@ -551,7 +585,12 @@ mod tests {
     const MB: u64 = 1 << 20;
 
     fn sample(at: u64, used_mb: u64, budget_mb: u64) -> Sample {
-        Sample { at, card: [budget_mb * MB, used_mb * MB, 0, 0], commit: [10 * MB, 100 * MB], ..Default::default() }
+        Sample {
+            at,
+            card: [budget_mb * MB, used_mb * MB, 0, 0],
+            commit: [10 * MB, 100 * MB],
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -570,7 +609,9 @@ mod tests {
     #[test]
     fn steps_like_the_leak_check_stay_under_the_warning() {
         // +100 MB every 15 minutes, flat between: about 7 MB/min, as on 1.2.3.
-        let steps: Vec<(u64, u64)> = (0..=30).map(|m| (m * 60, (9700 + 100 * (m / 15)) * MB)).collect();
+        let steps: Vec<(u64, u64)> = (0..=30)
+            .map(|m| (m * 60, (9700 + 100 * (m / 15)) * MB))
+            .collect();
         let s = slope(&steps);
         assert!(s > 3.0 && s < WARN_MB_MIN, "{s}");
     }
@@ -578,7 +619,9 @@ mod tests {
     #[test]
     fn latch_fires_once_and_rearms_under_half() {
         let mut l = Latch::default();
-        let fired: Vec<bool> = [5.0, 25.0, 30.0, 12.0, 25.0, 9.0, 21.0].map(|v| l.passes(v, 20.0)).to_vec();
+        let fired: Vec<bool> = [5.0, 25.0, 30.0, 12.0, 25.0, 9.0, 21.0]
+            .map(|v| l.passes(v, 20.0))
+            .to_vec();
         assert_eq!(fired, [false, true, false, false, false, false, true]);
     }
 
@@ -596,7 +639,11 @@ mod tests {
         assert_eq!(first, Some((SETTLE + WINDOW) / 60));
         let total: usize = said.iter().map(|(_, v)| v.len()).sum();
         assert_eq!(total, 1, "{said:?}");
-        assert!(said[39].1[0].contains("the card's use grew 30.0 MB/min"), "{:?}", said[39].1);
+        assert!(
+            said[39].1[0].contains("the card's use grew 30.0 MB/min"),
+            "{:?}",
+            said[39].1
+        );
     }
 
     #[test]
@@ -610,7 +657,10 @@ mod tests {
             said.extend(w.warnings(&s));
         }
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("memory watch: ray tracing grew +1200 MB"), "{said:?}");
+        assert!(
+            said[0].starts_with("memory watch: ray tracing grew +1200 MB"),
+            "{said:?}"
+        );
     }
 
     #[test]
@@ -625,8 +675,18 @@ mod tests {
             lines.extend(w.line(&s).map(|l| (m, l)));
         }
         assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), [10, 20, 30]);
-        assert!(lines[2].1.contains("grew most (MB): title memory copies +290, bind scratch, tables +29"), "{}", lines[2].1);
-        assert!(lines[2].1.contains("the card's use +1.0 MB/min"), "{}", lines[2].1);
+        assert!(
+            lines[2]
+                .1
+                .contains("grew most (MB): title memory copies +290, bind scratch, tables +29"),
+            "{}",
+            lines[2].1
+        );
+        assert!(
+            lines[2].1.contains("the card's use +1.0 MB/min"),
+            "{}",
+            lines[2].1
+        );
     }
 
     #[test]

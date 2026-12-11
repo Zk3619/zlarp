@@ -1,5 +1,14 @@
 # 行驶、视角移动与区域切换时的卡顿
 
+## 2026-12-10：1K 站立微抖 / 抽帧（与行驶长卡顿分开）
+
+Series X · 1920×1080 · RecordPriority 默认开、角色站立窗：日志里 **没有** `waited for its pipeline`，主因不是首次编译。Present 间隔显示 `unlimited` 会出现最短约 3 ms、随后 30–60 ms 的交替（帧间差 p95 约 6–10 ms），体感抽帧。同日配对：
+
+- **`frame_rate=60` + `reflex=off`**：Present/标题帧间差约减半 → **稳定性 WIN**；中位帧时不保证 ≤16.7。
+- **`frame_rate=60` + `reflex=on`**：中位可贴 16.7，但最长曾到约 175 ms → **本机 GPU 贴墙时勿开 Reflex**。
+
+**主线是默认画质 + 超分关 + unlimited + 帧钟 uncap**（#3480）：轻场景应明显超过 60；重窗原生稳 60 才算达标。本机已验证 `uncap-pair-uncap-20261210-045550`：`interval=0ns Uncut`，轻画 **72–92 fps**，重画 draws≥5k 仍随 GPU 落到 ~45–53。`frame_rate=60`、降画质、开 DLSS 都是**兜底**，不是主线完成条件；GPU 贴墙时 Reflex 关。重场景下一刀是 picture-safe 的多 hash emit/手替簇（单点 CS / 画质档已否）。见 [resolution-output §10.7](resolution-output-vs-stage-2026-12-09.zh-CN.md)。行驶整秒级卡顿仍按下文管线/流送路径排查（可试 `-PipelineWaitMs 8`）。
+
 ## 12 月 7 日：已发布全局表被其他表的重写阻塞
 
 本轮正式版排查定位到一条具体的串行等待路径。人物场景中，进程实际消耗约 6～6.7 个 CPU 核心；8 个命令录制线程均曾等待同一把全局表重写锁。1,667 次线程上下文采样中，53 次包含这条绑定路径，其中 10 次显示正在重写的持有者。这些是上下文次数，**不是 CPU 时间占比**。抓取时逐个短暂停止线程，帧率对比应排除该采样及后续构建时段。

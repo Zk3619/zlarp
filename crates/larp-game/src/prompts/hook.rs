@@ -103,7 +103,9 @@ thread_local! {
 
 unsafe extern "C" fn token_before(regs: *mut larp_loader::callhook::Regs) {
     let stub = TOKEN_AFTER.load(Ordering::Acquire);
-    if stub == 0 { return; }
+    if stub == 0 {
+        return;
+    }
     // The verified token renderer reads the C string at *(const char**)rdx.
     // Read only through its terminator, bounded to a token-sized buffer.
     let regs = unsafe { &mut *regs };
@@ -112,7 +114,9 @@ unsafe extern "C" fn token_before(regs: *mut larp_loader::callhook::Regs) {
     if !token.is_null() {
         for i in 0..128 {
             let byte = unsafe { token.add(i).read() };
-            if byte == 0 { break; }
+            if byte == 0 {
+                break;
+            }
             bytes.push(byte);
         }
     }
@@ -126,9 +130,13 @@ unsafe extern "C" fn token_before(regs: *mut larp_loader::callhook::Regs) {
 }
 
 unsafe extern "C" fn token_after(_: u64, ret: *mut u64) {
-    let original = TOKEN_RETURNS.with(|stack| stack.borrow_mut().pop()).expect("token return");
+    let original = TOKEN_RETURNS
+        .with(|stack| stack.borrow_mut().pop())
+        .expect("token return");
     super::context::pop();
-    unsafe { ret.write(original); }
+    unsafe {
+        ret.write(original);
+    }
 }
 
 static LIVE_RESOLVER: OnceLock<fn(u32) -> Option<u32>> = OnceLock::new();
@@ -139,7 +147,8 @@ pub fn set_live_icon_resolver(resolver: fn(u32) -> Option<u32>) {
 }
 
 fn resolve_property_icon(icon: u32) -> Option<u32> {
-    PALETTE_READY.load(Ordering::Acquire)
+    PALETTE_READY
+        .load(Ordering::Acquire)
         .then(|| LIVE_RESOLVER.get().and_then(|resolve| resolve(icon)))
         .flatten()
 }
@@ -322,8 +331,13 @@ pub unsafe fn install(
                 for site in offsets.token_render_calls {
                     let site = image.code_address(site.0)?;
                     let target = image.code_address(offsets.token_render_target.0)?;
-                    match unsafe { larp_loader::callhook::redirect_call(site, target, token_before) } {
-                        Ok(()) => tracing::info!(site = site - image.base(), "prompts: token context hook installed"),
+                    match unsafe {
+                        larp_loader::callhook::redirect_call(site, target, token_before)
+                    } {
+                        Ok(()) => tracing::info!(
+                            site = site - image.base(),
+                            "prompts: token context hook installed"
+                        ),
                         Err(e) => tracing::warn!(error = %e, "prompts: token context hook skipped"),
                     }
                 }
@@ -337,8 +351,13 @@ pub unsafe fn install(
             let target = image.code_address(offsets.animated_icon_target.0)?;
             // SAFETY: no title thread runs yet. Each exact call target is
             // verified before patching; only the icon argument write is hooked.
-            match unsafe { larp_loader::callhook::redirect_call(site, target, animated_icon_before) } {
-                Ok(()) => tracing::info!(site = site - image.base(), "prompts: live animated icon hook installed"),
+            match unsafe {
+                larp_loader::callhook::redirect_call(site, target, animated_icon_before)
+            } {
+                Ok(()) => tracing::info!(
+                    site = site - image.base(),
+                    "prompts: live animated icon hook installed"
+                ),
                 Err(e) => tracing::warn!(error = %e, "prompts: live animated icon hook skipped"),
             }
         }
@@ -674,7 +693,10 @@ mod tests {
             assert_eq!((context::current(), ret), (PromptContext::OnFoot, 222));
             super::token_after(0, &mut ret);
         }
-        assert_eq!((context::current(), ret, outer.ret, inner.ret), (PromptContext::Automatic, 111, 999, 999));
+        assert_eq!(
+            (context::current(), ret, outer.ret, inner.ret),
+            (PromptContext::Automatic, 111, 999, 999)
+        );
         super::TOKEN_AFTER.store(previous, std::sync::atomic::Ordering::Release);
     }
 
@@ -687,19 +709,33 @@ mod tests {
         };
         for (id, key) in [(15, b'D'), (23, b'J')] {
             let original = larp_loader::callhook::Regs {
-                r11: 11, r10: 10, r9: 9, r8: 8, rdx: id, rcx: 1,
-                rax: 2, flags: 0x202, ret: 3,
+                r11: 11,
+                r10: 10,
+                r9: 9,
+                r8: 8,
+                rdx: id,
+                rcx: 1,
+                rax: 2,
+                flags: 0x202,
+                ret: 3,
             };
             let mut regs = original;
             super::map_animated_icon(&mut regs, true, Some(&resolver));
-            assert_eq!(regs.rdx, u64::from(super::super::palette_icon_for_vk(key).unwrap()));
+            assert_eq!(
+                regs.rdx,
+                u64::from(super::super::palette_icon_for_vk(key).unwrap())
+            );
             regs.rdx = original.rdx;
             assert_eq!(format!("{regs:?}"), format!("{original:?}"));
 
             // No palette, no resolver, or real-controller mode: preserve the
             // native ID, including the -1 sentinel meaning no icon.
             let native: fn(u32) -> Option<u32> = |_| None;
-            for (ready, resolve) in [(false, Some(&resolver)), (true, None), (true, Some(&native))] {
+            for (ready, resolve) in [
+                (false, Some(&resolver)),
+                (true, None),
+                (true, Some(&native)),
+            ] {
                 super::map_animated_icon(&mut regs, ready, resolve);
                 assert_eq!(regs.rdx, id);
             }

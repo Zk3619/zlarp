@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
+exclude = ["crates/translations"]
 
 [workspace.package]
 version = "0.1.0"
@@ -21,6 +22,7 @@ larp-formats = { path = "crates/larp-formats" }
 larp-pipeline = { path = "crates/larp-pipeline" }
 larp-game = { path = "crates/larp-game" }
 larp-tracy = { path = "crates/larp-tracy" }
+larp-trainer = { path = "crates/larp-trainer" }
 
 # External crates
 anyhow = "1.0.104"

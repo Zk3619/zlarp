@@ -1,0 +1,22 @@
+TV_Tiled_LocalLights 6f225b641c5b0708 — hand-replace prep (2026-12-10)
+
+Saved title container + translated DXIL:
+  F:\GTA.6.Recomp-InsaneRamZes\larp\performance-evidence\gpu-lowering-offline-20261207\current-hot-compute\6f225b641c5b0708.dxbc
+  F:\GTA.6.Recomp-InsaneRamZes\larp\performance-evidence\gpu-lowering-offline-20261207\current-hot-dxil\6f225b641c5b0708.dxil
+
+Offline translate (larp translate … --pipelines --list) interface:
+  user data b0 space0 12 dwords
+    dword 4: root 0 / Table / 0
+    dword 5: root 1 / Table / 0
+    dword 6: root 2 / Constants / 0
+    dword 8: root 0 / Other(260) / 0   ; 1-D dispatch part base (SV_GroupID.x add)
+  raw SRVs t space1 [252, 253]
+  immediate samplers s0..s5 space0
+  no root CBVs, structures, or raw UAVs in the list
+
+Emit already applied (not a hand replace):
+  crates/larp-shader/src/emit/by_hash/whole.rs  Rule::WaveWide
+  crates/larp-shader/src/emit/by_hash/code.rs   LDS init + light-bit scalar loop patches
+  crates/larp-shader/src/emit/by_hash/idle_lds_reads.rs
+
+Next: shaders/replace/6f225b641c5b0708.compute.hlsl (numthreads 8,8,1), mirror 1aa247ed3653b616 binding helpers, keep store set picture-safe; A/B with CardScopes lighting:dispatches + ordinary heavy ms.
