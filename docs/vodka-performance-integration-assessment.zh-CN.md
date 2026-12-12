@@ -1,5 +1,7 @@
 # VODKA 性能优化与 zlarp 兼容整合评估
 
+完整 GPU 热路径 migrate/park/keep 矩阵见 **[vodka-gpu-migration-matrix-2026-12-11.zh-CN.md](vodka-gpu-migration-matrix-2026-12-11.zh-CN.md)**（对照 VODKA `8c65543`）。本轮已实现：人群/车流/视距负载旋钮（默认 100%）、`DONE_WAITERS`、`wait_for_commit_headroom`、帧 pacing `SPIN_MARGIN`、适配 zlarp Lasts 的 draw `dirty_mask`。
+
 ## 范围与基线
 
 本文记录 VODKA `901ec6c`（v0.5.4）和 zlarp `79fab8a` 的性能实现差异，以及在 zlarp 当前工作树上开展的整合顺序。VODKA 侧重点来自 Wave 1–3、Phase 1–4、Wave 5–8 优化提交；zlarp 的实现状态同时参考本地工作树。两者已在多个相同热点上独立演进，文件差异本身不代表功能缺失或性能优劣。

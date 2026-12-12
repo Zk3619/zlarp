@@ -48,7 +48,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging and this switch itself.
-const RUNTIME_ONLY: [&str; 15] = [
+const RUNTIME_ONLY: [&str; 20] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -64,6 +64,15 @@ const RUNTIME_ONLY: [&str; 15] = [
     "LARP_TRACY_FINE",
     "LARP_TRACY_WAIT",
     "LARP_WARM_MANIFEST",
+    // Launcher input mapping / prompts / mouse and driving knobs: read only
+    // by `larp_hle`'s input module or the host window — none reaches a
+    // pipeline description. Leaving them in the identity threw the warm
+    // manifest away on every launcher switch (mnk↔pad, keys↔xbox).
+    "LARP_CONTROLS",
+    "LARP_PROMPTS",
+    "LARP_MOUSE_CAMERA",
+    "LARP_KEYBOARD_DRIVING",
+    "LARP_VEHICLE_AUTO_CENTER",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -720,6 +729,39 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&name(2)));
         }
+    }
+
+    /// Launcher input mapping / prompts (and mouse / driving knobs) are
+    /// runtime-only: switching mnk↔pad or keys↔xbox keeps the warm manifest.
+    #[test]
+    fn input_mapping_and_prompts_keep_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for (key, value) in [
+            ("LARP_CONTROLS", "mnk"),
+            ("LARP_CONTROLS", "pad"),
+            ("LARP_PROMPTS", "keys"),
+            ("LARP_PROMPTS", "xbox"),
+            ("LARP_PROMPTS", "playstation"),
+            ("LARP_MOUSE_CAMERA", "direct"),
+            ("LARP_KEYBOARD_DRIVING", "1"),
+            ("LARP_VEHICLE_AUTO_CENTER", "0"),
+        ] {
+            let mut recording = base.clone();
+            recording.env.extend(blob_env(
+                [(OsString::from(key), OsString::from(value))].into_iter(),
+            ));
+            let entries = decode(&bytes, &recording.identity())
+                .unwrap_or_else(|| panic!("{key}={value} invalidated the manifest"));
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+        let mut changed = base.clone();
+        changed.env.extend(blob_env(
+            [("LARP_SHADER_REPLACE", "1")]
+                .into_iter()
+                .map(|(k, v)| (OsString::from(k), OsString::from(v))),
+        ));
+        assert!(decode(&bytes, &changed.identity()).is_none());
     }
 
     /// No runtime knob, by name or prefix, leaves out of the identity a

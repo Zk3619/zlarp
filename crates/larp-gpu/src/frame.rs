@@ -29,6 +29,38 @@ const ORIGIN: u32 = 0;
 /// frame early).
 const TOKEN_ON_TIMEOUT: u32 = 2;
 const SIXTIETH: Duration = Duration::from_micros(16_667);
+/// Final spin-wait margin before a frame-wait deadline (`1.5 ms`), absorbing
+/// Windows `sleep()` timer overshoot (~0.5–1.5 ms) for smooth capped frame pacing.
+const SPIN_MARGIN: Duration = Duration::from_micros(1500);
+
+/// Splits a wait duration into `(coarse_sleep, spin_tail)`.
+fn sleep_spin_split(wait: Duration) -> (Duration, Duration) {
+    if wait.is_zero() {
+        return (Duration::ZERO, Duration::ZERO);
+    }
+    if wait > SPIN_MARGIN {
+        (wait - SPIN_MARGIN, SPIN_MARGIN)
+    } else {
+        (Duration::ZERO, wait)
+    }
+}
+
+/// Hybrid sleep + [`SPIN_MARGIN`] spin tail; returns immediately when `wait` is zero.
+fn sleep_then_spin(wait: Duration) {
+    if wait.is_zero() {
+        return;
+    }
+    let Some(deadline) = Instant::now().checked_add(wait) else {
+        return;
+    };
+    let (coarse, _) = sleep_spin_split(wait);
+    if !coarse.is_zero() {
+        std::thread::sleep(coarse);
+    }
+    while Instant::now() < deadline {
+        std::hint::spin_loop();
+    }
+}
 
 struct Clock {
     start: Instant,
@@ -226,14 +258,10 @@ pub(crate) extern "system" fn wait(
     // `wait` to zero (§10.6 / #3350); sleeping then costs the title thread for
     // nothing. Same for a zero timeout poll.
     let hr = if wait > limit {
-        if !limit.is_zero() {
-            std::thread::sleep(limit);
-        }
+        sleep_then_spin(limit);
         TIMEOUT
     } else {
-        if !wait.is_zero() {
-            std::thread::sleep(wait);
-        }
+        sleep_then_spin(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
@@ -340,5 +368,21 @@ mod tests {
         assert_eq!(wait, Duration::ZERO);
         assert_eq!(interval, Duration::ZERO);
         assert_eq!(tick, 8);
+    }
+
+    #[test]
+    fn sleep_spin_split_keeps_a_1500us_tail() {
+        assert_eq!(
+            sleep_spin_split(Duration::ZERO),
+            (Duration::ZERO, Duration::ZERO)
+        );
+        assert_eq!(
+            sleep_spin_split(Duration::from_micros(500)),
+            (Duration::ZERO, Duration::from_micros(500))
+        );
+        assert_eq!(
+            sleep_spin_split(Duration::from_millis(16)),
+            (Duration::from_millis(16) - SPIN_MARGIN, SPIN_MARGIN)
+        );
     }
 }

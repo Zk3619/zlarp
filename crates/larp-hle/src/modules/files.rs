@@ -142,6 +142,15 @@ fn verbatim(root: &[u16], tail: &[u16]) -> Vec<u16> {
     while out.last() == Some(&backslash) {
         out.pop();
     }
+    out.extend(clean_tail(tail));
+    out
+}
+
+/// The title's `tail` (what follows `X:` on a virtual drive) as
+/// `\part\part`, `/` turned to `\`, with `.` and `..` resolved here and `..`
+/// stopping at the root. A trailing separator stays; nothing left is `\`.
+fn clean_tail(tail: &[u16]) -> Vec<u16> {
+    let backslash = u16::from(b'\\');
     let dot = u16::from(b'.');
     let mut parts: Vec<&[u16]> = Vec::new();
     for part in tail.split(|c| SEPARATORS.contains(c)) {
@@ -152,34 +161,36 @@ fn verbatim(root: &[u16], tail: &[u16]) -> Vec<u16> {
             _ => parts.push(part),
         }
     }
-    for part in parts {
+    let mut out = Vec::with_capacity(tail.len() + 1);
+    for part in &parts {
         out.push(backslash);
         out.extend_from_slice(part);
     }
-    // A bare drive root (`\\?\C:`) names the raw volume device on Windows;
-    // keep the trailing separator so it names the root directory (`\\?\C:\`).
-    if out.last() == Some(&u16::from(b':')) {
+    if out.is_empty() || (tail.last().is_some_and(|c| SEPARATORS.contains(c))) {
         out.push(backslash);
     }
     out
 }
 
-/// Rewrites `path` against the given host `root`, returning a NUL-terminated
-/// UTF-16 host path.
+/// Rewrites the title's `tail` against the host `root`, returning a
+/// NUL-terminated UTF-16 host path. The tail is cleaned either way so
+/// `X:\..\..` stays inside the folder the drive stands for.
 fn rewrite_with_root(root: &[u16], is_verbatim: bool, tail: &[u16]) -> Vec<u16> {
-    let needs_sep = !tail.first().is_some_and(|c| SEPARATORS.contains(c));
-    if is_verbatim || root.len() + usize::from(needs_sep) + tail.len() >= LONG {
+    let mut base = root;
+    while let [rest @ .., last] = base
+        && SEPARATORS.contains(last)
+    {
+        base = rest;
+    }
+    let clean = clean_tail(tail);
+    if is_verbatim || base.len() + clean.len() >= LONG {
         let mut out = verbatim(root, tail);
         out.push(0);
         return out;
     }
-    let mut out = Vec::with_capacity(root.len() + usize::from(needs_sep) + tail.len() + 1);
-    out.extend_from_slice(root);
-    // `X:` and `X:name` are relative to the root.
-    if needs_sep && !root.last().is_some_and(|c| SEPARATORS.contains(c)) {
-        out.push(b'\\'.into());
-    }
-    out.extend_from_slice(tail);
+    let mut out = Vec::with_capacity(base.len() + clean.len() + 1);
+    out.extend_from_slice(base);
+    out.extend(clean);
     out.push(0);
     out
 }
@@ -858,6 +869,30 @@ mod tests {
 
     fn utf16(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn dot_dot_stops_at_the_root() {
+        assert_eq!(
+            clean_tail(&utf16(r"\..\..\Windows\win.ini")),
+            utf16(r"\Windows\win.ini")
+        );
+        assert_eq!(clean_tail(&utf16("..")), utf16(r"\"));
+        assert_eq!(clean_tail(&utf16(r"\a\..\..\b")), utf16(r"\b"));
+    }
+
+    #[test]
+    fn a_short_path_cannot_climb_out_of_its_root() {
+        let root = utf16(r"C:\games\title");
+        let mut want = utf16(r"C:\games\title\Windows\win.ini");
+        want.push(0);
+        assert_eq!(
+            rewrite_with_root(&root, false, &utf16(r"\..\..\Windows\win.ini")),
+            want
+        );
+        let mut want = utf16(r"C:\games\title\x");
+        want.push(0);
+        assert_eq!(rewrite_with_root(&root, false, &utf16(r"a\..\..\x")), want);
     }
 
     fn from_zutf16(w: &[u16]) -> String {

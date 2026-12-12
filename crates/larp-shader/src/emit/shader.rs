@@ -1072,8 +1072,7 @@ impl Shader {
             self.m.named_md("dx.resources", vec![r]);
         }
 
-        let graphics =
-            (self.threads.is_none() || self.mesh.is_some()) && !self.amplification;
+        let graphics = (self.threads.is_none() || self.mesh.is_some()) && !self.amplification;
         if graphics {
             // shortcut: every output is declared to depend on every input; the
             // exact sets need a dependence pass. Drivers read this state.

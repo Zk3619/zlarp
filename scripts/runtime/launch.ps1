@@ -327,7 +327,32 @@ $p = Start-Process -FilePath $exe -ArgumentList $args_ -NoNewWindow -PassThru `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 $null = $p.Handle
 $p.WaitForExit()
-Get-Content -LiteralPath "$log.err" -Encoding UTF8 | Add-Content -LiteralPath $log -Encoding UTF8
-Remove-Item -LiteralPath "$log.err"
-Write-Host "exit $($p.ExitCode)"
-exit $p.ExitCode
+$code = $p.ExitCode
+# RedirectStandardOutput keeps play.log open until the Process object is
+# disposed; Add-Content then fails with "正由另一进程使用".
+$p.Dispose()
+$p = $null
+[GC]::Collect()
+[GC]::WaitForPendingFinalizers()
+$errPath = "$log.err"
+if (Test-Path -LiteralPath $errPath) {
+    $merged = $false
+    foreach ($delayMs in 0, 50, 100, 250, 500) {
+        if ($delayMs -gt 0) { Start-Sleep -Milliseconds $delayMs }
+        try {
+            Get-Content -LiteralPath $errPath -Encoding UTF8 -ErrorAction Stop |
+                Add-Content -LiteralPath $log -Encoding UTF8 -ErrorAction Stop
+            $merged = $true
+            break
+        } catch {
+            # play.log still locked; retry
+        }
+    }
+    if (-not $merged) {
+        Write-Host "warning: could not append stderr to $log (file still locked); left at $errPath"
+    } else {
+        Remove-Item -LiteralPath $errPath -Force -ErrorAction SilentlyContinue
+    }
+}
+Write-Host "exit $code"
+exit $code

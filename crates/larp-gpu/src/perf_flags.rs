@@ -41,6 +41,16 @@ pub(crate) fn opt_copy_batch() -> bool {
 }
 
 #[inline]
+pub(crate) fn opt_host_uses_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_OPT_HOST_USES_CACHE",
+        "recent host texture-use cache",
+    )
+}
+
+#[inline]
 pub(crate) fn opt_view_mirror() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(
@@ -235,11 +245,7 @@ pub(crate) fn opt_stable_desc() -> bool {
 #[inline]
 pub(crate) fn opt_sendprep() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(
-        &ON,
-        "LARP_OPT_SENDPREP",
-        "sendprep split late submissions",
-    )
+    env_bool(&ON, "LARP_OPT_SENDPREP", "sendprep split late submissions")
 }
 
 /// Also split held `Run` releases (`release_held` → `execute_ordered`).
@@ -282,10 +288,7 @@ pub(crate) fn opt_mesh_amp_empty() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = flag_explicitly_on(std::env::var_os("LARP_OPT_MESH_AMP_EMPTY").as_deref());
-        tracing::info!(
-            on,
-            "perf: mesh amp empty (LARP_OPT_MESH_AMP_EMPTY)"
-        );
+        tracing::info!(on, "perf: mesh amp empty (LARP_OPT_MESH_AMP_EMPTY)");
         on
     })
 }
@@ -344,6 +347,7 @@ pub(crate) fn opt_bind_memo() -> BindMemo {
     })
 }
 
+#[cfg(test)]
 fn skip_untouched_in(value: Option<&std::ffi::OsStr>) -> bool {
     flag_on(value)
 }

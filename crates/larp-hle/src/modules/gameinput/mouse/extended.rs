@@ -202,10 +202,13 @@ fn ads_multiplier(
 struct Drag {
     context: Option<(u64, u8)>,
     sticks: [Option<(f32, f32)>; 2],
+    /// With both drags held, the mouse moves only the stick pressed last.
+    right_newest: bool,
 }
 static DRAG: Mutex<Drag> = Mutex::new(Drag {
     context: None,
     sticks: [None, None],
+    right_newest: false,
 });
 static ADS_FACTOR: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(1.0f32.to_bits());
@@ -276,13 +279,28 @@ fn drag_frame(
         *state = Drag::default();
     }
     state.context = if allowed { Some(context) } else { None };
-    for (i, binding) in [&cfg.extra.left_drag, &cfg.extra.right_drag]
-        .iter()
-        .enumerate()
-    {
+    let left_held = allowed && pair_held(keys, mb, &cfg.extra.left_drag);
+    let right_held = allowed && pair_held(keys, mb, &cfg.extra.right_drag);
+    if right_held && state.sticks[1].is_none() {
+        state.right_newest = true;
+    }
+    if left_held && state.sticks[0].is_none() {
+        state.right_newest = false;
+    }
+    let both = left_held && right_held;
+    let helds = [left_held, right_held];
+    let moves = [!both || !state.right_newest, !both || state.right_newest];
+    for (i, held) in helds.into_iter().enumerate() {
         let was = state.sticks[i].is_some();
-        let held = allowed && pair_held(keys, mb, binding);
-        let v = advance(&mut state.sticks[i], held, dx, dy, cfg.extra.range, invert);
+        let (mdx, mdy) = if moves[i] { (dx, dy) } else { (0.0, 0.0) };
+        let v = advance(
+            &mut state.sticks[i],
+            held,
+            mdx,
+            mdy,
+            cfg.extra.range,
+            invert,
+        );
         if held || was {
             if i == 0 {
                 pad.left_x = v.0;
@@ -655,6 +673,79 @@ mod tests {
         assert_eq!(advance(&mut s, true, 0., 0., 400., false), (0.5, 0.));
         assert_eq!(advance(&mut s, false, 100., 100., 400., false), (0., 0.));
         assert_eq!(s, None);
+    }
+
+    #[test]
+    fn with_both_drags_held_the_mouse_moves_only_the_one_pressed_last() {
+        let cfg = build_bindings(&parse_ini_text(
+            "left_stick_drag=Mouse4\nright_stick_drag=Mouse5\nstick_drag_range=400\n",
+        ));
+        let mut state = Drag::default();
+        let mut pad = PadState::default();
+        drag_frame(
+            &mut state,
+            &mut pad,
+            &cfg,
+            &[],
+            MB_X1,
+            400.0,
+            0.0,
+            true,
+            (1, 0),
+            false,
+        );
+        assert!((pad.left_x - 1.0).abs() < 1e-5 && pad.right_x == 0.0);
+        drag_frame(
+            &mut state,
+            &mut pad,
+            &cfg,
+            &[],
+            MB_X1 | MB_X2,
+            -400.0,
+            0.0,
+            true,
+            (1, 0),
+            false,
+        );
+        assert!(
+            (pad.left_x - 1.0).abs() < 1e-5,
+            "the left stick stays where it was"
+        );
+        assert!(
+            (pad.right_x + 1.0).abs() < 1e-5,
+            "the right stick goes left"
+        );
+        drag_frame(
+            &mut state,
+            &mut pad,
+            &cfg,
+            &[],
+            MB_X1 | MB_X2,
+            0.0,
+            -400.0,
+            true,
+            (1, 0),
+            false,
+        );
+        assert!((pad.left_x - 1.0).abs() < 1e-5);
+        assert!(pad.right_y > 0.5, "the newest drag keeps the mouse");
+        drag_frame(
+            &mut state,
+            &mut pad,
+            &cfg,
+            &[],
+            MB_X1,
+            0.0,
+            400.0,
+            true,
+            (1, 0),
+            false,
+        );
+        assert_eq!(pad.right_x, 0.0);
+        assert!(
+            pad.left_y < -0.5,
+            "alone again, the left drag takes the mouse back"
+        );
     }
     #[test]
     fn profile_preserves_explicit_bindings() {

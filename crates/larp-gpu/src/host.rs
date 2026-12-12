@@ -3860,6 +3860,8 @@ pub(crate) struct HostList {
     /// them returns with no lock. Written with `deferred` locked, and
     /// emptied with it ([`HostList::clear`]), so a copy found here is held.
     held_lately: recent_holds::RecentHolds,
+    used_lately_copy: [std::sync::atomic::AtomicUsize; 8],
+    used_lately_wanted: [std::sync::atomic::AtomicU32; 8],
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
     scratch: Mutex<Scratch>,
@@ -8832,6 +8834,8 @@ impl Host {
                 list7,
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
+                used_lately_copy: Default::default(),
+                used_lately_wanted: Default::default(),
                 scratch: Mutex::default(),
                 named: Mutex::default(),
                 entries: Mutex::default(),
@@ -13658,6 +13662,9 @@ impl HostList {
         crate::query::reset(self);
         self.zones.reset();
         self.named.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        for used in &self.used_lately_copy {
+            used.store(0, Ordering::Relaxed);
+        }
         self.entries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -13722,6 +13729,18 @@ impl HostList {
         copy: &std::sync::Arc<crate::resource::HostTexture>,
         wanted: u32,
     ) -> bool {
+        let copy_ptr = std::sync::Arc::as_ptr(copy) as usize;
+        let cacheable = crate::perf_flags::opt_host_uses_cache()
+            && !cfg!(feature = "diagnostics")
+            && copy.rest().is_none()
+            && !crate::copyback::writes(legal_for(copy.flags(), wanted));
+        let slot = ((copy_ptr as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as usize;
+        if cacheable
+            && self.used_lately_copy[slot].load(Ordering::Relaxed) == copy_ptr
+            && self.used_lately_wanted[slot].load(Ordering::Relaxed) == wanted
+        {
+            return false;
+        }
         let legal = legal_for(copy.flags(), wanted);
         if copy.rest().is_some() {
             self.own_use(copy, wanted);
@@ -13742,9 +13761,7 @@ impl HostList {
         let class = use_class(wanted);
         let (before, _new) = {
             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
-            let n = named
-                .entry(std::sync::Arc::as_ptr(copy) as usize)
-                .or_insert_with(|| Named::of(copy));
+            let n = named.entry(copy_ptr).or_insert_with(|| Named::of(copy));
             let before = std::mem::replace(&mut n.last, class);
             if before != class {
                 n.seen = 0;
@@ -13752,6 +13769,12 @@ impl HostList {
             let new = n.seen & wanted != wanted || wanted == 0 && before != class;
             n.seen |= wanted;
             n.write |= write;
+            if cacheable {
+                self.used_lately_wanted[slot].store(wanted, Ordering::Relaxed);
+                self.used_lately_copy[slot].store(copy_ptr, Ordering::Relaxed);
+            } else {
+                self.used_lately_copy[slot].store(0, Ordering::Relaxed);
+            }
             (before, new)
         };
         // Diagnostics: what the title's barriers say of the texture where
@@ -16196,8 +16219,9 @@ pub(crate) fn on_wine() -> bool {
 }
 
 /// Copies host memory into title memory after a submission (what shaders
-/// wrote), leaving pages that are not mapped alone.
-pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) {
+/// wrote), leaving pages that are not mapped alone. Whether every byte was
+/// written: if not, a 4 KiB piece or more was not (others may have been).
+pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // Under Wine, writes into our own process (`NtWriteVirtualMemory`,
@@ -16234,12 +16258,14 @@ pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) {
     let write =
         |at: usize, n: usize| crate::vmcalls::timed(|| write(at, n), |_| crate::vmcalls::Vm::Write);
     if len == 0 || write(dst as usize, len) {
-        return;
+        return true;
     }
+    let mut all = true;
     for_pieces(dst as usize, len, 64 << 10, |at, n| {
         if !write(at, n) {
             for_pieces(at, n, 4 << 10, |at, n| {
                 if !write(at, n) {
+                    all = false;
                     crate::shadow::race(7, || {
                         format!("our write into title memory at {at:#x}+{n:#x} failed")
                     });
@@ -16247,6 +16273,7 @@ pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) {
             });
         }
     });
+    all
 }
 
 /// Calls `f` with the pieces of `[start, start + len)` cut at multiples of
@@ -16420,15 +16447,11 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 /// (4 collapsed toward ~60–70 out at 20 native even on 240 Hz).
 const FG_BUFFERS: u32 = 6;
 
-/// The swap chain's back buffers: Streamline's count while FG is asked
-/// (proxy chain). After Streamline has ever made a chain, FG-off remakes stay
-/// at that shallow count — `fg_buffers()` (6) on Off remake left Present
-/// elevated and the next proxy Present ~54ms (debug-962435: ON1~40 / OFF~25 /
-/// ON2~54) while `SetMaximumFrameLatency` also failed without a waitable flag.
+/// The swap chain's back buffers. Streamline backend (or after a Streamline
+/// chain existed): [`crate::slfg::buffers`] — 6 while FG is asked (incl. 2x),
+/// shallow while Off. Non-Streamline FG keeps [`fg_buffers`].
 fn buffers() -> u32 {
-    if crate::dlssfg::streamline_requested_count() != 0 || crate::dlssfg::asked_dynamic() {
-        crate::slfg::buffers()
-    } else if crate::slfg::swap_chain_was_made() {
+    if crate::slfg::wants_streamline() || crate::slfg::swap_chain_was_made() {
         crate::slfg::buffers()
     } else {
         fg_buffers()
@@ -16714,6 +16737,8 @@ struct Presenter {
     resize_pending: bool,
     /// After a failed ResizeBuffers, do not retry every frame (OOM storm).
     resize_retry_after: Option<std::time::Instant>,
+    /// Consecutive ResizeBuffers OOMs while arming Streamline FG — abort FG.
+    resize_oom_streak: u32,
     /// In-flight window-thread / present-worker jobs. Depth 2 matches
     /// Darner-style overlap (larpcity #1232 / PRESENT_SENT): one Present may
     /// run while the submit thread prepares the next, without skipping frames.
@@ -16749,50 +16774,57 @@ enum WindowCallResult {
     },
     Presented {
         result: windows::core::HRESULT,
+        attempted: bool,
         elapsed: std::time::Duration,
         completed: Option<std::time::Instant>,
         flown: u64,
         air: u64,
+        staging_ok: bool,
     },
 }
 
-/// How many Presents may stay in flight while the submit thread prepares the
-/// next (`LARP_PRESENT_IN_FLIGHT`). Default **0** (serial). Opt-in `1` enables
-/// Streamline host-staging overlap after warm-up (`sl_overlap_armed`); depth
-/// stays ≤1. Unlimited frame rate is allowed — overlap arms only once the
-/// swap chain is stable (resize storms, not Uncut, caused prior OOMs).
-fn present_in_flight_max() -> usize {
-    static N: OnceLock<usize> = OnceLock::new();
-    *N.get_or_init(|| {
-        match std::env::var("LARP_PRESENT_IN_FLIGHT") {
-            Err(_) => 0,
-            Ok(raw) => {
-                let v = raw.trim();
-                if v.is_empty()
-                    || v == "0"
-                    || v.eq_ignore_ascii_case("off")
-                    || v.eq_ignore_ascii_case("false")
-                    || v.eq_ignore_ascii_case("no")
-                {
-                    0
-                } else if v == "1"
-                    || v.eq_ignore_ascii_case("on")
-                    || v.eq_ignore_ascii_case("true")
-                    || v.eq_ignore_ascii_case("yes")
-                {
-                    1
-                } else if let Ok(n) = v.parse::<usize>() {
-                    n.min(1)
-                } else {
-                    tracing::warn!(
-                        value = raw.as_str(),
-                        "LARP_PRESENT_IN_FLIGHT: expected 0 or 1; using 0"
-                    );
-                    0
-                }
+/// Explicit `LARP_PRESENT_IN_FLIGHT` (`0`/`1`), or `None` when unset (default on).
+fn present_in_flight_configured() -> Option<usize> {
+    static N: OnceLock<Option<usize>> = OnceLock::new();
+    *N.get_or_init(|| match std::env::var("LARP_PRESENT_IN_FLIGHT") {
+        Err(_) => None,
+        Ok(raw) => {
+            let v = raw.trim();
+            if v.is_empty() {
+                None
+            } else if v == "0"
+                || v.eq_ignore_ascii_case("off")
+                || v.eq_ignore_ascii_case("false")
+                || v.eq_ignore_ascii_case("no")
+            {
+                Some(0)
+            } else if v == "1"
+                || v.eq_ignore_ascii_case("on")
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("yes")
+            {
+                Some(1)
+            } else if let Ok(n) = v.parse::<usize>() {
+                Some(n.min(1))
+            } else {
+                tracing::warn!(
+                    value = raw.as_str(),
+                    "LARP_PRESENT_IN_FLIGHT: expected 0 or 1; using default 1"
+                );
+                None
             }
         }
     })
+}
+
+/// How many Presents may stay in flight while the submit thread prepares the
+/// next. Default **1** (host-staging overlap) — A/B Sample-1k-SlStaging confirmed
+/// FLAT/DROP-safe with Uncut. `LARP_PRESENT_IN_FLIGHT=0` forces serial; `=1` is
+/// explicit on. Streamline FG uses staging+deferred GetBuffer so a blocking SL
+/// Present (~20–30ms OWN+high MFG; NVIDIA docs ~0.2ms async when free) does not
+/// stall submit.
+fn present_in_flight_max() -> usize {
+    present_in_flight_configured().unwrap_or(1)
 }
 
 /// Drop cached `GetBuffer` refs. DXGI `ResizeBuffers` / swap-chain destroy
@@ -16864,11 +16896,15 @@ fn present_back_buffer(
 struct SlPresentCopyLists {
     lists: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)>,
     fence: Option<ID3D12Fence>,
+    /// Auto-reset event handle bits for waiting on [`Self::fence`] before Present.
+    /// Stored as `usize` so the mutex stays `Send` (same pattern as present_queue).
+    event: usize,
     sent: u64,
 }
 
 /// Consecutive serial Presents required before arming Streamline overlap.
-const SL_OVERLAP_ARM_AFTER: u32 = 45;
+/// One success after remake is enough — in-flight+staging A/B already passed.
+const SL_OVERLAP_ARM_AFTER: u32 = 1;
 
 /// Drop Streamline present-staging textures (resize / swap-chain rebuild).
 fn clear_sl_present_staging(p: &mut Presenter) {
@@ -16878,7 +16914,8 @@ fn clear_sl_present_staging(p: &mut Presenter) {
 
 /// Disarm overlap, clear staging once, reset the warm-up counter.
 fn disarm_sl_overlap(p: &mut Presenter, why: &str) {
-    if p.sl_overlap_armed || p.sl_serial_ok != 0 || p.sl_present_staging.iter().any(|s| s.is_some()) {
+    if p.sl_overlap_armed || p.sl_serial_ok != 0 || p.sl_present_staging.iter().any(|s| s.is_some())
+    {
         tracing::info!(
             armed = p.sl_overlap_armed,
             serial_ok = p.sl_serial_ok,
@@ -16930,7 +16967,10 @@ fn ensure_sl_staging_slot(
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: chain.Format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
         Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
     };
@@ -16983,7 +17023,7 @@ fn prealloc_sl_present_staging(
         && ensure_sl_staging_slot(p, device, swap_chain, 1)
 }
 
-/// Arm Streamline Present overlap after a warm serial stretch.
+/// Arm Streamline Present overlap after one successful serial Present.
 fn try_arm_sl_overlap(
     p: &mut Presenter,
     device: &ID3D12Device,
@@ -17043,15 +17083,23 @@ fn sl_present_staging_advance(p: &mut Presenter) {
     p.sl_present_staging_i = p.sl_present_staging_i.wrapping_add(1);
 }
 
-/// Copy Streamline present staging into the current back buffer on `graphics`
-/// (same queue the title already uses to write SL swap-chain buffers).
+/// Copy Streamline present staging into the current back buffer on `graphics`.
+///
+/// Syncs to Streamline's Present queue via GPU `Wait` when `present_queue` is
+/// the SL proxy (preferred: no CPU stall before Present). Falls back to a CPU
+/// fence wait if the proxy queue is missing — Present samples a different queue
+/// than the copy, and skipping the wait caused white flashes on skin/hair.
+///
+/// Returns `(ok, sync_ms)` where `sync_ms` is CPU time spent in the wait path
+/// (≈0 for GPU Wait).
 fn sl_copy_staging_to_back(
     device: &ID3D12Device,
     graphics: &ID3D12CommandQueue,
+    present_queue: Option<&ID3D12CommandQueue>,
     lists: &Mutex<SlPresentCopyLists>,
     buffer: &ID3D12Resource,
     staging: &ID3D12Resource,
-) -> bool {
+) -> (bool, f64) {
     let mut plain = lists.lock().unwrap_or_else(|e| e.into_inner());
     if plain.fence.is_none() {
         // SAFETY: plain fence on our device.
@@ -17059,7 +17107,7 @@ fn sl_copy_staging_to_back(
             Ok(fence) => plain.fence = Some(fence),
             Err(e) => {
                 tracing::warn!(error = %e, "Streamline: no fence for present staging copy");
-                return false;
+                return (false, 0.0);
             }
         }
     }
@@ -17091,7 +17139,7 @@ fn sl_copy_staging_to_back(
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "Streamline: no list for present staging copy");
-                    return false;
+                    return (false, 0.0);
                 }
             }
         }
@@ -17105,13 +17153,29 @@ fn sl_copy_staging_to_back(
             allocator.Reset()?;
             list.Reset(&*allocator, None)?;
             list.ResourceBarrier(&[
-                transition(staging, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                transition(buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST),
+                transition(
+                    staging,
+                    D3D12_RESOURCE_STATE_PRESENT,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                ),
+                transition(
+                    buffer,
+                    D3D12_RESOURCE_STATE_PRESENT,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                ),
             ]);
             list.CopyResource(buffer, staging);
             list.ResourceBarrier(&[
-                transition(staging, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT),
-                transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT),
+                transition(
+                    staging,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_PRESENT,
+                ),
+                transition(
+                    buffer,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_PRESENT,
+                ),
             ]);
             list.Close()?;
             graphics.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -17123,11 +17187,54 @@ fn sl_copy_staging_to_back(
         Ok(()) => {
             *sent = value;
             plain.sent = value;
-            true
+            let sync_t0 = std::time::Instant::now();
+            if let Some(pq) = present_queue {
+                // SAFETY: SL proxy queue waits our graphics fence before Present.
+                if let Err(e) = unsafe { pq.Wait(&fence, value) } {
+                    tracing::warn!(error = %e, "Streamline: present queue Wait(staging copy) failed; CPU wait");
+                } else {
+                    return (true, sync_t0.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            if plain.event == 0 {
+                // SAFETY: plain auto-reset event; null name.
+                match unsafe { CreateEventW(None, false, false, None) } {
+                    Ok(event) => plain.event = event.0 as usize,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Streamline: no event for present staging copy wait");
+                        return (false, sync_t0.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+            }
+            let event = HANDLE(plain.event as _);
+            // SAFETY: our fence + reused auto-reset event.
+            let waited = unsafe {
+                (|| -> windows::core::Result<()> {
+                    if fence.GetCompletedValue() >= value {
+                        return Ok(());
+                    }
+                    fence.SetEventOnCompletion(value, event)?;
+                    if WaitForSingleObject(event, INFINITE)
+                        != windows::Win32::Foundation::WAIT_OBJECT_0
+                    {
+                        return Err(windows::core::Error::new(
+                            windows::core::HRESULT(0x8000_4005_u32 as i32),
+                            "staging-copy fence event did not signal",
+                        ));
+                    }
+                    Ok(())
+                })()
+            };
+            let sync_ms = sync_t0.elapsed().as_secs_f64() * 1000.0;
+            if let Err(e) = waited {
+                tracing::warn!(error = %e, "Streamline: present staging copy wait failed");
+                return (false, sync_ms);
+            }
+            (true, sync_ms)
         }
         Err(e) => {
             tracing::warn!(error = %e, "Streamline: present staging was not copied to the back buffer");
-            false
+            (false, 0.0)
         }
     }
 }
@@ -17200,6 +17307,19 @@ fn reap_window_calls(p: &mut Presenter, frame: u64, max_in_flight: usize) {
     }
 }
 
+fn resize_oom_hresult(error: &windows::core::Error) -> bool {
+    let code = error.code().0 as u32;
+    // E_OUTOFMEMORY, ERROR_NOT_ENOUGH_MEMORY / ERROR_NO_SYSTEM_RESOURCES
+    // (Streamline Before text), DXGI_ERROR_DEVICE_REMOVED.
+    matches!(
+        code,
+        0x8007000E | // E_OUTOFMEMORY
+        0x80070008 | // ERROR_NOT_ENOUGH_MEMORY
+        0x800705AA | // ERROR_NO_SYSTEM_RESOURCES
+        0x887A0005 // DXGI_ERROR_DEVICE_REMOVED
+    )
+}
+
 fn apply_window_call(p: &mut Presenter, value: WindowCallResult, frame: u64) {
     match value {
         WindowCallResult::Display {
@@ -17220,13 +17340,42 @@ fn apply_window_call(p: &mut Presenter, value: WindowCallResult, frame: u64) {
             p.display_request = applied;
             p.resize_pending = resize_error.is_some();
             if let Some(error) = resize_error {
-                // Back off: retrying ResizeBuffers every frame under FG OOMs the process.
+                // Back off hard: retrying ResizeBuffers under FG OOMs the process
+                // (play.log: PFunResizeBuffersBefore + LLVM ERROR out of memory /
+                // exit 0xC0000409). Streamline may still return S_OK on Before
+                // failure — see rate-limit on the post path.
+                let oom = resize_oom_hresult(&error);
+                let backoff_ms = if oom { 5_000 } else { 1_000 };
                 p.resize_retry_after =
-                    Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(backoff_ms));
                 disarm_sl_overlap(p, "resize_failed");
-                tracing::warn!(%error, width = size.0, height = size.1, "swap chain: window-thread resize failed");
+                if oom {
+                    p.resize_oom_streak = p.resize_oom_streak.saturating_add(1);
+                    tracing::warn!(
+                        %error,
+                        width = size.0,
+                        height = size.1,
+                        streak = p.resize_oom_streak,
+                        "swap chain: window-thread resize OOM"
+                    );
+                    if p.resize_oom_streak >= 2
+                        && (crate::dlssfg::streamline_requested_count() != 0
+                            || crate::dlssfg::asked_dynamic())
+                    {
+                        tracing::error!(
+                            "swap chain: ResizeBuffers OOM while enabling Streamline FG — turning FG off to avoid process crash"
+                        );
+                        crate::dlssfg::ask(0);
+                        crate::slfg::disable_now();
+                        FG_SWAP_REBUILD.store(false, Ordering::Release);
+                        p.resize_oom_streak = 0;
+                    }
+                } else {
+                    tracing::warn!(%error, width = size.0, height = size.1, "swap chain: window-thread resize failed");
+                }
             } else {
                 p.resize_retry_after = None;
+                p.resize_oom_streak = 0;
                 (p.width, p.height, p.format) = size;
                 OUTPUT_SIZE.store(
                     u64::from(size.0) << 32 | u64::from(size.1),
@@ -17254,14 +17403,21 @@ fn apply_window_call(p: &mut Presenter, value: WindowCallResult, frame: u64) {
         }
         WindowCallResult::Presented {
             result,
+            attempted,
             elapsed,
             completed,
             flown,
             air,
+            staging_ok,
         } => {
             present_times::reaped(completed);
-            presented(result);
-            if result.is_ok() && !sl_resize_blocked(p) {
+            if attempted {
+                presented(result);
+            }
+            if !staging_ok {
+                disarm_sl_overlap(p, "staging_copy_failed");
+            }
+            if staging_ok && result.is_ok() && !sl_resize_blocked(p) {
                 p.sl_serial_ok = p.sl_serial_ok.saturating_add(1);
             }
             if flown != 0 {
@@ -18668,6 +18824,17 @@ impl Host {
                 // Dropping the COM without this raced ahead submits (DEVICE_REMOVED
                 // 0x887A0005 on FG on/off).
                 settle_now(WHY_SYNC);
+                // SetOptions is not thread-safe. Run it only after all Present
+                // jobs and their GPU work have drained, while the Streamline
+                // proxy is still live; settings-thread shutdown used to race
+                // Present and release its input textures early.
+                crate::slfg::disable_now();
+                // Free before remake: FG colour/depth/MV copies + HUDLess pool
+                // were still alive across CreateSwapChain/ResizeBuffers and
+                // peaked 4K VRAM into LLVM OOM (exit 0xC0000409).
+                crate::dlssfg::release_for_swapchain_rebuild();
+                crate::hudless::release_pool();
+                crate::dlssnr::before_resize();
                 disarm_sl_overlap(p, "fg_rebuild");
                 clear_back_buffers(p);
                 p.ahead.clear();
@@ -18676,6 +18843,9 @@ impl Host {
                 // Proxy COM is released; stop live() tagging. Plugin load/unload
                 // happens in presenter() only after this teardown (§18).
                 crate::slfg::swap_chain_dropped();
+                // Second settle so destroys finish before the new chain allocates.
+                settle_now(WHY_SYNC);
+                self.log_video_memory("after FG swap-chain free, before remake");
             }
         }
         // The window the swap chain was made for can be destroyed after it
@@ -18751,15 +18921,33 @@ impl Host {
         // — overlap arms only after warm serial Presents on a stable swap chain.
         // Non-Streamline keeps cached-back-buffer overlap when the cache is warm.
         let streamline_live = !crate::dlssfg::xefg_requested() && crate::slfg::live();
-        let wanted_in_flight = if present_in_flight_max() > 0 && streamline_live {
-            1
-        } else if present_in_flight_max() > 0 && !p.back_buffers.is_empty() {
+        let streamline_fg_asked = streamline_live
+            && (crate::dlssfg::streamline_requested_count() != 0 || crate::dlssfg::asked_dynamic());
+        // Present-in-flight is only safe when the drawn target is not a live
+        // flip-model back buffer: Streamline FG uses host staging (or serial
+        // GetBuffer), and non-SL needs #1232 present_queue staging. With FG
+        // off + default in-flight=1 we were GetBuffer/drawing while Present
+        // still owned the buffer → DXGI 0x887A002B (write to read-only shared
+        // resource) / DEVICE_REMOVED during boot PSO storms.
+        let wanted_in_flight = if streamline_fg_asked {
+            0
+        } else if present_in_flight_max() > 0
+            && !streamline_live
+            && crate::present_queue::get().is_some()
+            && !p.back_buffers.is_empty()
+        {
             present_in_flight_max()
         } else {
             0
         };
-        let in_flight = if streamline_live {
-            if wanted_in_flight > 0 && p.sl_overlap_armed {
+        // Streamline FG Present is eBlockPresentingClientQueue (~frame time on
+        // D3D12). Overlapping a second post while the capacity-1 present worker
+        // is blocked makes try_send Full → dropped Present (play.log: hundreds
+        // of "full channel") → stutter and FG hair/UI flash. Stay serial.
+        let in_flight = if streamline_fg_asked {
+            0
+        } else if streamline_live {
+            if p.sl_overlap_armed && present_in_flight_max() > 0 && wanted_in_flight > 0 {
                 1
             } else {
                 0
@@ -18781,6 +18969,29 @@ impl Host {
                 .is_some_and(|t| std::time::Instant::now() < t)
             {
                 return None;
+            }
+            // Even when ResizeBuffers returns S_OK, Streamline's Before hook can
+            // fail with "out of memory" and still leave us re-entering every
+            // present (FG remake → display_request 0 → Borderless thrash). Cap
+            // buffer resizes to once / 1.5s unless size actually changed.
+            let exclusive_edge_early = p.exclusive
+                || DisplayMode::from_request(request) == DisplayMode::Exclusive
+                || DisplayMode::from_request(p.display_request) == DisplayMode::Exclusive;
+            let need_buffers_early = p.resize_pending || size_changed || exclusive_edge_early;
+            if need_buffers_early && !size_changed {
+                static LAST_BUF: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let prev = LAST_BUF.load(Ordering::Relaxed);
+                if now_ms.saturating_sub(prev) < 1_500 {
+                    // Absorb mode-only churn without ResizeBuffers.
+                    p.display_request = request;
+                    return None;
+                }
+                LAST_BUF.store(now_ms, Ordering::Relaxed);
             }
             // One Display job at a time: do not stack settle/configure while the
             // window thread still owns the previous transition.
@@ -18900,28 +19111,35 @@ impl Host {
         };
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
-            // Warm-up may arm on this frame after enough serial Presents.
-            try_arm_sl_overlap(p, &self.device, &swap_chain, streamline);
-            let in_flight = if wanted_in_flight > 0 && p.sl_overlap_armed && streamline {
-                1
-            } else if !streamline {
-                wanted_in_flight
+            // Streamline FG: Present blocks on FG GPU at the tagged colour size
+            // (OWN@1080p → present_ms≈frame time; eBlockPresentingClientQueue).
+            // Host staging+in-flight cannot shrink that (measured present≈29ms,
+            // staging_sync≈0); staging→back CopyResource only contends with FG.
+            // Wait prior Present, GetBuffer, compose into BB. Non-Streamline still
+            // uses present_queue / in-flight overlap.
+            let streamline_fg = streamline
+                && (crate::dlssfg::streamline_requested_count() != 0
+                    || crate::dlssfg::asked_dynamic());
+            if streamline_fg {
+                // Do not arm host staging / in-flight for Streamline FG: Present
+                // still blocks ~frame time (NVIDIA eBlockPresentingClientQueue;
+                // eBlockNoClientQueues is Vulkan-only). Overlap only filled the
+                // present worker then dropped frames (full channel → stutter /
+                // white hair flash). Serial wait + GetBuffer into the BB.
+                if p.sl_overlap_armed {
+                    disarm_sl_overlap(p, "streamline_fg_serial");
+                }
+                reap_window_calls(p, frame, 0);
             } else {
-                0
-            };
-            // Streamline + Present still in flight: draw into host staging and
-            // defer GetBuffer until the present worker (after prior Present).
-            // Flip-index prediction was tried and removed the device under FG.
-            let defer_sl_get_buffer =
-                streamline && in_flight > 0 && !p.window_calls.is_empty();
-            let sl_staged = if defer_sl_get_buffer {
+                try_arm_sl_overlap(p, &self.device, &swap_chain, streamline);
+            }
+            let sl_staged = if !streamline_fg && p.sl_overlap_armed {
                 sl_present_staging_texture(p, &self.device, &swap_chain)
             } else {
                 None
             };
-            if defer_sl_get_buffer && sl_staged.is_none() {
-                // Staging failed: disarm and wait for prior Present, then GetBuffer.
-                disarm_sl_overlap(p, "staging_missing");
+            if !streamline_fg && p.sl_overlap_armed && sl_staged.is_none() {
+                disarm_sl_overlap(p, "staging_unavailable");
                 reap_window_calls(p, frame, 0);
             }
             let buffer = if sl_staged.is_some() {
@@ -19244,11 +19462,13 @@ impl Host {
                 let present_device = self.device.clone();
                 let present_graphics = self.queues[crate::queues::GRAPHICS].clone();
                 let present_sl_copy = p.sl_present_copy.clone();
+                let staging_enabled = present_sl_staging.is_some();
                 if present_sl_staging.is_some() {
                     sl_present_staging_advance(p);
                 }
                 match window_call::post_present(hwnd, move || {
                     let start = present_times::begin(called);
+                    let mut staging_ok = true;
                     let result = if let Some(xefg) = xefg.as_ref() {
                         let mut xefg = xefg.lock().unwrap_or_else(|e| e.into_inner());
                         xefg.present_starting();
@@ -19261,24 +19481,56 @@ impl Host {
                         crate::overlay::perf::presented_many(u64::from(generated));
                         result
                     } else {
+                        // Streamline overlap: prior Present has returned on this
+                        // worker; GetBuffer is safe. Copy host staging → back.
+                        // Prefer GPU Wait on the SL proxy queue (no CPU stall).
+                        let mut staging_sync_ms = 0.0;
+                        if let Some(staging) = &present_sl_staging {
+                            if let Some((_index, buffer)) = present_back_buffer_current(&chain) {
+                                let pq = crate::slfg::proxy_queue();
+                                let (ok, sync_ms) = sl_copy_staging_to_back(
+                                    &present_device,
+                                    &present_graphics,
+                                    pq.as_ref(),
+                                    &present_sl_copy,
+                                    &buffer,
+                                    staging,
+                                );
+                                staging_sync_ms = sync_ms;
+                                if !ok {
+                                    staging_ok = false;
+                                    tracing::warn!("Streamline: staging→back failed");
+                                }
+                            } else {
+                                staging_ok = false;
+                                tracing::warn!(
+                                    "Streamline: could not get back buffer for staging copy"
+                                );
+                            }
+                        }
+                        // A failed staging copy must never submit the old back
+                        // buffer. Besides avoiding a stale frame, delay Streamline
+                        // tagging until we know this frame can actually be shown.
+                        if !staging_ok {
+                            tracing::warn!(
+                                "Streamline: skipped Present after staging failure to avoid a stale frame"
+                            );
+                            let completed = present_times::end(start);
+                            return WindowCallResult::Presented {
+                                result: windows::core::HRESULT(0),
+                                attempted: false,
+                                elapsed: called.elapsed(),
+                                completed,
+                                flown,
+                                air,
+                                staging_ok: false,
+                            };
+                        }
                         let tag_t0 = std::time::Instant::now();
                         if streamline {
                             crate::slfg::before_present(sent_frame, size, hudless_sl);
                         }
                         let tag_ms = tag_t0.elapsed().as_secs_f64() * 1000.0;
-                        // Streamline overlap: prior Present has returned on this
-                        // worker; GetBuffer is safe. Copy host staging → back.
-                        if let Some(staging) = &present_sl_staging {
-                            if let Some((_index, buffer)) = present_back_buffer_current(&chain) {
-                                let _ = sl_copy_staging_to_back(
-                                    &present_device,
-                                    &present_graphics,
-                                    &present_sl_copy,
-                                    &buffer,
-                                    staging,
-                                );
-                            }
-                        }
                         // #1232 present_queue: copy staging → back on the present
                         // queue, then Present. Host graphics already drew staging.
                         let turn = (!streamline)
@@ -19302,16 +19554,27 @@ impl Host {
                         }
                         reflex.begin();
                         let present_t0 = std::time::Instant::now();
-                        let result = chain.Present(interval, flags);
+                        // Do **not** OR DXGI_PRESENT_DO_NOT_WAIT on the host Present:
+                        // treating WAS_STILL_DRAWING as success still runs
+                        // before_present / after_present and desyncs DLSS-G
+                        // (white flashes; ~4% of frames logged present_ms<2).
+                        // NGX FG's pacer may use DO_NOT_WAIT for *generated*
+                        // frames; that is not this path.
+                        let mut result = chain.Present(interval, flags);
+                        if flags == DXGI_PRESENT_ALLOW_TEARING && result == DXGI_ERROR_INVALID_CALL
+                        {
+                            result = chain.Present(0, DXGI_PRESENT(0));
+                        }
                         let present_ms = present_t0.elapsed().as_secs_f64() * 1000.0;
                         drop(reflex);
                         if let Some(turn) = turn {
                             turn.presented();
                         }
-                        // GetState must not hold the present worker: Host::present
-                        // waits on window_call; slow Present alone halves native.
+                        // GetState is not thread-safe and must run on the Present
+                        // thread. The Streamline helper samples only once per
+                        // eight presents to bound its impact on frame time.
                         if streamline {
-                            crate::slfg::after_present_async();
+                            crate::slfg::after_present_on_present_thread();
                         }
                         // #region agent log
                         {
@@ -19331,7 +19594,8 @@ impl Host {
                                     "host.rs:dxgi_present",
                                     "DXGI Present timing",
                                     &format!(
-                                        "{{\"tag_ms\":{tag_ms:.2},\"present_ms\":{present_ms:.2},\"streamline\":{streamline},\"pq\":{},\"sl_staging\":{},\"w\":{},\"h\":{},\"upscaler\":{},\"asked\":{}}}",
+                                        "{{\"tag_ms\":{tag_ms:.2},\"staging_sync_ms\":{staging_sync_ms:.2},\"present_ms\":{present_ms:.2},\"handoff_ms\":{:.2},\"streamline\":{streamline},\"pq\":{},\"sl_staging\":{},\"w\":{},\"h\":{},\"upscaler\":{},\"asked\":{}}}",
+                                        tag_ms + staging_sync_ms + present_ms,
                                         present_staging.is_some(),
                                         present_sl_staging.is_some(),
                                         size[0],
@@ -19343,8 +19607,9 @@ impl Host {
                                 if streamline && force {
                                     tracing::info!(
                                         tag_ms = format_args!("{tag_ms:.1}"),
+                                        staging_sync_ms = format_args!("{staging_sync_ms:.1}"),
                                         present_ms = format_args!("{present_ms:.1}"),
-                                        "Streamline: Present handoff timing (tag / DXGI Present)"
+                                        "Streamline: Present handoff timing (tag / staging sync / DXGI Present)"
                                     );
                                 }
                             }
@@ -19355,10 +19620,12 @@ impl Host {
                     let completed = present_times::end(start);
                     WindowCallResult::Presented {
                         result,
+                        attempted: true,
                         elapsed: called.elapsed(),
                         completed,
                         flown,
                         air,
+                        staging_ok: !staging_enabled || staging_ok,
                     }
                 }) {
                     Ok(pending) => {
@@ -19527,7 +19794,7 @@ impl Host {
                 // returns E_INVALIDARG every frame and freezes Present (post-fix
                 // hang on FG Off).
                 let latency = desc.BufferCount.saturating_sub(1).max(1).min(3);
-                if let Err(e) = unsafe { swap_chain.SetMaximumFrameLatency(latency) } {
+                if let Err(e) = swap_chain.SetMaximumFrameLatency(latency) {
                     tracing::warn!(error = %e, latency, "swap chain: could not set maximum frame latency");
                 }
             }
@@ -19558,7 +19825,7 @@ impl Host {
                 .as_deref()
                 .and_then(DisplayMode::parse)
             {
-                set_display_mode(mode);
+                set_initial_display_mode(hwnd, mode);
             }
             tracing::info!(
                 width,
@@ -19579,10 +19846,16 @@ impl Host {
                 retiring_nr: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
-                display_request: 0,
+                // Match the live mode bit — `0` is Windowed and forced a
+                // Borderless reconfigure (+ ResizeBuffers) after every FG
+                // swap-chain remake; under 4K FG that storm OOMs LLVM/nvgpucomp.
+                display_request: DISPLAY_REQUEST.load(Ordering::Acquire),
                 exclusive: false,
                 resize_pending: false,
-                resize_retry_after: None,
+                resize_retry_after: Some(
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                ),
+                resize_oom_streak: 0,
                 window_calls: VecDeque::new(),
                 back_buffers: Vec::new(),
                 last_back_index: 0,
@@ -19697,13 +19970,14 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
     }
 }
 
-/// The result of a swap chain's Present: one other than plain success is
-/// said once for each result, since a swap chain that shows nothing says
-/// why only there.
-pub(crate) fn presented(result: windows::core::HRESULT) {
-    crate::overlay::perf::presented();
-    if result.0 == 0 {
-        return;
+/// The result of a swap chain's Present, and whether it took the picture:
+/// only `S_OK` does. Overlay present counts and frame-generation's
+/// `PRESENTED` follow this. Mode-change status codes still request a DXGI
+/// refresh. Other results are warned once each.
+pub(crate) fn presented(result: windows::core::HRESULT) -> bool {
+    if took(result) {
+        crate::overlay::perf::presented();
+        return true;
     }
     if result == DXGI_STATUS_MODE_CHANGED || result == DXGI_STATUS_MODE_CHANGE_IN_PROGRESS {
         // System-initiated changes may occur without a focus event. Only
@@ -19719,6 +19993,33 @@ pub(crate) fn presented(result: windows::core::HRESULT) {
             message = %result.message(),
             "swap chain: Present did not plainly succeed (said once per result)"
         );
+    }
+    false
+}
+
+fn took(result: windows::core::HRESULT) -> bool {
+    result.0 == 0
+}
+
+#[cfg(test)]
+mod present_count_tests {
+    use super::{presented, took};
+    use windows::core::HRESULT;
+
+    #[test]
+    fn only_a_present_the_swap_chain_took_is_counted() {
+        for refused in [
+            HRESULT(0x087A_0001),
+            HRESULT(0x087A_0008),
+            HRESULT(0x887A_0005_u32 as i32),
+        ] {
+            assert!(!took(refused));
+            assert!(!presented(refused));
+        }
+        assert!(took(HRESULT(0)));
+        let before = crate::overlay::perf::presents();
+        assert!(presented(HRESULT(0)));
+        assert!(crate::overlay::perf::presents() > before);
     }
 }
 
@@ -20629,6 +20930,8 @@ pub type WindowMessageHandler = fn(*mut std::ffi::c_void, u32, usize, isize) -> 
 
 static ON_PRESENTER_MESSAGE: std::sync::atomic::AtomicPtr<()> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static ON_TITLE_MESSAGE: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 #[inline]
 fn decode_presenter_message_handler(raw: *mut ()) -> Option<WindowMessageHandler> {
@@ -20657,6 +20960,24 @@ pub fn dispatch_presenter_message(
     lparam: isize,
 ) -> bool {
     decode_presenter_message_handler(ON_PRESENTER_MESSAGE.load(Ordering::Acquire))
+        .is_some_and(|handler| handler(hwnd, message, wparam, lparam))
+}
+
+/// Atomically installs (or clears) the game title window message handler,
+/// returning any previously installed handler.
+pub fn on_title_message(handler: Option<WindowMessageHandler>) -> Option<WindowMessageHandler> {
+    let next = handler.map_or(std::ptr::null_mut(), |f| f as *mut ());
+    decode_presenter_message_handler(ON_TITLE_MESSAGE.swap(next, Ordering::AcqRel))
+}
+
+/// Dispatches a game title window message to the registered handler.
+pub fn dispatch_title_message(
+    hwnd: *mut std::ffi::c_void,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> bool {
+    decode_presenter_message_handler(ON_TITLE_MESSAGE.load(Ordering::Acquire))
         .is_some_and(|handler| handler(hwnd, message, wparam, lparam))
 }
 
@@ -20705,6 +21026,46 @@ const WM_APP_DISPLAY_STATE: u32 = 0x8000 + 0x4E;
 /// Apply the latest successfully created present size on the HWND's thread.
 const WM_APP_WINDOW_SIZE: u32 = 0x8000 + 0x4F;
 const WM_APP_WINDOW_TOPMOST: u32 = 0x8000 + 0x50;
+
+/// The launch-time mode is a default for a window, not a policy to reapply
+/// whenever FG recreates its swap chain.
+static INITIAL_DISPLAY_MODE_FOR: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn set_initial_display_mode(hwnd: HWND, mode: DisplayMode) {
+    let key = hwnd.0 as usize;
+    loop {
+        let current = INITIAL_DISPLAY_MODE_FOR.load(Ordering::Acquire);
+        if current == key {
+            return;
+        }
+        if INITIAL_DISPLAY_MODE_FOR
+            .compare_exchange(current, key, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            // Keep the default eligible for retry if the window rejected the
+            // post; otherwise later swap-chain rebuilds preserve user changes.
+            let posted = unsafe {
+                PostMessageW(
+                    Some(hwnd),
+                    WM_APP_DISPLAY_MODE,
+                    WPARAM(mode as usize),
+                    LPARAM(0),
+                )
+            }
+            .is_ok();
+            if !posted {
+                let _ = INITIAL_DISPLAY_MODE_FOR.compare_exchange(
+                    key,
+                    current,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+            return;
+        }
+    }
+}
 
 /// Retain the preference before a window exists; change its Z order only
 /// on the owning thread, without waiting for rendering or stealing focus.
@@ -21604,6 +21965,8 @@ pub(crate) mod pix_test_support {
             list7,
             deferred: Mutex::default(),
             held_lately: recent_holds::RecentHolds::default(),
+            used_lately_copy: Default::default(),
+            used_lately_wanted: Default::default(),
             scratch: Mutex::default(),
             named: Mutex::default(),
             entries: Mutex::default(),

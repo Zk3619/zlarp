@@ -34,7 +34,7 @@ pub(crate) fn region_label(region: &str) -> &str {
     }
 }
 
-fn parse(text: &str) -> Vec<Location> {
+pub(crate) fn parse(text: &str) -> Vec<Location> {
     text.lines()
         .filter_map(|line| {
             if line.trim().is_empty() || line.trim_start().starts_with('#') {

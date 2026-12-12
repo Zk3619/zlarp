@@ -233,7 +233,7 @@ fn boost_sideways(n: &[u8], f: f32, s: &mut Saved) {
     let Some(recs) = read_bytes(first, count * 0x14) else {
         return;
     };
-    for (i, r) in recs.chunks_exact(0x14).enumerate() {
+    for (i, r) in recs.as_chunks::<0x14>().0.iter().enumerate() {
         let old = u32::from_le_bytes(r[8..12].try_into().unwrap());
         let Some(g) = lateral(f32::from_bits(old), f) else {
             continue;
@@ -266,7 +266,9 @@ fn kind(n: &[u8], ctx: u64) -> Option<u8> {
     }
     let list = read_bytes(blob + off, count * 2)?;
     Some(classify(
-        list.chunks_exact(2)
+        list.as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u32::from(u16::from_le_bytes([c[0], c[1]]))),
         sec,
         butt,

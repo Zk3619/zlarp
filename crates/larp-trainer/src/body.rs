@@ -31,11 +31,13 @@ pub struct Shape {
     pub muscle: u32,
 }
 
+#[allow(clippy::type_complexity)]
 struct State {
     want: Option<(u32, Shape)>,
     orig: Vec<(u32, Shape)>,
     grid: Vec<(u32, Vec<(u32, u32, u32)>)>,
 }
+#[allow(clippy::type_complexity)]
 static S: Mutex<State> = Mutex::new(State {
     want: None,
     orig: Vec::new(),
@@ -73,6 +75,7 @@ fn shape_at(s: u64) -> Option<Shape> {
     })
 }
 
+#[allow(clippy::type_complexity, clippy::collapsible_if)]
 fn objects(ch: u32, tag: u32) -> Vec<u64> {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,

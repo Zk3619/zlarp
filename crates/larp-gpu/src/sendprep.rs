@@ -31,7 +31,10 @@ fn parts() -> usize {
             .and_then(|s| s.trim().parse::<usize>().ok())
             .filter(|&n| (2..=4).contains(&n))
             .unwrap_or(2);
-        tracing::info!(parts = n, "perf: sendprep target groups (LARP_OPT_SENDPREP_PARTS)");
+        tracing::info!(
+            parts = n,
+            "perf: sendprep target groups (LARP_OPT_SENDPREP_PARTS)"
+        );
         n
     })
 }
@@ -184,7 +187,7 @@ fn touches_same(by_copy: &[(usize, usize, usize)], copy: usize, from: usize, to:
 }
 
 /// Returns `true` if `rest` is closed against `p` (safe to cut before `rest`).
-pub(super) fn is_cut_safe(p: &Prefix, rest: &[Summary]) -> bool {
+fn is_cut_safe(p: &Prefix, rest: &[Summary]) -> bool {
     if rest.iter().any(|s| s.run) {
         return false;
     }
@@ -247,7 +250,7 @@ pub(super) fn is_cut_safe(p: &Prefix, rest: &[Summary]) -> bool {
 }
 
 /// Computes group boundaries `[0, ..., sums.len()]` for `sums`.
-pub(super) fn plan_bounds(sums: &[Summary]) -> Vec<usize> {
+fn plan_bounds(sums: &[Summary]) -> Vec<usize> {
     plan_bounds_parts(sums, parts())
 }
 
@@ -291,22 +294,53 @@ fn plan_bounds_parts(sums: &[Summary], parts: usize) -> Vec<usize> {
     bounds
 }
 
-/// Cheap zero-allocation weight pre-check: returns `true` only if `hosts`
-/// reaches `MIN_WEIGHT`, stopping as soon as the threshold is crossed so small
-/// submissions skip cloning `line` and allocating per-list `Summary` vectors.
-fn reaches_min_weight(hosts: &[Vec<&super::HostList>]) -> bool {
+/// Cheap zero-allocation weight pre-check. Stop at the threshold so small
+/// submissions skip collecting host lists, cloning `line`, and allocating
+/// per-list `Summary` vectors.
+fn reaches_min_weight(lists: &[This]) -> bool {
+    use super::Step;
     let mut weight = 0u64;
-    for group in hosts {
-        for h in group {
+    for &list in lists {
+        if crate::list::host_lists_any(list, |h| {
             let d = h.deferred();
-            weight += 1 + d.copies.len() as u64;
+            weight = weight.saturating_add(1 + d.copies.len() as u64);
             if weight >= MIN_WEIGHT {
                 return true;
             }
             for step in &d.copies {
                 match step {
-                    super::Step::Copy(_, _, len, _) | super::Step::Fill(_, _, len, _) => {
-                        weight += (len >> 16) as u64;
+                    &Step::Copy(_, _, len, _) | &Step::Fill(_, _, len, _) => {
+                        weight = weight.saturating_add((len >> 16) as u64);
+                        if weight >= MIN_WEIGHT {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks an already collected group of host lists, as used for detached runs.
+fn reaches_hosts_min_weight(hosts: &[Vec<&super::HostList>]) -> bool {
+    use super::Step;
+    let mut weight = 0u64;
+    for group in hosts {
+        for h in group {
+            let d = h.deferred();
+            weight = weight.saturating_add(1 + d.copies.len() as u64);
+            if weight >= MIN_WEIGHT {
+                return true;
+            }
+            for step in &d.copies {
+                match step {
+                    &Step::Copy(_, _, len, _) | &Step::Fill(_, _, len, _) => {
+                        weight = weight.saturating_add((len >> 16) as u64);
                         if weight >= MIN_WEIGHT {
                             return true;
                         }
@@ -330,16 +364,15 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) {
         return;
     }
     let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
-    let hosts: Vec<Vec<&super::HostList>> = lists
-        .iter()
-        .map(|&l| crate::list::host_lists_of(l))
-        .collect();
-    if !reaches_min_weight(&hosts) {
-        drop(hosts);
+    if !reaches_min_weight(lists) {
         let (taken, order) = crate::list::detach(lists);
         host.execute_late_locked(&mut submitted, taken, order, queue, [0; 2]);
         return;
     }
+    let hosts: Vec<Vec<&super::HostList>> = lists
+        .iter()
+        .map(|&l| crate::list::host_lists_of(l))
+        .collect();
     let (written, by_copy) = {
         let line = super::line();
         (line.written.clone(), line.by_copy.clone())
@@ -376,11 +409,8 @@ pub(crate) fn execute_ordered(
         host.execute_late(lists, order, queue, after);
         return;
     }
-    let hosts: Vec<Vec<&super::HostList>> = order
-        .iter()
-        .map(|&i| vec![lists[i].host()])
-        .collect();
-    if !reaches_min_weight(&hosts) {
+    let hosts: Vec<Vec<&super::HostList>> = order.iter().map(|&i| vec![lists[i].host()]).collect();
+    if !reaches_hosts_min_weight(&hosts) {
         drop(hosts);
         host.execute_late(lists, order, queue, after);
         return;
@@ -400,8 +430,7 @@ pub(crate) fn execute_ordered(
         return;
     }
     // Unique indices ⇒ each Detached belongs to exactly one group; move it there.
-    let mut slots: Vec<Option<crate::list::Detached>> =
-        lists.into_iter().map(Some).collect();
+    let mut slots: Vec<Option<crate::list::Detached>> = lists.into_iter().map(Some).collect();
     let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
     for pair in bounds.windows(2) {
         let slice = &order[pair[0]..pair[1]];

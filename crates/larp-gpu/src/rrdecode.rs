@@ -125,7 +125,11 @@ pub(crate) fn prepare() {
 /// RGBA16F render-sized copies (and their heaps) resident for the rest of the run.
 pub(crate) fn release() {
     *OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    HEAP_LIST.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
+    HEAP_LIST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .clear();
     NEXT_HEAP.store(0, Ordering::Relaxed);
 }
 

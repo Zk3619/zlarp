@@ -221,11 +221,6 @@ fn wanted_now() -> u8 {
     }
 }
 
-/// Whether Reflex Low Latency is active for the Streamline FG path.
-pub(crate) fn low_latency_active() -> bool {
-    ACTIVE.load(Relaxed)
-}
-
 fn api() -> Option<&'static Api> {
     let wanted = wanted_now();
     if GIVEN.load(Relaxed) != wanted {

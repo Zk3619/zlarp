@@ -274,6 +274,38 @@ enum Source<'a> {
     Kept(PathBuf),
 }
 
+/// Link unchanged blobs first. Only the ones that could not be linked need
+/// room for another copy while the previous version is still committed.
+fn stage_kept(
+    staged: &Path,
+    blobs: &[(&str, Source<'_>)],
+    manifest_len: usize,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    free: impl FnOnce(&Path) -> u64,
+) -> std::io::Result<()> {
+    let mut needed = manifest_len as u64;
+    let mut copies = Vec::new();
+    for (i, (_, source)) in blobs.iter().enumerate() {
+        match source {
+            Source::Data(data) => needed = needed.saturating_add(data.len() as u64),
+            Source::Kept(from) => {
+                let to = staged.join(i.to_string());
+                if link(from, &to).is_err() {
+                    needed = needed.saturating_add(std::fs::metadata(from)?.len());
+                    copies.push((from, to));
+                }
+            }
+        }
+    }
+    if !copies.is_empty() && needed > free(staged) {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    for (from, to) in copies {
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
 /// Writes version `number` of the container in `dir` and commits it.
 fn commit(
     dir: &Path,
@@ -292,18 +324,21 @@ fn commit(
         file.write_all(data)?;
         file.sync_all()
     };
+    let names: Vec<&str> = blobs.iter().map(|(n, _)| *n).collect();
+    let manifest = manifest(name, display, &names);
+    stage_kept(
+        &staged,
+        blobs,
+        manifest.len(),
+        |from, to| std::fs::hard_link(from, to),
+        storage::disk_free,
+    )?;
     for (i, (_, source)) in blobs.iter().enumerate() {
-        let path = staged.join(i.to_string());
-        match source {
-            Source::Data(data) => write(path, data)?,
-            // Files are never changed in place, so sharing one is safe.
-            Source::Kept(from) => {
-                std::fs::hard_link(from, &path).or_else(|_| std::fs::copy(from, &path).map(drop))?
-            }
+        if let Source::Data(data) = source {
+            write(staged.join(i.to_string()), data)?;
         }
     }
-    let names: Vec<&str> = blobs.iter().map(|(n, _)| *n).collect();
-    write(staged.join(MANIFEST), &manifest(name, display, &names))?;
+    write(staged.join(MANIFEST), &manifest)?;
     std::fs::rename(&staged, dir.join(format!("v{number}")))?;
     Ok(())
 }

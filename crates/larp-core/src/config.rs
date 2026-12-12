@@ -66,17 +66,17 @@ impl Config {
     }
 
     pub fn mods_disabled() -> bool {
-        if let Some(path) = launch_config_path() {
-            if let Ok(bytes) = std::fs::read(path) {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Mods {
-                    no_mods: bool,
-                }
-                return serde_json::from_slice::<Mods>(&bytes)
-                    .map(|value| value.no_mods)
-                    .unwrap_or(false);
+        if let Some(path) = launch_config_path()
+            && let Ok(bytes) = std::fs::read(path)
+        {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Mods {
+                no_mods: bool,
             }
+            return serde_json::from_slice::<Mods>(&bytes)
+                .map(|value| value.no_mods)
+                .unwrap_or(false);
         }
         std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1")
     }

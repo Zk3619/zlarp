@@ -86,12 +86,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_BOX, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE,
-    D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_BARRIER,
-    D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_TYPE_UAV, D3D12_RESOURCE_DESC,
-    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
-    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+    D3D12_BOX, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
+    D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
+    D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_TYPE_UAV,
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
     D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
     D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, D3D12_RESOURCE_UAV_BARRIER,
@@ -408,16 +408,20 @@ pub fn ask(count: u32) -> u32 {
     DYNAMIC_TARGET_FPS_BITS.store(0.0f32.to_bits(), Relaxed);
     let count = count.min(MOST_GENERATED);
     let was = ASKED.swap(count, Relaxed);
-    // OWN@4K + Streamline FG: Present ~46ms. Promote to DLSS Quality while FG
-    // is asked (restore on Off). Passthrough reset only if still OWN after that.
-    if was == 0 && count != 0 {
-        crate::dlss::promote_for_streamline_fg();
+    // FG keeps the user's upscaler/scale. Opt-in LARP_FG_OWN_DLSS=1 may
+    // temporarily promote OWN→DLSS Quality (restored on Off).
+    let promoted = if was == 0 && count != 0 {
+        crate::dlss::promote_for_streamline_fg()
     } else if was != 0 && count == 0 {
         crate::dlss::restore_after_streamline_fg();
-    }
+        false
+    } else {
+        false
+    };
     // OWN+FG passthrough still needs an FFX context remake, but must not flush
     // kept mips (that refill from disk while DLSS-G allocates → hang).
-    if (was == 0) != (count == 0) && crate::dlss::upscaler() == crate::dlss::OWN {
+    // Skip when opt-in promote already armed a full reset.
+    if !promoted && (was == 0) != (count == 0) && crate::dlss::upscaler() == crate::dlss::OWN {
         crate::dlss::request_fg_light_frame_reset();
     }
     // Streamline: tear down DLSS-G now (no RETAIN); arm Reflex before Present
@@ -425,11 +429,9 @@ pub fn ask(count: u32) -> u32 {
     // ProgrammingGuideDLSS_G §18) so Off does not keep the proxy's off-screen
     // copy + queue sync (play.log: Off stuck ~20fps for seconds, re-On → ~15).
     if was != 0 && count == 0 {
-        crate::slfg::disable_now();
-        // Do NOT slSetFeatureLoaded(false) here: the proxy swap chain is still
-        // live and Present may still be in flight (play.log: unload → 0x887A0005
-        // device removed). Host tears the chain down first, then toggles the
-        // plugin in presenter() (§18 order).
+        // The host drains Present and GPU work before applying DLSS-G Off and
+        // releasing its retained inputs. Calling Streamline here races the
+        // in-flight Present worker and its tagged resources.
         // #region agent log
         crate::agent_dbg::log(
             "B,C,D",
@@ -455,14 +457,20 @@ pub fn ask(count: u32) -> u32 {
             "dlssfg.rs:ask:on",
             "FG ask edge On",
             &format!(
-                "{{\"was\":{was},\"count\":{count},\"upscaler\":{},\"live\":{},\"rebuild\":{rebuild}}}",
+                "{{\"was\":{was},\"count\":{count},\"upscaler\":{},\"live\":{},\"rebuild\":{rebuild},\"promoted\":{promoted}}}",
                 crate::dlss::upscaler(),
                 crate::slfg::live()
             ),
         );
         // #endregion
         if rebuild {
-            crate::host::request_fg_swapchain_rebuild();
+            // Opt-in promote remakes RTs first; defer proxy remake until
+            // resetting() so both do not allocate in the same present.
+            if promoted {
+                crate::dlss::defer_fg_swapchain_rebuild_after_promote();
+            } else {
+                crate::host::request_fg_swapchain_rebuild();
+            }
         }
     }
     tell_mako();
@@ -488,13 +496,17 @@ pub fn ask_dynamic(target_fps: f32) {
     // Streamline uses the dynamic mode flag instead of this ceiling alone.
     let was = ASKED.swap(MOST_GENERATED, Relaxed);
     if was == 0 {
-        crate::dlss::promote_for_streamline_fg();
-        if crate::dlss::upscaler() == crate::dlss::OWN {
+        let promoted = crate::dlss::promote_for_streamline_fg();
+        if !promoted && crate::dlss::upscaler() == crate::dlss::OWN {
             crate::dlss::request_fg_light_frame_reset();
         }
         crate::slfg::arm_reflex_for_fg();
         if crate::slfg::swap_chain_was_made() {
-            crate::host::request_fg_swapchain_rebuild();
+            if promoted {
+                crate::dlss::defer_fg_swapchain_rebuild_after_promote();
+            } else {
+                crate::host::request_fg_swapchain_rebuild();
+            }
         }
     }
 }
@@ -1418,9 +1430,19 @@ fn input_copies(
     }
     // As the title's, less what only its own use needs: a copy is written
     // by copies and read by the feature.
+    //
+    // Streamline `cloneResource` may add ALLOW_RENDER_TARGET. Title textures
+    // (and 4 KiB tight-aligned copies) then hit CREATERESOURCE_INVALIDALIGNMENT
+    // (SL #27) → "unsupported alignment" warn and a slow/failed clone during
+    // Present. Force 64 KiB placement so SL can clone cleanly.
     let like = |mut desc: D3D12_RESOURCE_DESC| {
-        desc.Alignment = 0;
-        desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        desc.Alignment = u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+        let dsv = desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        desc.Flags = if dsv {
+            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
+        } else {
+            D3D12_RESOURCE_FLAG_NONE
+        };
         desc
     };
     let made = Arc::new(InputCopies {
@@ -1451,10 +1473,13 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline FG and DLSS 5 NR share the same captured depth / MVs.
+    // NR with mvec=zero|off and depth=off only binds 64×64 fallbacks — skip the
+    // render-res copies when nothing else needs them (avoids a present-path hitch
+    // that is not Feature 18's neural cost).
     if generated_each() == 0
         && !(crate::slfg::live() && streamline_requested_count() != 0)
         && !(crate::xefg::ready() && asked() != 0)
-        && !crate::dlssnr::active()
+        && !crate::dlssnr::wants_engine_guides()
     {
         return;
     }
@@ -2912,11 +2937,12 @@ impl Presenting {
                 return false;
             }
         }
-        crate::host::presented(result);
+        if crate::host::presented(result) {
+            PRESENTED.fetch_add(1, Relaxed);
+        }
         if let Some(turn) = turn {
             turn.presented();
         }
-        PRESENTED.fetch_add(1, Relaxed);
         true
     }
 
@@ -3791,6 +3817,14 @@ fn forget_inputs() {
     }
     *held(&SUBMITTED) = None;
     *held(&COPIES) = None;
+}
+
+/// Free FG input copies / queued presents before a Streamline swap-chain
+/// remake so native-chain colour/depth/MV are not still resident when the
+/// proxy allocates (4K peak → OOM). Safe no-op when nothing is held.
+pub(crate) fn release_for_swapchain_rebuild() {
+    before_resize();
+    forget_inputs();
 }
 
 /// Takes up `wanted`, the generator and count asked for, at this present
@@ -4758,13 +4792,17 @@ pub(crate) fn identity_camera_axes_from(no_camera: Option<&str>, camera: Option<
 
 /// The camera to give Streamline for a frame whose view is `now`, after a
 /// frame whose camera was `previous` (see [`SL_EARLIER`]); and whether the
-/// history must start anew: the first frame, or a change between the title's
-/// camera and none.
+/// history must start anew.
+///
+/// Only the **first** camera (no prior `SL_EARLIER` sample) forces Reset.
+/// Brief Some↔None flicker of the title camera hook used to set `anew` every
+/// recover and flashed hair/lights under FG alone — keep history and let
+/// [`crate::slfg`] shot-cut handle real discontinuous looks.
 fn streamline_camera(
     previous: Option<Option<View>>,
     now: Option<View>,
 ) -> (Option<StreamlineCamera>, bool) {
-    let anew = previous.map(|earlier| earlier.is_some()) != Some(now.is_some());
+    let anew = previous.is_none() && now.is_some();
     (
         now.map(|view| StreamlineCamera {
             view,

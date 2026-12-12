@@ -301,7 +301,7 @@ pub fn prev_level(k: usize) -> String {
 pub fn set_level(k: usize, n: u32) {
     LEVEL[k].store(n % LEVELS.len() as u32, Ordering::Relaxed);
     let bit = 1 << [GHOST, TRAFFIC][k];
-    if n % LEVELS.len() as u32 == 0 {
+    if n.is_multiple_of(LEVELS.len() as u32) {
         ON.fetch_and(!bit, Ordering::Relaxed)
     } else {
         ON.fetch_or(bit, Ordering::Relaxed)

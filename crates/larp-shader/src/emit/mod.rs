@@ -125,10 +125,10 @@ use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
+pub use amp::identity_amp;
 pub use lower::{
     host_float_bits, host_nvidia, host_uses_wave32, set_host_max_wave, set_host_nvidia,
 };
-pub use amp::identity_amp;
 pub use rect::rect_list_gs;
 pub use sampler::StaticSampler;
 pub use shader::{

@@ -837,6 +837,9 @@ pub const RESULT_OS_OUT_OF_DATE: i32 = 3;
 pub const RESULT_OS_DISABLED_HWS: i32 = 4;
 pub const RESULT_NO_SUPPORTED_ADAPTER_FOUND: i32 = 6;
 pub const RESULT_ADAPTER_NOT_SUPPORTED: i32 = 7;
+/// `slSetConstants` when this frame token already has constants (SR+FG or
+/// multi-dispatch in one title frame). Safe to ignore and keep tagging.
+pub const RESULT_DUPLICATED_CONSTANTS: i32 = 27;
 pub const RESULT_FEATURE_NOT_SUPPORTED: i32 = 32;
 pub const RESULT_WARN_OUT_OF_VRAM: i32 = 39;
 

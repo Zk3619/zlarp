@@ -1,3 +1,4 @@
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::scriptthread::{PLAYER_PED_ID, native};
@@ -21,6 +22,9 @@ const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
 const IS_PED_HUMAN: u64 = 0x566D_8862_467F_F9E2;
 const GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS: u64 = 0x4F1E_D7B7_E766_0CD7;
 const SET_ENTITY_COORDS: u64 = crate::scriptthread::SET_ENTITY_COORDS;
+const GET_ENTITY_HEALTH: u64 = 0x158C_3F08_7DC9_7878;
+const GET_PED_MAX_HEALTH: u64 = 0x17CD_B10C_B8FF_5BE9;
+const SET_ENTITY_HEALTH: u64 = 0x7420_54EA_53D8_9812;
 
 static ORIGINAL: Mutex<Option<[u64; 2]>> = Mutex::new(None);
 static BORROWED: Mutex<Option<[u64; 2]>> = Mutex::new(None);
@@ -31,16 +35,16 @@ fn yes(id: u64, args: &[u64]) -> bool {
 
 pub(crate) fn busy(me: [u64; 2]) -> Option<&'static str> {
     if yes(IS_PLAYER_SWITCH_IN_PROGRESS, &[]) || yes(CHARACTER_IS_SWITCHING, &[]) {
-        Some("a switch is already going on")
+        Some(tr("a switch is already going on"))
     } else if yes(IS_CUTSCENE_PLAYING, &[]) || yes(IS_SCREEN_FADED_OUT, &[]) {
-        Some("not during a cutscene")
+        Some(tr("not during a cutscene"))
     } else if crate::spawn::MISSION_GPS_SLOTS
         .iter()
         .any(|&s| yes(HAS_ROUTE_IN_GPS_SLOT, &[s]))
     {
-        Some("not during a mission")
+        Some(tr("not during a mission"))
     } else if native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0]).is_some_and(|r| r[0] != 0) {
-        Some("get out of the car first")
+        Some(tr("get out of the car first"))
     } else {
         None
     }
@@ -81,7 +85,7 @@ fn become_ped(me: [u64; 2], p: [u64; 2]) -> bool {
 
 pub fn switch_lead() -> String {
     if ORIGINAL.lock().unwrap().is_some() {
-        return "go back to yourself first".into();
+        return tr("go back to yourself first").into();
     }
     crate::scriptthread::call(|| {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
@@ -137,6 +141,14 @@ pub fn play_nearest(g: &Game) -> String {
                     && !story_character(p)
             })?;
         Some(if become_ped(me, p) {
+            let health = native(GET_ENTITY_HEALTH, &me).map(|r| r[0] as u32);
+            let max_health = native(GET_PED_MAX_HEALTH, &me).map(|r| r[0] as u32);
+            if let (Some(health), Some(max_health)) = (health, max_health) {
+                native(
+                    SET_ENTITY_HEALTH,
+                    &[p[0], p[1], u64::from(health.min(max_health)), 0, 0, 1, 1],
+                );
+            }
             Ok(me)
         } else {
             Err("the game did not switch".to_string())
@@ -156,7 +168,7 @@ pub fn play_nearest(g: &Game) -> String {
 
 pub fn play_as(g: &Game, key: u64, name: &str) -> String {
     if ORIGINAL.lock().unwrap().is_some() {
-        return "go back to yourself first".into();
+        return tr("go back to yourself first").into();
     }
     let why =
         crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).and_then(|r| busy([r[0], r[1]])))
@@ -174,9 +186,17 @@ pub fn play_as(g: &Game, key: u64, name: &str) -> String {
             return Some(Err(why));
         }
         Some(if become_ped(me, p) {
+            let health = native(GET_ENTITY_HEALTH, &me).map(|r| r[0] as u32);
+            let max_health = native(GET_PED_MAX_HEALTH, &me).map(|r| r[0] as u32);
+            if let (Some(health), Some(max_health)) = (health, max_health) {
+                native(
+                    SET_ENTITY_HEALTH,
+                    &[p[0], p[1], u64::from(health.min(max_health)), 0, 0, 1, 1],
+                );
+            }
             Ok(me)
         } else {
-            Err("the game did not switch")
+            Err(tr("the game did not switch"))
         })
     })
     .flatten();
@@ -184,13 +204,16 @@ pub fn play_as(g: &Game, key: u64, name: &str) -> String {
         Some(Ok(me)) => {
             *ORIGINAL.lock().unwrap() = Some(me);
             *BORROWED.lock().unwrap() = Some(p);
+            let copied = crate::people::copy_supported_weapons(g, me);
             log!("swap: playing as {name} {p:x?}");
-            format!("you are {name} now (Back to yourself to return)")
+            format!(
+                "experimental: {name}; restored health and {copied} supported weapons; phone/appearance may change (Back to yourself returns)"
+            )
         }
         other => {
             crate::people::delete(p);
             other
-                .map_or("script thread not ready", |e| e.err().unwrap_or(""))
+                .map_or(tr("script thread not ready"), |e| e.err().unwrap_or(""))
                 .into()
         }
     }
@@ -215,7 +238,7 @@ pub fn back_to_me() -> String {
         Some(if become_ped(me, own) {
             Ok(())
         } else {
-            Err("the game did not switch")
+            Err(tr("the game did not switch"))
         })
     })
     .flatten();
@@ -225,7 +248,7 @@ pub fn back_to_me() -> String {
             if let Some(b) = BORROWED.lock().unwrap().take() {
                 crate::people::delete(b);
             }
-            "back to yourself".into()
+            tr("Back to yourself").into()
         }
         Some(Err(e)) => {
             if e == "your own ped is gone" {
@@ -234,6 +257,6 @@ pub fn back_to_me() -> String {
             }
             e.into()
         }
-        None => "script thread not ready".into(),
+        None => tr("script thread not ready").into(),
     }
 }

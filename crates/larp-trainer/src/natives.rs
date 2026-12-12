@@ -67,8 +67,10 @@ pub fn scan(g: &Game, out: &std::path::Path) {
         };
         regions += 1;
         let q: Vec<u64> = buf
-            .chunks_exact(8)
-            .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
             .collect();
         let is_code = |v: u64| (lo..hi).contains(&v);
         let mut taken = vec![false; q.len()];

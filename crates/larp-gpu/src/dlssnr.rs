@@ -38,7 +38,8 @@ use crate::dlss::{Map, Params, succeeded};
 use crate::host::{Host, transition};
 
 use self::config::{
-    BlendMode, BuildKey, ColorFormat, Config, DepthMode, MaskBlend, MvecMode, Preset, Style,
+    BlendMode, BuildKey, ColorFormat, Config, DepthMode, MAX_PASSES, MaskBlend, MvecMode, Preset,
+    Style,
 };
 use self::runtime::{DiscoveredDll, Runtime};
 
@@ -258,30 +259,73 @@ pub fn ask_preset(code: u32) {
     update_live(|c| c.preset = Preset::from_code(code));
 }
 
+pub fn ask_edit_layer(layer: u32) {
+    update_live(|c| {
+        // F10 shows 1..3; accept 0..2 as well.
+        c.edit_layer = if (1..=MAX_PASSES).contains(&layer) {
+            layer - 1
+        } else {
+            layer.min(MAX_PASSES - 1)
+        };
+    });
+}
+
+/// `layer` is 0-based (`0..MAX_PASSES`).
+fn with_layer(layer: u32, f: impl FnOnce(&mut config::LayerTune)) {
+    update_live(|c| {
+        let i = layer.min(MAX_PASSES - 1) as usize;
+        f(&mut c.layers[i]);
+    });
+}
+
 pub fn ask_style(code: u32) {
-    update_live(|c| c.style = Style::from_code(code));
+    ask_style_on(0, code);
+}
+
+pub fn ask_style_on(layer: u32, code: u32) {
+    with_layer(layer, |l| l.style = Style::from_code(code));
 }
 
 pub fn ask_intensity(v: f64) {
-    update_live(|c| c.intensity = (v as f32).clamp(0.0, 2.0));
+    ask_intensity_on(0, v);
+}
+
+pub fn ask_intensity_on(layer: u32, v: f64) {
+    with_layer(layer, |l| l.intensity = (v as f32).clamp(0.0, 2.0));
 }
 
 pub fn ask_local_tone(v: f64) {
-    update_live(|c| c.local_tone = (v as f32).clamp(0.0, 2.0));
+    ask_local_tone_on(0, v);
+}
+
+pub fn ask_local_tone_on(layer: u32, v: f64) {
+    with_layer(layer, |l| l.local_tone = (v as f32).clamp(0.0, 2.0));
 }
 
 pub fn ask_local_structure(v: f64) {
-    update_live(|c| c.local_structure = (v as f32).clamp(0.0, 2.0));
+    ask_local_structure_on(0, v);
+}
+
+pub fn ask_local_structure_on(layer: u32, v: f64) {
+    with_layer(layer, |l| l.local_structure = (v as f32).clamp(0.0, 2.0));
 }
 
 pub fn ask_auto_mask(on: bool) {
-    update_live(|c| c.auto_mask = on);
+    ask_auto_mask_on(0, on);
+}
+
+pub fn ask_auto_mask_on(layer: u32, on: bool) {
+    with_layer(layer, |l| l.auto_mask = on);
 }
 
 pub fn ask_skin_structure(v: f64) {
-    update_live(|c| {
+    ask_skin_structure_on(0, v);
+}
+
+pub fn ask_skin_structure_on(layer: u32, v: f64) {
+    with_layer(layer, |l| {
         let f = v as f32;
-        c.skin_structure = if f < 0.0 { -1.0 } else { f.clamp(0.0, 2.0) };
+        l.skin_structure = if f < 0.0 { -1.0 } else { f.clamp(0.0, 2.0) };
     });
 }
 
@@ -290,7 +334,10 @@ pub fn ask_mask_blend(code: u32) {
 }
 
 pub fn ask_passes(count: u32) {
-    update_live(|c| c.passes = count.clamp(1, 2));
+    update_live(|c| {
+        c.passes = count.clamp(1, MAX_PASSES);
+        c.edit_layer = c.edit_layer.min(c.passes.saturating_sub(1));
+    });
 }
 
 pub fn ask_blend_mode(code: u32) {
@@ -311,6 +358,10 @@ pub fn ask_mvec_mode(code: u32) {
 
 pub fn ask_compare_split(v: f64) {
     update_live(|c| c.compare_split = (v as f32).clamp(0.0, 1.0));
+}
+
+fn rr_active() -> bool {
+    crate::dlss::upscaler() == crate::dlss::DLSS_RR
 }
 
 /// Status string for the `F10` settings menu help area.
@@ -345,12 +396,28 @@ pub fn status() -> String {
     } else {
         String::new()
     };
+    let rr = if rr_active() {
+        if cfg.stack_with_rr {
+            ", RR+engine MV"
+        } else {
+            ", RR+zero MV"
+        }
+    } else {
+        ""
+    };
+    let edit = cfg.edit();
     format!(
-        "DLSS 5 active: Preset {}, {}, {}%{}{}{}{}",
+        "DLSS 5 active: Preset {}, L{} {}, {}%{}{}{}{}{}",
         cfg.preset.short_name(),
-        cfg.style.short_name(),
-        (cfg.intensity * 100.0).round() as u32,
-        if cfg.passes > 1 { " (2x)" } else { "" },
+        cfg.edit_layer + 1,
+        edit.style.short_name(),
+        (edit.intensity * 100.0).round() as u32,
+        if cfg.passes > 1 {
+            format!(" ({}x)", cfg.passes.clamp(1, MAX_PASSES))
+        } else {
+            String::new()
+        },
+        rr,
         split,
         gpu,
         delta
@@ -363,7 +430,8 @@ pub(crate) fn perf_line() -> Option<String> {
         return None;
     }
     let cfg = config::store().snapshot();
-    let pct = (cfg.intensity * 100.0).round() as u32;
+    let edit = cfg.edit();
+    let pct = (edit.intensity * 100.0).round() as u32;
     let ms = match (timing::eval_ms(), timing::total_ms()) {
         (Some(e), Some(t)) => format!("{e:.1}/{t:.1} ms"),
         (Some(e), None) => format!("{e:.1} ms"),
@@ -373,9 +441,10 @@ pub(crate) fn perf_line() -> Option<String> {
         .map(|d| format!("  d={d:.2}%"))
         .unwrap_or_default();
     Some(format!(
-        "{}/{} {}%  {ms}{delta}",
+        "{}/L{}/{} {}%  {ms}{delta}",
         cfg.preset.short_name(),
-        cfg.style.short_name(),
+        cfg.edit_layer + 1,
+        edit.style.short_name(),
         pct
     ))
 }
@@ -462,9 +531,28 @@ struct Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+/// Serialises Direct/`openNR` EvaluateFeature calls only (not NGX core). Kept separate
+/// from [`crate::dlss::lock`] so late presents do not stall on DLSS/RR evaluate.
+static DIRECT_EVAL: Mutex<()> = Mutex::new(());
 
 fn lock_session() -> std::sync::MutexGuard<'static, Option<Session>> {
     SESSION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether NR needs captured engine depth / MVs this frame (else zero guides).
+/// When false and NR is the only consumer, [`crate::dlssfg::dispatched`] skips the copies.
+#[inline]
+pub(crate) fn wants_engine_guides() -> bool {
+    if !active() {
+        return false;
+    }
+    // Fast path when ini already says neither depth nor MV; RR zero-MV may still
+    // need depth — fall through to a snapshot only when guides might be wanted.
+    if !config::wants_guides_fast() {
+        return false;
+    }
+    let cfg = config::store().snapshot();
+    cfg.wants_engine_guides(rr_active())
 }
 
 fn make_uav_texture(size: [u32; 2], format: DXGI_FORMAT) -> Option<ID3D12Resource> {
@@ -527,13 +615,13 @@ impl Surfaces {
 }
 
 fn set_model_tuning(map: &Map, cfg: &Config, pass_idx: usize) {
-    let local_tone = if pass_idx == 0 { cfg.local_tone } else { 0.0 };
-    map.set_f32(c"DLSSNR.Intensity", cfg.intensity);
-    map.set_u32(c"DLSSNR.Style", cfg.style as u32);
-    map.set_f32(c"DLSSNR.LocalToneStrength", local_tone);
-    map.set_f32(c"DLSSNR.LocalStructureStrength", cfg.local_structure);
-    map.set_f32(c"DLSSNR.SkinStructureStrength", cfg.skin_structure);
-    map.set_u32(c"DLSSNR.UseAutoMask", u32::from(cfg.auto_mask));
+    let layer = cfg.layer(pass_idx);
+    map.set_f32(c"DLSSNR.Intensity", layer.intensity);
+    map.set_u32(c"DLSSNR.Style", layer.style as u32);
+    map.set_f32(c"DLSSNR.LocalToneStrength", layer.local_tone);
+    map.set_f32(c"DLSSNR.LocalStructureStrength", layer.local_structure);
+    map.set_f32(c"DLSSNR.SkinStructureStrength", layer.skin_structure);
+    map.set_u32(c"DLSSNR.UseAutoMask", u32::from(layer.auto_mask));
 }
 
 fn create_nr_feature(
@@ -544,7 +632,7 @@ fn create_nr_feature(
     build: BuildKey,
     rebuild_epoch: u64,
 ) -> Result<NrFeature, String> {
-    let passes = build.passes.clamp(1, 2) as usize;
+    let passes = build.passes.clamp(1, MAX_PASSES) as usize;
     let mut handles = Vec::with_capacity(passes);
     for pass_idx in 0..passes {
         let _held = crate::dlss::lock();
@@ -606,13 +694,9 @@ fn create_nr_feature(
     tracing::info!(
         size = format_args!("{}x{}", size[0], size[1]),
         preset = build.preset.short_name(),
-        style = cfg.style.short_name(),
-        intensity = cfg.intensity,
-        local_tone = cfg.local_tone,
-        local_structure = cfg.local_structure,
-        skin_structure = cfg.skin_structure,
-        auto_mask = cfg.auto_mask,
         passes,
+        layer0 = cfg.layers[0].style.short_name(),
+        intensity0 = cfg.layers[0].intensity,
         format = ?build.color_format,
         backend = %runtime.summary(),
         "dlssnr: feature created"
@@ -680,6 +764,18 @@ pub(crate) fn apply(
             force_reset,
         )
     };
+    // Magpie-like RR+NR fusion: keep NR running on RR's picture; force zero MVs
+    // unless `stack_with_rr` (engine MVs are pre-RR and ghost lights / FG trails).
+    let mvec_mode = cfg.effective_mvec_mode(rr_active());
+    if rr_active() && mvec_mode == MvecMode::Zero {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                "dlssnr: with Upscaler dlss-rr, using zero MVs (Magpie-like; pre-RR engine MVs ghost lights). \
+                 stack_with_rr=on keeps engine MVs."
+            );
+        }
+    }
 
     let shaders = match shaders::shared(&host.device) {
         Ok(s) => s,
@@ -904,82 +1000,98 @@ pub(crate) fn apply(
         }
 
         let res = {
-            let _held = crate::dlss::lock();
             let map = Map {
                 params: params_raw as *mut Params,
                 layout: ngx.layout,
             };
-            map.set_resource(c"DLSSNR.Color", in_tex.as_raw());
-            map.set_resource(c"DLSSNR.Output", out_tex.as_raw());
-            set_subrect(&map, "DLSSNR.Color", size);
-            set_subrect(&map, "DLSSNR.Output", size);
+            // NGX Parameter Set* is not free-threaded with DLSS/RR. Hold the
+            // NGX lock only for that (and OfficialNgx evaluate). Direct/openNR
+            // EvaluateFeature is a different DLL — keeping NGX lock across it
+            // stalls the title list's RR evaluate under late presents.
+            {
+                let _held = crate::dlss::lock();
+                map.set_resource(c"DLSSNR.Color", in_tex.as_raw());
+                map.set_resource(c"DLSSNR.Output", out_tex.as_raw());
+                set_subrect(&map, "DLSSNR.Color", size);
+                set_subrect(&map, "DLSSNR.Output", size);
 
-            // Depth input: always provide a valid non-null resource (fallback 64x64 zero depth).
-            let (depth_res, depth_size, depth_inv) = match (cfg.depth_mode, guides) {
-                (DepthMode::Off, _) | (_, None) => (&surfaces.zero_depth, [64, 64], 0u32),
-                (DepthMode::Engine, Some(g)) => (g.depth, g.render, u32::from(g.depth_inverted)),
-                (DepthMode::Inverted, Some(g)) => (g.depth, g.render, 1u32),
-                (DepthMode::Normal, Some(g)) => (g.depth, g.render, 0u32),
-            };
-            map.set_resource(c"DLSSNR.Depth", depth_res.as_raw());
-            map.set_u32(c"DLSSNR.DepthInverted", depth_inv);
-            set_subrect(&map, "DLSSNR.Depth", depth_size);
+                // Depth: always a valid non-null resource (fallback 64x64 zero).
+                let (depth_res, depth_size, depth_inv) = match (cfg.depth_mode, guides) {
+                    (DepthMode::Off, _) | (_, None) => (&surfaces.zero_depth, [64, 64], 0u32),
+                    (DepthMode::Engine, Some(g)) => {
+                        (g.depth, g.render, u32::from(g.depth_inverted))
+                    }
+                    (DepthMode::Inverted, Some(g)) => (g.depth, g.render, 1u32),
+                    (DepthMode::Normal, Some(g)) => (g.depth, g.render, 0u32),
+                };
+                map.set_resource(c"DLSSNR.Depth", depth_res.as_raw());
+                map.set_u32(c"DLSSNR.DepthInverted", depth_inv);
+                set_subrect(&map, "DLSSNR.Depth", depth_size);
 
-            // Motion vectors: always provide a valid non-null resource (fallback 64x64 zero MVs).
-            let (mvec_res, mvec_size, mv_scale) = match (cfg.mvec_mode, guides) {
-                (MvecMode::Off, _) | (_, None) => (&surfaces.zero_mvec, [64, 64], [0.0f32, 0.0]),
-                (MvecMode::Zero, Some(_)) => (&surfaces.zero_mvec, [64, 64], [0.0, 0.0]),
-                (mode, Some(g)) => {
-                    let base = [
-                        if g.vectors_scale[0] == 0.0 {
-                            1.0
-                        } else {
-                            g.vectors_scale[0]
-                        },
-                        if g.vectors_scale[1] == 0.0 {
-                            1.0
-                        } else {
-                            g.vectors_scale[1]
-                        },
-                    ];
-                    let sign = match mode {
-                        MvecMode::Invert => [-1.0, -1.0],
-                        MvecMode::InvertX => [-1.0, 1.0],
-                        MvecMode::InvertY => [1.0, -1.0],
-                        _ => [1.0, 1.0],
-                    };
-                    (
-                        g.vectors,
-                        g.vectors_size,
-                        [
-                            base[0] * sign[0] * cfg.mvec_scale_mul[0],
-                            base[1] * sign[1] * cfg.mvec_scale_mul[1],
-                        ],
-                    )
+                // Motion vectors: always a valid non-null resource (fallback 64x64 zero).
+                let (mvec_res, mvec_size, mv_scale) = match (mvec_mode, guides) {
+                    (MvecMode::Off, _) | (_, None) => {
+                        (&surfaces.zero_mvec, [64, 64], [0.0f32, 0.0])
+                    }
+                    (MvecMode::Zero, Some(_)) => (&surfaces.zero_mvec, [64, 64], [0.0, 0.0]),
+                    (mode, Some(g)) => {
+                        let base = [
+                            if g.vectors_scale[0] == 0.0 {
+                                1.0
+                            } else {
+                                g.vectors_scale[0]
+                            },
+                            if g.vectors_scale[1] == 0.0 {
+                                1.0
+                            } else {
+                                g.vectors_scale[1]
+                            },
+                        ];
+                        let sign = match mode {
+                            MvecMode::Invert => [-1.0, -1.0],
+                            MvecMode::InvertX => [-1.0, 1.0],
+                            MvecMode::InvertY => [1.0, -1.0],
+                            _ => [1.0, 1.0],
+                        };
+                        (
+                            g.vectors,
+                            g.vectors_size,
+                            [
+                                base[0] * sign[0] * cfg.mvec_scale_mul[0],
+                                base[1] * sign[1] * cfg.mvec_scale_mul[1],
+                            ],
+                        )
+                    }
+                };
+                map.set_resource(c"DLSSNR.MVec", mvec_res.as_raw());
+                map.set_f32(c"DLSSNR.MVecScaleX", mv_scale[0]);
+                map.set_f32(c"DLSSNR.MVecScaleY", mv_scale[1]);
+                set_subrect(&map, "DLSSNR.MVec", mvec_size);
+
+                if write_mask {
+                    map.set_resource(c"DLSSNR.ControlMask", surfaces.mask.as_raw());
+                    set_subrect(&map, "DLSSNR.ControlMask", size);
+                    map.set_u32(c"DLSSNR.MaskBlendMode", cfg.mask_blend as u32);
+                } else {
+                    map.set_resource(c"DLSSNR.ControlMask", std::ptr::null_mut());
                 }
-            };
-            map.set_resource(c"DLSSNR.MVec", mvec_res.as_raw());
-            map.set_f32(c"DLSSNR.MVecScaleX", mv_scale[0]);
-            map.set_f32(c"DLSSNR.MVecScaleY", mv_scale[1]);
-            set_subrect(&map, "DLSSNR.MVec", mvec_size);
 
-            // Optional ControlMask (only set MaskBlendMode when a real mask is bound).
-            if write_mask {
-                map.set_resource(c"DLSSNR.ControlMask", surfaces.mask.as_raw());
-                set_subrect(&map, "DLSSNR.ControlMask", size);
-                map.set_u32(c"DLSSNR.MaskBlendMode", cfg.mask_blend as u32);
-            } else {
-                map.set_resource(c"DLSSNR.ControlMask", std::ptr::null_mut());
+                map.set_u32(c"DLSSNR.Enabled", 1);
+                map.set_u32(c"DLSSNR.Width", size[0]);
+                map.set_u32(c"DLSSNR.Height", size[1]);
+                map.set_u32(c"DLSSNR.Reset", u32::from(reset));
+                set_model_tuning(&map, &cfg, pass_idx);
+
+                if runtime.evaluate_needs_ngx_lock() {
+                    runtime.evaluate_feature(list, handle, map.params)
+                } else {
+                    // Release NGX lock before the Direct DLL evaluate so RR on
+                    // the title list is not stalled by late present overlap.
+                    drop(_held);
+                    let _direct = DIRECT_EVAL.lock().unwrap_or_else(|e| e.into_inner());
+                    runtime.evaluate_feature(list, handle, map.params)
+                }
             }
-
-            // Scalar controls (unsigned ints matching NGX 310.9.16 parameter types).
-            map.set_u32(c"DLSSNR.Enabled", 1);
-            map.set_u32(c"DLSSNR.Width", size[0]);
-            map.set_u32(c"DLSSNR.Height", size[1]);
-            map.set_u32(c"DLSSNR.Reset", u32::from(reset));
-            set_model_tuning(&map, &cfg, pass_idx);
-
-            runtime.evaluate_feature(list, handle, map.params)
         };
 
         // SAFETY: restore output to SRV for next pass or resolve shader.
@@ -1128,10 +1240,10 @@ pub(crate) fn apply(
             mvec_fmt,
             hudless = shown_with_hud.is_some(),
             preset = cfg.preset.short_name(),
-            style = cfg.style.short_name(),
-            intensity = cfg.intensity,
-            local_tone = cfg.local_tone,
-            local_structure = cfg.local_structure,
+            style = cfg.layers[0].style.short_name(),
+            intensity = cfg.layers[0].intensity,
+            local_tone = cfg.layers[0].local_tone,
+            local_structure = cfg.layers[0].local_structure,
             "dlssnr: running"
         );
     }

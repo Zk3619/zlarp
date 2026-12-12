@@ -22,10 +22,11 @@ bounded map reveal. The landmark list is bundled as data, while scenario and
 weapon actions run through zlarp's script scheduler. The crate also loads
 Kerosene API 1.1 `.asi` addons from `<trainer data>/addons` and the game's
 `mods` directory, and displays their pages under Addons. This is a partial ABI
-port: menu items, callbacks, links, tick callbacks, and queued jobs are
-supported; text prompts, events, addon data/location registration, saved item
-values, addon management settings, and Kerosene themes are not. Native addons
-run in-process; Rust panics are contained, but Windows SEH faults are not.
+port: menu items, callbacks, links, tick callbacks, queued jobs, text prompts,
+events, saved item values, addon data/location registration, and addon
+management settings are supported. Native addons run in-process; Rust panics
+are contained, but Windows SEH faults are not. Kerosene custom theme files are
+not imported; the trainer follows zlarp's shared panel style.
 See `KEROSENE-PORTING-STATUS.md` for the feature-by-feature status and
 `KEROSENE-CREDITS.md` for source, license, and data attribution.
 
@@ -38,20 +39,23 @@ other non-modification features are outside this crate.
 ## Controls and configuration
 
 - zlarp settings remain on **F10**.
-- The trainer menu opens with **F8** by default; **F6** confirms/selects.
+- The trainer menu opens with **F4** by default; **F3** confirms/selects.
 - The open and confirm keys are configurable from the trainer settings menu.
 - Configuration is stored in `trainer.ini` under the title-specific zlarp
   data directory. For example:
 
   ```ini
-  key_open=F8
-  key_act=F6
+  key_open=F4
+  key_act=F3
   ```
 
 Named key values, letters/digits, `Insert`, and legacy hexadecimal virtual-key
-values are accepted. F7, F9, and F10 are reserved so the trainer does not
-intercept zlarp/game shortcuts. Old WorldSmith `settings.txt` preferences are
-read as a migration fallback and are saved into `trainer.ini`.
+values are accepted. **F5–F10** are reserved for zlarp host shortcuts (force
+on-foot, cursor lock, first person, vehicle camera auto-center, performance
+HUD, settings), so the trainer does not intercept them. Saved `F8`/`F6`
+bindings from older builds are rejected and fall back to F4/F3. Old WorldSmith
+`settings.txt` preferences are read as a migration fallback and are saved into
+`trainer.ini`.
 
 ## Languages
 

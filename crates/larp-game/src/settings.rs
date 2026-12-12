@@ -80,12 +80,22 @@ pub enum Target {
     /// DLSS 5 Neural Rendering (`larp_gpu::dlssnr`) live knobs (#3157).
     DlssNr,
     DlssNrPreset,
+    /// Legacy "edit layer" selector; look menu uses per-layer rows instead.
+    DlssNrLayer,
+    /// Layer 1 appearance (also legacy keys without `_l1_`).
     DlssNrStyle,
     DlssNrIntensity,
     DlssNrLocalTone,
     DlssNrLocalStructure,
     DlssNrAutoMask,
     DlssNrSkinStructure,
+    /// Per-pass appearance: `0` = layer 1, `1` = layer 2, `2` = layer 3.
+    DlssNrPassStyle(u8),
+    DlssNrPassIntensity(u8),
+    DlssNrPassLocalTone(u8),
+    DlssNrPassLocalStructure(u8),
+    DlssNrPassAutoMask(u8),
+    DlssNrPassSkinStructure(u8),
     DlssNrMaskBlend,
     DlssNrPasses,
     DlssNrBlend,
@@ -111,6 +121,13 @@ pub enum Target {
         width_at: usize,
         height_at: usize,
     },
+    /// Composite draw distance scale (`lod_scale`, `grass_lod`, and inverse
+    /// `small_cull_threshold` for `< 100%`) applied to un-overridden fields.
+    DrawScale,
+    /// Live ambient & scenario pedestrian crowd density (`larp_hle::population`).
+    CrowdDensity,
+    /// Live road & parked vehicle traffic density (`larp_hle::population`).
+    TrafficDensity,
 }
 
 impl Target {
@@ -146,12 +163,13 @@ impl Target {
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::DlssNr => Some("off"),
             Target::DlssNrPreset => Some("B (fast)"),
-            Target::DlssNrStyle => Some("natural"),
-            Target::DlssNrIntensity => Some("1.0"),
-            Target::DlssNrLocalTone => Some("0.0"),
-            Target::DlssNrLocalStructure => Some("0.8"),
-            Target::DlssNrAutoMask => Some("on"),
-            Target::DlssNrSkinStructure => Some("0.5"),
+            Target::DlssNrLayer => Some("1"),
+            Target::DlssNrStyle | Target::DlssNrPassStyle(_) => Some("natural"),
+            Target::DlssNrIntensity | Target::DlssNrPassIntensity(_) => Some("1.0"),
+            Target::DlssNrLocalTone | Target::DlssNrPassLocalTone(_) => Some("0.0"),
+            Target::DlssNrLocalStructure | Target::DlssNrPassLocalStructure(_) => Some("0.8"),
+            Target::DlssNrAutoMask | Target::DlssNrPassAutoMask(_) => Some("on"),
+            Target::DlssNrSkinStructure | Target::DlssNrPassSkinStructure(_) => Some("0.5"),
             Target::DlssNrMaskBlend => Some("min"),
             Target::DlssNrPasses => Some("1x"),
             Target::DlssNrBlend => Some("mix"),
@@ -161,6 +179,7 @@ impl Target {
             Target::DlssNrSplit => Some("off"),
             Target::SkipIntro | Target::WindowTopmost => Some("off"),
             Target::BlockIme => Some("on"),
+            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
     }
 
@@ -168,7 +187,7 @@ impl Target {
     /// of the layer's own options).
     pub const fn in_block(self) -> bool {
         match self {
-            Target::Field { .. } | Target::OutputSize { .. } => true,
+            Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::StartupEnv { .. }
             | Target::UpscalerScale
             | Target::Reflex
@@ -191,12 +210,19 @@ impl Target {
             | Target::LensFlares
             | Target::DlssNr
             | Target::DlssNrPreset
+            | Target::DlssNrLayer
             | Target::DlssNrStyle
             | Target::DlssNrIntensity
             | Target::DlssNrLocalTone
             | Target::DlssNrLocalStructure
             | Target::DlssNrAutoMask
             | Target::DlssNrSkinStructure
+            | Target::DlssNrPassStyle(_)
+            | Target::DlssNrPassIntensity(_)
+            | Target::DlssNrPassLocalTone(_)
+            | Target::DlssNrPassLocalStructure(_)
+            | Target::DlssNrPassAutoMask(_)
+            | Target::DlssNrPassSkinStructure(_)
             | Target::DlssNrMaskBlend
             | Target::DlssNrPasses
             | Target::DlssNrBlend
@@ -207,8 +233,10 @@ impl Target {
             | Target::SkipIntro
             | Target::WindowTopmost
             | Target::BlockIme
-            | Target::Language => false,
-            Target::RecordingWorkers => false,
+            | Target::Language
+            | Target::RecordingWorkers
+            | Target::CrowdDensity
+            | Target::TrafficDensity => false,
         }
     }
 }
@@ -302,6 +330,32 @@ const fn c(text: &'static str, value: f64) -> Choice {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+const DRAW_SCALE: &[Choice] = &[
+    c("20%", 0.20),
+    c("30%", 0.30),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("60%", 0.60),
+    c("70%", 0.70),
+    c("80%", 0.80),
+    c("90%", 0.90),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+];
+const DENSITY_SCALE: &[Choice] = &[
+    c("0%", 0.0),
+    c("10%", 0.10),
+    c("25%", 0.25),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("65%", 0.65),
+    c("75%", 0.75),
+    c("85%", 0.85),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[
@@ -447,6 +501,7 @@ pub const SETTINGS: &[Setting] = &[
             c("3840x2160", size(3840, 2160)),
             c("5120x1440", size(5120, 1440)),
             c("3440x1440", size(3440, 1440)),
+            c("3840x1200", size(3840, 1200)),
             c("2560x1440", size(2560, 1440)),
             c("1920x1080", size(1920, 1080)),
             c("1664x936", size(1664, 936)),
@@ -610,7 +665,9 @@ pub const SETTINGS: &[Setting] = &[
         about: "The picture as HDR10 on a display Windows has in HDR mode; the title then makes its own HDR picture. Off is the SDR picture.",
         target: Target::HdrOutput,
         choices: SWITCH,
-        when: When::Start("the display is told to the title, and the swap chain's colour space chosen, once at start"),
+        when: When::Start(
+            "the display is told to the title, and the swap chain's colour space chosen, once at start",
+        ),
         env: Some("LARP_HDR"),
     },
     Setting {
@@ -712,6 +769,36 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_TEXTURE_DETAIL"),
     },
     Setting {
+        key: "draw_scale",
+        page: Page::Picture,
+        label: "Draw distance scale",
+        about: "Scales object and grass detail distances and raises small-object culling below 100% to cut CPU draw calls live. Default 100% leaves the title's distances unchanged.",
+        target: Target::DrawScale,
+        choices: DRAW_SCALE,
+        when: When::Now,
+        env: Some("LARP_DRAW_SCALE"),
+    },
+    Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Crowd density",
+        about: "Scales ambient pedestrian and scenario spawn density live (0% to 150%) to cut CPU AI and draw load. Default 100% leaves ambient crowds unchanged. Game build 1.0.2.1 only.",
+        target: Target::CrowdDensity,
+        choices: DENSITY_SCALE,
+        when: When::Now,
+        env: Some("LARP_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic density",
+        about: "Scales road and parked vehicle spawn density live (0% to 150%) to cut CPU simulation and draw load. Default 100% leaves traffic unchanged. Game build 1.0.2.1 only.",
+        target: Target::TrafficDensity,
+        choices: DENSITY_SCALE,
+        when: When::Now,
+        env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
         key: "nvapi_cvv",
         page: Page::Picture,
         label: "NVAPI CPU-Visible VRAM (CVV)",
@@ -742,10 +829,20 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "dlss_nr_passes",
+        page: Page::Picture,
+        label: "DLSS 5 passes",
+        about: "Sequential NR passes per real frame (1–3). Raising the count reveals another layer section below with its own knobs. 1x recommended.",
+        target: Target::DlssNrPasses,
+        choices: &[c("1x", 1.0), c("2x", 2.0), c("3x", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "dlss_nr_style",
         page: Page::Picture,
-        label: "DLSS 5 style",
-        about: "Appearance model: standard, natural, or cinematic.",
+        label: "Layer 1 style",
+        about: "Pass 1 appearance model: standard, natural, or cinematic.",
         target: Target::DlssNrStyle,
         choices: &[c("standard", 0.0), c("natural", 1.0), c("cinematic", 2.0)],
         when: When::Now,
@@ -754,8 +851,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "dlss_nr_intensity",
         page: Page::Picture,
-        label: "DLSS 5 intensity",
-        about: "Overall neural rendering strength (0.0 to 2.0).",
+        label: "Layer 1 intensity",
+        about: "Pass 1 neural rendering strength (0.0 to 2.0).",
         target: Target::DlssNrIntensity,
         choices: &[
             c("0.0", 0.0),
@@ -771,8 +868,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "dlss_nr_local_tone",
         page: Page::Picture,
-        label: "DLSS 5 local tone",
-        about: "Local tone mapping strength (default 0.0 keeps the title's grade).",
+        label: "Layer 1 local tone",
+        about: "Pass 1 local tone mapping (default 0.0 keeps the title's grade).",
         target: Target::DlssNrLocalTone,
         choices: &[
             c("0.0", 0.0),
@@ -787,8 +884,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "dlss_nr_local_structure",
         page: Page::Picture,
-        label: "DLSS 5 local structure",
-        about: "High-frequency surface detail strength (default 0.8).",
+        label: "Layer 1 local structure",
+        about: "Pass 1 high-frequency surface detail (default 0.8).",
         target: Target::DlssNrLocalStructure,
         choices: &[
             c("0.0", 0.0),
@@ -803,8 +900,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "dlss_nr_auto_mask",
         page: Page::Picture,
-        label: "DLSS 5 character mask",
-        about: "Character/skin auto-mask to limit face over-sharpening.",
+        label: "Layer 1 character mask",
+        about: "Pass 1 character/skin auto-mask to limit face over-sharpening.",
         target: Target::DlssNrAutoMask,
         choices: SWITCH,
         when: When::Now,
@@ -813,9 +910,177 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "dlss_nr_skin_structure",
         page: Page::Picture,
-        label: "DLSS 5 skin structure",
-        about: "Skin detail when character mask is on (follow = match local structure).",
+        label: "Layer 1 skin structure",
+        about: "Pass 1 skin detail when character mask is on (follow = match local structure).",
         target: Target::DlssNrSkinStructure,
+        choices: &[
+            c("follow", -1.0),
+            c("0.0", 0.0),
+            c("0.5", 0.5),
+            c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l2_style",
+        page: Page::Picture,
+        label: "Layer 2 style",
+        about: "Pass 2 appearance (shown when DLSS 5 passes ≥ 2x).",
+        target: Target::DlssNrPassStyle(1),
+        choices: &[c("standard", 0.0), c("natural", 1.0), c("cinematic", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l2_intensity",
+        page: Page::Picture,
+        label: "Layer 2 intensity",
+        about: "Pass 2 strength (shown when passes ≥ 2x).",
+        target: Target::DlssNrPassIntensity(1),
+        choices: &[
+            c("0.0", 0.0),
+            c("0.5", 0.5),
+            c("0.8", 0.8),
+            c("1.0", 1.0),
+            c("1.5", 1.5),
+            c("2.0", 2.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l2_local_tone",
+        page: Page::Picture,
+        label: "Layer 2 local tone",
+        about: "Pass 2 local tone (shown when passes ≥ 2x).",
+        target: Target::DlssNrPassLocalTone(1),
+        choices: &[
+            c("0.0", 0.0),
+            c("0.3", 0.3),
+            c("0.5", 0.5),
+            c("0.8", 0.8),
+            c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l2_local_structure",
+        page: Page::Picture,
+        label: "Layer 2 local structure",
+        about: "Pass 2 structure detail (shown when passes ≥ 2x).",
+        target: Target::DlssNrPassLocalStructure(1),
+        choices: &[
+            c("0.0", 0.0),
+            c("0.4", 0.4),
+            c("0.6", 0.6),
+            c("0.8", 0.8),
+            c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l2_auto_mask",
+        page: Page::Picture,
+        label: "Layer 2 character mask",
+        about: "Pass 2 auto-mask (shown when passes ≥ 2x).",
+        target: Target::DlssNrPassAutoMask(1),
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l2_skin_structure",
+        page: Page::Picture,
+        label: "Layer 2 skin structure",
+        about: "Pass 2 skin detail (shown when passes ≥ 2x).",
+        target: Target::DlssNrPassSkinStructure(1),
+        choices: &[
+            c("follow", -1.0),
+            c("0.0", 0.0),
+            c("0.5", 0.5),
+            c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l3_style",
+        page: Page::Picture,
+        label: "Layer 3 style",
+        about: "Pass 3 appearance (shown when DLSS 5 passes = 3x).",
+        target: Target::DlssNrPassStyle(2),
+        choices: &[c("standard", 0.0), c("natural", 1.0), c("cinematic", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l3_intensity",
+        page: Page::Picture,
+        label: "Layer 3 intensity",
+        about: "Pass 3 strength (shown when passes = 3x).",
+        target: Target::DlssNrPassIntensity(2),
+        choices: &[
+            c("0.0", 0.0),
+            c("0.5", 0.5),
+            c("0.8", 0.8),
+            c("1.0", 1.0),
+            c("1.5", 1.5),
+            c("2.0", 2.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l3_local_tone",
+        page: Page::Picture,
+        label: "Layer 3 local tone",
+        about: "Pass 3 local tone (shown when passes = 3x).",
+        target: Target::DlssNrPassLocalTone(2),
+        choices: &[
+            c("0.0", 0.0),
+            c("0.3", 0.3),
+            c("0.5", 0.5),
+            c("0.8", 0.8),
+            c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l3_local_structure",
+        page: Page::Picture,
+        label: "Layer 3 local structure",
+        about: "Pass 3 structure detail (shown when passes = 3x).",
+        target: Target::DlssNrPassLocalStructure(2),
+        choices: &[
+            c("0.0", 0.0),
+            c("0.4", 0.4),
+            c("0.6", 0.6),
+            c("0.8", 0.8),
+            c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l3_auto_mask",
+        page: Page::Picture,
+        label: "Layer 3 character mask",
+        about: "Pass 3 auto-mask (shown when passes = 3x).",
+        target: Target::DlssNrPassAutoMask(2),
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l3_skin_structure",
+        page: Page::Picture,
+        label: "Layer 3 skin structure",
+        about: "Pass 3 skin detail (shown when passes = 3x).",
+        target: Target::DlssNrPassSkinStructure(2),
         choices: &[
             c("follow", -1.0),
             c("0.0", 0.0),
@@ -829,19 +1094,19 @@ pub const SETTINGS: &[Setting] = &[
         key: "dlss_nr_mask_blend",
         page: Page::Picture,
         label: "DLSS 5 mask blend",
-        about: "How the auto mask blends: min, none, mean, or max.",
+        about: "How the auto mask blends across passes: min, none, mean, or max.",
         target: Target::DlssNrMaskBlend,
         choices: &[c("min", 2.0), c("none", 0.0), c("mean", 1.0), c("max", 3.0)],
         when: When::Now,
         env: None,
     },
     Setting {
-        key: "dlss_nr_passes",
+        key: "dlss_nr_layer",
         page: Page::Picture,
-        label: "DLSS 5 passes",
-        about: "Sequential DLSS 5 passes per real frame (1x recommended).",
-        target: Target::DlssNrPasses,
-        choices: &[c("1x", 1.0), c("2x", 2.0)],
+        label: "DLSS 5 edit layer",
+        about: "Legacy: which layer the old shared knobs edited. Prefer per-layer rows when passes > 1x.",
+        target: Target::DlssNrLayer,
+        choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0)],
         when: When::Now,
         env: None,
     },
@@ -2230,6 +2495,24 @@ mod renamed_tests {
                 .collect();
             let tail = tail.trim_matches('_');
             assert_eq!(s.key, format!("texture_distance_{tail}"), "{}", s.label);
+        }
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::SETTINGS;
+
+    #[test]
+    fn every_option_has_label_and_about_messages_in_the_catalogues() {
+        for s in SETTINGS {
+            for suffix in ["label", "about"] {
+                let key = format!("setting.{}.{suffix}", s.key);
+                assert!(
+                    larp_core::i18n::lookup(&key).is_some(),
+                    "{key} is missing from the English catalogue"
+                );
+            }
         }
     }
 }

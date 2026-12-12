@@ -21,8 +21,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE,
-    D3D12_RESOURCE_STATE_COPY_DEST, ID3D12Resource,
+    D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT, D3D12_RESOURCE_DESC,
+    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
+    ID3D12Resource,
 };
 use windows::core::Interface;
 
@@ -89,7 +90,9 @@ static HUD_NEXT_ID: AtomicU64 = AtomicU64::new(0);
 /// HUDLess. Four was too few once readers hold the `Arc` past Present —
 /// overwriting a still-tagged slot left FG sampling a stale / smeared colour
 /// under small scene motion (blur that would not clear until a hard look).
-const HUDLESS_SLOTS: usize = 12;
+/// In-flight MFG + late presents can still hold several Arcs; 12 exhausted under
+/// 4x–6x and left HUDLess untagged → hair/light flash. Keep headroom.
+const HUDLESS_SLOTS: usize = 16;
 
 /// The textures the copies go to in turn (a present reads one while later
 /// lists may already be recorded), with their size and format.
@@ -282,7 +285,8 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<Arc<ID3D12Resourc
         let mut ours = desc;
         ours.Format = format;
         ours.Flags = D3D12_RESOURCE_FLAG_NONE;
-        ours.Alignment = 0;
+        // 64 KiB: Streamline may clone HUDLess with RT flags (SL #27 / 4 KiB).
+        ours.Alignment = u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
         // Grow on demand up to HUDLESS_SLOTS — allocating all twelve full-res
         // copies up front burned hundreds of MiB and contended the heap.
         *slot = Some(HudlessTextures {
@@ -340,15 +344,17 @@ pub(crate) fn submitted(id: u64) {
     }
 }
 
-/// At a present of host texture `shown`: it is one the title presents
-/// ([`SHOWN`]), and the first copy of it submitted since its last present,
-/// if any, is the frame's colour without the interface. Called for every
-/// present, frame generation or not: a copy is never left for a later
-/// frame's present to take.
-pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
-    presented_for_xefg(shown).map(|texture| texture.as_ref().clone())
+/// Drop all HUDLess pool textures and pending/submitted copies.
+///
+/// Call before an FG swap-chain remake so 4K colour copies are not stacked
+/// on the new proxy chain (peak VRAM → ResizeBuffers / LLVM OOM).
+pub(crate) fn release_pool() {
+    lock(&HUD_PENDING).clear();
+    lock(&HUD_SUBMITTED).clear();
+    *lock(&HUD_TEXTURES) = None;
 }
 
+/// At a present of host texture `shown`: it is one the title presents
 /// Copy the swap-chain back buffer as it stands (scene only) into a HUDLess
 /// slot for Streamline. Used when the title's pre-UI capture is missing, or
 /// when UI planes / the F9 overlay will be drawn onto `back` before Present:

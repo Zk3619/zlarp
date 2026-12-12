@@ -2,6 +2,7 @@ use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
@@ -31,10 +32,14 @@ pub fn game_base() -> u64 {
 }
 
 type Job = Box<dyn FnOnce() + Send>;
-static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+const MAX_QUEUED_JOBS: usize = 1024;
+const MAX_JOBS_PER_TICK: usize = 8;
+static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 
-type Affine = (u64, fn() -> bool, Box<dyn FnOnce(u64) + Send>);
-static AFFINE: Mutex<Vec<Affine>> = Mutex::new(Vec::new());
+type Affine = (u64, u64, fn() -> bool, Box<dyn FnOnce(u64) + Send>);
+#[allow(clippy::type_complexity)]
+static AFFINE: Mutex<VecDeque<Affine>> = Mutex::new(VecDeque::new());
+static NEXT_AFFINE_ID: AtomicU64 = AtomicU64::new(1);
 static AT: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -68,7 +73,7 @@ fn scan(base: u64) -> HashMap<u64, u64> {
     let Some(table) = crate::mem::read_bytes(base + u64::from(pd), size as usize) else {
         return ids;
     };
-    for e in table.chunks_exact(12) {
+    for e in table.as_chunks::<12>().0 {
         let (b, end) = (
             base + u64::from(u32::from_le_bytes(e[0..4].try_into().unwrap())),
             base + u64::from(u32::from_le_bytes(e[4..8].try_into().unwrap())),
@@ -127,7 +132,7 @@ extern "system" fn on_tick() {
             if elected() {
                 let jobs = QUEUE
                     .try_lock()
-                    .map(|mut q| std::mem::take(&mut *q))
+                    .map(|mut q| take_jobs(&mut q, MAX_JOBS_PER_TICK))
                     .unwrap_or_default();
                 for j in jobs {
                     j();
@@ -147,7 +152,10 @@ extern "system" fn on_tick() {
 }
 
 fn run_affine() {
-    let mine: Vec<Affine> = {
+    // Affine entries are (job_id, target_thread, want, job). Match on target_thread
+    // (field 1), never job_id (field 0) — otherwise call_in never runs.
+    #[allow(clippy::type_complexity)]
+    let mine: Vec<(u64, Box<dyn FnOnce(u64) + Send>)> = {
         let Ok(mut q) = AFFINE.try_lock() else { return };
         if q.is_empty() {
             return;
@@ -155,15 +163,58 @@ fn run_affine() {
         let Some(id) = native(GET_ID_OF_THIS_THREAD, &[]).map(|r| r[0] as u32 as u64) else {
             return;
         };
-        let all = std::mem::take(&mut *q);
-        let (mine, rest): (Vec<_>, Vec<_>) = all
-            .into_iter()
-            .partition(|(t, want, _)| *t == id || (*t == 0 && want()));
-        *q = rest;
-        mine.into_iter().map(|(_, w, j)| (id, w, j)).collect()
+        let mut mine = Vec::with_capacity(MAX_JOBS_PER_TICK);
+        let mut index = 0;
+        while index < q.len() && mine.len() < MAX_JOBS_PER_TICK {
+            let (_, thread, want, _) = &q[index];
+            if *thread == id || (*thread == 0 && want()) {
+                let (_, _, _, job) = q.remove(index).expect("index checked against queue length");
+                mine.push((id, job));
+            } else {
+                index += 1;
+            }
+        }
+        mine
     };
-    for (id, _, j) in mine {
+    for (id, j) in mine {
         j(id);
+    }
+}
+
+fn take_jobs<T>(queue: &mut VecDeque<T>, limit: usize) -> Vec<T> {
+    let count = queue.len().min(limit);
+    queue.drain(..count).collect()
+}
+
+/// `(job_id, target_thread, want)` — `want` runs only when `target_thread == 0`.
+fn affine_ready(job_id: u64, target_thread: u64, want: bool, current_thread: u64) -> bool {
+    let _ = job_id;
+    target_thread == current_thread || (target_thread == 0 && want)
+}
+
+#[allow(clippy::items_after_test_module)]
+#[cfg(test)]
+mod queue_tests {
+    use super::{affine_ready, take_jobs};
+    use std::collections::VecDeque;
+
+    #[test]
+    fn per_tick_limit_preserves_fifo_backlog() {
+        let mut queue = VecDeque::from([1, 2, 3, 4]);
+        assert_eq!(take_jobs(&mut queue, 2), [1, 2]);
+        assert_eq!(queue, VecDeque::from([3, 4]));
+        assert_eq!(take_jobs(&mut queue, 8), [3, 4]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn affine_matches_target_thread_not_job_id() {
+        // A naive `(job_id, _, want, _)` destructure would compare job_id to the
+        // script thread id and never run any call_in work.
+        assert!(!affine_ready(7, 0, false, 42));
+        assert!(affine_ready(7, 0, true, 42));
+        assert!(affine_ready(7, 42, false, 42));
+        assert!(!affine_ready(42, 7, true, 42));
     }
 }
 
@@ -177,19 +228,29 @@ pub fn call_in<R: Send + 'static>(
         return None;
     }
     let (tx, rx) = mpsc::channel();
-    AFFINE.lock().unwrap().push((
-        thread,
-        want,
-        Box::new(move |id| {
-            let _ = tx.send((f(), id));
-        }),
-    ));
+    let id = NEXT_AFFINE_ID.fetch_add(1, Ordering::Relaxed);
+    // Drop the queue lock before waiting — the script tick needs AFFINE to run jobs.
+    {
+        let Ok(mut queue) = AFFINE.lock() else {
+            return None;
+        };
+        if !OPEN.load(Ordering::Acquire) || queue.len() >= MAX_QUEUED_JOBS {
+            return None;
+        }
+        queue.push_back((
+            id,
+            thread,
+            want,
+            Box::new(move |id| {
+                let _ = tx.send((f(), id));
+            }),
+        ));
+    }
     let r = rx.recv_timeout(wait).ok();
-    if r.is_none() {
-        AFFINE
-            .lock()
-            .unwrap()
-            .retain(|(t, w, _)| !(*t == thread && std::ptr::fn_addr_eq(*w, want)));
+    if r.is_none()
+        && let Ok(mut queue) = AFFINE.lock()
+    {
+        queue.retain(|(queued_id, _, _, _)| *queued_id != id);
     }
     r
 }
@@ -275,14 +336,33 @@ pub fn remove() {
 }
 
 pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
-    if !OPEN.load(Ordering::SeqCst) {
+    try_call_async(f)?.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+/// Queue work for the script thread without making the caller wait for a game
+/// tick. The returned receiver can be polled from a worker or UI loop.
+pub fn try_call_async<R: Send + 'static>(
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Option<mpsc::Receiver<R>> {
+    if !OPEN.load(Ordering::Acquire) {
         return None;
     }
     let (tx, rx) = mpsc::channel();
-    QUEUE.lock().unwrap().push(Box::new(move || {
+    // Blocking lock for enqueue (WorldSmith-style). Script ticks use try_lock so
+    // they never deadlock against a waiting caller.
+    let Ok(mut queue) = QUEUE.lock() else {
+        return None;
+    };
+    if !OPEN.load(Ordering::Acquire) {
+        return None;
+    }
+    if queue.len() >= MAX_QUEUED_JOBS {
+        return None;
+    }
+    queue.push_back(Box::new(move || {
         let _ = tx.send(f());
     }));
-    rx.recv_timeout(Duration::from_secs(5)).ok()
+    Some(rx)
 }
 
 pub fn has_native(id: u64) -> bool {

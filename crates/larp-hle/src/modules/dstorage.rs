@@ -231,14 +231,21 @@ extern "system" fn create_queue(
     )
 }
 
+/// Staging override in MiB, clamped to the documented 16..512 (`None`
+/// leaves the title's requested size). Parse as `u128` so a value past
+/// `u64` clamps like a valid-huge one instead of falling through.
+fn staging_mb(value: Option<&str>) -> Option<u64> {
+    let mb = value?.trim().parse::<u128>().ok()?;
+    Some(mb.clamp(16, 512) as u64)
+}
+
 fn staging_override() -> Option<u64> {
     static BYTES: OnceLock<Option<u64>> = OnceLock::new();
     *BYTES.get_or_init(|| {
-        std::env::var("LARP_DSTORAGE_STAGING_MB")
+        let value = std::env::var("LARP_DSTORAGE_STAGING_MB")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_STAGING_MB"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|mb| mb.clamp(16, 512) << 20)
+            .ok();
+        staging_mb(value.as_deref()).map(|mb| mb << 20)
     })
 }
 
@@ -1853,6 +1860,29 @@ mod queue_tests {
         assert_eq!(size(ZLIB), 8 << 20);
         assert_eq!(size(ZLIB | 2), STAGING);
         assert_eq!(size(MEMORY_SOURCE | ZLIB | 2), 24 << 20);
+    }
+
+    #[test]
+    fn staging_mb_is_clamped_to_the_documented_range() {
+        assert_eq!(staging_mb(Some("16")), Some(16));
+        assert_eq!(staging_mb(Some("512")), Some(512));
+        assert_eq!(staging_mb(Some("15")), Some(16));
+        assert_eq!(staging_mb(Some("513")), Some(512));
+        assert_eq!(staging_mb(Some(" 100 ")), Some(100));
+    }
+
+    #[test]
+    fn a_staging_size_past_u64_clamps_like_a_valid_huge_one() {
+        assert_eq!(staging_mb(Some("18446744073709551615")), Some(512));
+        assert_eq!(staging_mb(Some("18446744073709551616")), Some(512));
+        assert_eq!(
+            staging_mb(Some("340282366920938463463374607431768211455")),
+            Some(512)
+        );
+        assert_eq!(staging_mb(Some("abc")), None);
+        assert_eq!(staging_mb(Some("-5")), None);
+        assert_eq!(staging_mb(Some("")), None);
+        assert_eq!(staging_mb(None), None);
     }
 
     fn queue_for_test() -> *mut Instance<Queue> {

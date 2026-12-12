@@ -516,6 +516,16 @@ fn note_fg_tools() {
     larp_hle::mfg::set_external_tool_note(plan.note.map(|n| (n.key, n.args)));
 }
 
+/// Whether `path` lives under the system directory `system`. An empty
+/// `system` (e.g. `GetSystemDirectoryW` failed) is unknown, so nothing
+/// is classified as a system path.
+fn is_system_path(path: &str, system: &str) -> bool {
+    !system.is_empty()
+        && path
+            .to_ascii_lowercase()
+            .starts_with(&system.to_ascii_lowercase())
+}
+
 /// Loads (or finds) `winmm.dll` and says which one it is: the proxy beside
 /// `larp.exe`, loaded by its full path, or Windows' own. A library loaded
 /// earlier (NVIDIA's, for one) may already have pulled the proxy in.
@@ -564,8 +574,8 @@ fn load_winmm(host_name: Option<&str>) {
     let mut system = [0u16; 260];
     // SAFETY: our own buffer and its length.
     let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
-    let system = String::from_utf16_lossy(&system[..n as usize]).to_ascii_lowercase();
-    let is_system = path.to_ascii_lowercase().starts_with(&system);
+    let system = String::from_utf16_lossy(&system[..n as usize]);
+    let is_system = is_system_path(&path, &system);
     let kind = if is_system {
         "Windows' own"
     } else {
@@ -786,6 +796,28 @@ mod load_folders_tests {
 }
 
 #[cfg(test)]
+mod system_path_tests {
+    use super::is_system_path;
+
+    #[test]
+    fn is_system_path_classifies_the_system_dir_and_rejects_other_paths() {
+        assert!(is_system_path(
+            r"c:\windows\system32\winmm.dll",
+            r"c:\windows\system32"
+        ));
+        assert!(!is_system_path(
+            r"c:\games\larp\bin\winmm.dll",
+            r"c:\windows\system32"
+        ));
+    }
+
+    #[test]
+    fn an_empty_system_directory_classifies_nothing_as_a_system_path() {
+        assert!(!is_system_path(r"c:\games\larp\bin\winmm.dll", ""));
+    }
+}
+
+#[cfg(test)]
 mod fg_choice_tests {
     #[test]
     fn builtin_selection_preserves_explicit_dll_and_gpu_safety() {
@@ -836,6 +868,7 @@ mod fg_choice_tests {
     }
     use super::*;
 
+    #[cfg(test)]
     const LEFT: FgChoice = FgChoice {
         streamline: false,
         warn: None,
@@ -948,6 +981,7 @@ mod fg_choice_tests {
         assert_eq!(picked, 1);
     }
 
+    #[cfg(test)]
     fn missed(file: &'static str, searched: &[&str]) -> larp_hle::slfg::MissingFile {
         larp_hle::slfg::MissingFile {
             file,

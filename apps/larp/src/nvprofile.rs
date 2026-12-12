@@ -497,8 +497,31 @@ fn describe(value: Option<u32>) -> String {
 pub fn status(extra: &[String]) -> Result<()> {
     let names = status_names(&own_path()?, extra)?;
     let drs = Drs::open()?;
-    for exe in names {
-        drs.report_heap(&exe, None)?;
+    report_each(
+        &names,
+        |exe| drs.report_heap(exe, None).map(drop),
+        |row| println!("{row}"),
+    )
+}
+
+/// Runs `report` for every exe of `larp nv-profile --status`. A query that
+/// fails for one exe becomes that exe's row and the loop continues, so one
+/// refused answer does not hide later exes. The command still fails if any
+/// query failed.
+fn report_each(
+    exes: &[String],
+    mut report: impl FnMut(&str) -> Result<()>,
+    mut emit: impl FnMut(&str),
+) -> Result<()> {
+    let mut failed = 0usize;
+    for exe in exes {
+        if let Err(problem) = report(exe) {
+            failed += 1;
+            emit(&format!("{exe}: could not be read ({problem})"));
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} of {} profile queries failed", exes.len());
     }
     Ok(())
 }
@@ -649,6 +672,48 @@ mod tests {
         assert_eq!(found.unwrap().name, path);
         assert!(!can_install);
         assert!(effective_application(path, |_| bail!("effective lookup failed")).is_err());
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn status_reads_every_exe_when_all_queries_succeed() {
+        let (mut queried, mut emitted) = (Vec::new(), Vec::<String>::new());
+        report_each(
+            &names(&["larp.exe", "other.exe"]),
+            |exe| {
+                queried.push(exe.to_string());
+                Ok(())
+            },
+            |row| emitted.push(row.to_string()),
+        )
+        .unwrap();
+        assert_eq!(queried, ["larp.exe", "other.exe"]);
+        assert!(emitted.is_empty(), "{emitted:?}");
+    }
+
+    #[test]
+    fn a_failed_query_is_reported_and_the_exes_after_it_are_still_read() {
+        let (mut queried, mut emitted) = (Vec::new(), Vec::<String>::new());
+        let err = report_each(
+            &names(&["a.exe", "b.exe", "c.exe"]),
+            |exe| {
+                queried.push(exe.to_string());
+                if exe == "b.exe" {
+                    bail!("driver refused")
+                } else {
+                    Ok(())
+                }
+            },
+            |row| emitted.push(row.to_string()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(queried, ["a.exe", "b.exe", "c.exe"]);
+        assert_eq!(emitted, ["b.exe: could not be read (driver refused)"]);
+        assert!(err.contains("1 of 3"), "{err}");
     }
 
     #[test]

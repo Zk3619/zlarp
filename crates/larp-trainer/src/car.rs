@@ -94,7 +94,11 @@ pub fn hazards() -> String {
     }) {
         Some(()) => {
             HAZARDS.store(on, Ordering::Relaxed);
-            format!("hazard lights {}", if on { "on" } else { "off" })
+            format!(
+                "{} {}",
+                tr("hazard lights"),
+                tr(if on { "on" } else { "off" })
+            )
         }
         None => NO_CAR.into(),
     }

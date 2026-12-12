@@ -424,7 +424,10 @@ fn figures() -> Vec<Figure> {
     out.push(Figure::count("heaps of placed buffers released", released));
     // Last, so the figures before keep their places: the process's commit
     // (its private bytes), then the system's, to tell the two apart.
-    out.push(Figure::bytes("the process's commit", crate::host::private_bytes()));
+    out.push(Figure::bytes(
+        "the process's commit",
+        crate::host::private_bytes(),
+    ));
     if let Some((used, _)) = crate::host::system_commit() {
         out.push(Figure::bytes("the system's commit", used));
     }

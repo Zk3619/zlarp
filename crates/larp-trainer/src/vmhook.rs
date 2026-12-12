@@ -84,6 +84,7 @@ pub(crate) fn patch_with(
     unsafe { store_code(site, u64::from_le_bytes(b)) }
 }
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+#[allow(clippy::type_complexity)]
 static SEEN: Mutex<Option<HashMap<u64, (u64, [u64; 4], u64)>>> = Mutex::new(None);
 
 extern "system" fn on_call(obj: u64, vtable: u64) {
@@ -192,7 +193,7 @@ pub fn report(g: &Game, out: &std::path::Path) -> (usize, usize) {
     let empty = HashMap::new();
     let m = m.as_ref().unwrap_or(&empty);
     let mut v: Vec<_> = m.iter().collect();
-    v.sort_by(|a, b| b.1.2.cmp(&a.1.2));
+    v.sort_by_key(|b| std::cmp::Reverse(b.1.2));
     let rva = |x: u64| {
         let r = x.wrapping_sub(g.base);
         if r < u64::from(g.build.size_of_image) {

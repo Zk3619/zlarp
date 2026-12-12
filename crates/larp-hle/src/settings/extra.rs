@@ -472,6 +472,14 @@ fn default_of(o: &Start) -> usize {
     }
 }
 
+/// Whether an env value chooses a start option: blank / whitespace and
+/// non-text (`to_str` fails) choose nothing, matching `env::var` readers.
+pub fn env_chooses(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
 /// Whether what goes first (the environment, the command line) fixes the option.
 pub(super) fn fixed(i: usize) -> bool {
     let o = &STARTS[i];
@@ -485,7 +493,7 @@ pub(super) fn fixed(i: usize) -> bool {
             std::env::args().any(|a| a == first || a.starts_with(&format!("{first}=")))
         }
         Some(var) => {
-            std::env::var_os(var).is_some_and(|v| !v.is_empty())
+            env_chooses(std::env::var_os(var).as_deref())
                 && !SET_BY_MENU
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -766,6 +774,30 @@ mod tests {
                 seen.push(v);
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_variable_that_is_not_utf16_text_leaves_the_choice_to_the_menu() {
+        use std::os::windows::ffi::OsStringExt;
+        for wide in [
+            &[0x30, 0xD800][..],
+            &[0xD800][..],
+            &[0x70, 0x61, 0x64, 0xD800][..],
+        ] {
+            let value = std::ffi::OsString::from_wide(wide);
+            assert!(value.to_str().is_none(), "{wide:?} is not text");
+            assert!(!env_chooses(Some(&value)), "{wide:?}");
+        }
+    }
+
+    #[test]
+    fn blank_and_whitespace_env_values_choose_nothing() {
+        use std::ffi::OsStr;
+        assert!(!env_chooses(None));
+        assert!(!env_chooses(Some(OsStr::new(""))));
+        assert!(!env_chooses(Some(OsStr::new("   "))));
+        assert!(env_chooses(Some(OsStr::new("pad"))));
     }
 
     #[test]

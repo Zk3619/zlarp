@@ -485,7 +485,8 @@ fn env_values(s: &Setting) -> String {
         | Target::StartupEnv { .. }
         | Target::NvapiCvv
         | Target::DlssNr
-        | Target::DlssNrAutoMask => "on, off, 1, 0, true, false, yes, no".to_owned(),
+        | Target::DlssNrAutoMask
+        | Target::DlssNrPassAutoMask(_) => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::UpscalerScale => format!("{}, or a number from 0.33 to 1", choices()),
         Target::SkipIntro | Target::WindowTopmost | Target::BlockIme | Target::FirstPerson => {
             format!("{}, or 0 or 1", choices())
@@ -509,20 +510,40 @@ fn env_values(s: &Setting) -> String {
         Target::TextureDetail => format!("{}, or 0 to 2", choices()),
         Target::DlssNrPreset
         | Target::DlssNrStyle
+        | Target::DlssNrPassStyle(_)
         | Target::DlssNrMaskBlend
+        | Target::DlssNrLayer
         | Target::DlssNrPasses
         | Target::DlssNrBlend
         | Target::DlssNrDepth
         | Target::DlssNrMvec
         | Target::RecordingWorkers => choices(),
-        Target::DlssNrIntensity | Target::DlssNrLocalTone | Target::DlssNrLocalStructure => {
-            "a number from 0 to 2 or a percentage".to_owned()
-        }
+        Target::DlssNrIntensity
+        | Target::DlssNrLocalTone
+        | Target::DlssNrLocalStructure
+        | Target::DlssNrPassIntensity(_)
+        | Target::DlssNrPassLocalTone(_)
+        | Target::DlssNrPassLocalStructure(_) => "a number from 0 to 2 or a percentage".to_owned(),
         Target::DlssNrMix => "a number from 0 to 1 or a percentage".to_owned(),
         Target::DlssNrSplit => "off, or a number from 0 to 1 or a percentage".to_owned(),
-        Target::DlssNrSkinStructure => "follow, auto, or a number from 0 to 1".to_owned(),
+        Target::DlssNrSkinStructure | Target::DlssNrPassSkinStructure(_) => {
+            "follow, auto, or a number from 0 to 1".to_owned()
+        }
         Target::Language => format!("auto, system, {}", choices()),
+        Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => {
+            format!("{}, or a percentage / number in range", choices())
+        }
     }
+}
+
+fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
+    let t = text.trim();
+    let v = if let Some(pct) = t.strip_suffix('%') {
+        pct.trim().parse::<f64>().ok()? / 100.0
+    } else {
+        t.parse::<f64>().ok()?
+    };
+    (v.is_finite() && (min..=max).contains(&v)).then_some(v)
 }
 
 // Match each consumer's existing contract; weather also accepts false/no.
@@ -564,12 +585,37 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     {
         return None;
     }
+    env_with(s, var, &|name| std::env::var(name).ok())
+}
+
+/// [`env`] with variable text from `lookup` so tests can inject values.
+fn env_with(
+    s: &Setting,
+    var: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, f64)> {
     let text = if matches!(s.target, Target::OutputSize { .. }) {
-        ["LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE", var]
-            .into_iter()
-            .find_map(|name| std::env::var(name).ok())?
+        // First variable that is set and parseable; blank/invalid higher
+        // ones fall through so a valid `LARP_RESOLUTION` still counts.
+        for name in ["LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE", var] {
+            let Some(raw) = lookup(name) else {
+                continue;
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(value) = parse(s, trimmed).flatten().map(|pick| pick.value(s)) {
+                return Some((trimmed.to_owned(), value));
+            }
+            tracing::warn!(
+                "settings: {name}={trimmed} is not a value this option takes ({}), not used",
+                env_values(s)
+            );
+        }
+        return None;
     } else {
-        std::env::var(var).ok()?
+        lookup(var)?
     };
     let value = match s.target {
         Target::StartupEnv { default_on, .. } => Some(f64::from(u8::from(startup_env_on(
@@ -669,7 +715,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::LensFlares
         | Target::NvapiCvv
         | Target::DlssNr
-        | Target::DlssNrAutoMask => match text.trim().to_ascii_lowercase().as_str() {
+        | Target::DlssNrAutoMask
+        | Target::DlssNrPassAutoMask(_) => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
@@ -677,10 +724,15 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::DlssNrPreset => {
             larp_gpu::dlssnr::config::Preset::parse(&text).map(|p| p as u32 as f64)
         }
-        Target::DlssNrStyle => {
+        Target::DlssNrStyle | Target::DlssNrPassStyle(_) => {
             larp_gpu::dlssnr::config::Style::parse(&text).map(|s| s as u32 as f64)
         }
-        Target::DlssNrIntensity | Target::DlssNrLocalTone | Target::DlssNrLocalStructure => {
+        Target::DlssNrIntensity
+        | Target::DlssNrLocalTone
+        | Target::DlssNrLocalStructure
+        | Target::DlssNrPassIntensity(_)
+        | Target::DlssNrPassLocalTone(_)
+        | Target::DlssNrPassLocalStructure(_) => {
             let trimmed = text.trim();
             if let Some(pct) = trimmed.strip_suffix('%') {
                 pct.trim()
@@ -715,7 +767,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 trimmed.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0))
             }
         }
-        Target::DlssNrSkinStructure => {
+        Target::DlssNrSkinStructure | Target::DlssNrPassSkinStructure(_) => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("follow") || trimmed.eq_ignore_ascii_case("auto") {
                 Some(-1.0)
@@ -729,12 +781,19 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::DlssNrMaskBlend => {
             larp_gpu::dlssnr::config::MaskBlend::parse(&text).map(|m| m as u32 as f64)
         }
+        Target::DlssNrLayer => text
+            .trim()
+            .trim_start_matches(['L', 'l'])
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=3).contains(n))
+            .map(f64::from),
         Target::DlssNrPasses => text
             .trim()
             .trim_end_matches('x')
             .parse::<u32>()
             .ok()
-            .map(|n| n.clamp(1, 2) as f64),
+            .map(|n| n.clamp(1, 3) as f64),
         Target::DlssNrBlend => {
             larp_gpu::dlssnr::config::BlendMode::parse(&text).map(|m| m as u32 as f64)
         }
@@ -759,6 +818,20 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .iter()
             .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
             .map(|c| c.value),
+        Target::DrawScale => parse_scale_env(&text, 0.20, 1.50).or_else(|| {
+            s.choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+                .map(|c| c.value)
+        }),
+        Target::CrowdDensity | Target::TrafficDensity => {
+            parse_scale_env(&text, 0.0, 1.50).or_else(|| {
+                s.choices
+                    .iter()
+                    .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+                    .map(|c| c.value)
+            })
+        }
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -825,23 +898,73 @@ fn ours(target: Target, value: Option<f64>) {
         Target::DlssNrPreset => {
             larp_gpu::dlssnr::ask_preset(value.map_or(nr.preset as u32, |v| v as u32))
         }
+        Target::DlssNrLayer => {
+            larp_gpu::dlssnr::ask_edit_layer(value.map_or(nr.edit_layer + 1, |v| v as u32))
+        }
         Target::DlssNrStyle => {
-            larp_gpu::dlssnr::ask_style(value.map_or(nr.style as u32, |v| v as u32))
+            larp_gpu::dlssnr::ask_style_on(0, value.map_or(nr.layers[0].style as u32, |v| v as u32))
         }
-        Target::DlssNrIntensity => {
-            larp_gpu::dlssnr::ask_intensity(value.unwrap_or(f64::from(nr.intensity)))
+        Target::DlssNrIntensity => larp_gpu::dlssnr::ask_intensity_on(
+            0,
+            value.unwrap_or(f64::from(nr.layers[0].intensity)),
+        ),
+        Target::DlssNrLocalTone => larp_gpu::dlssnr::ask_local_tone_on(
+            0,
+            value.unwrap_or(f64::from(nr.layers[0].local_tone)),
+        ),
+        Target::DlssNrLocalStructure => larp_gpu::dlssnr::ask_local_structure_on(
+            0,
+            value.unwrap_or(f64::from(nr.layers[0].local_structure)),
+        ),
+        Target::DlssNrAutoMask => larp_gpu::dlssnr::ask_auto_mask_on(
+            0,
+            value.map_or(nr.layers[0].auto_mask, |v| v >= 0.5),
+        ),
+        Target::DlssNrSkinStructure => larp_gpu::dlssnr::ask_skin_structure_on(
+            0,
+            value.unwrap_or(f64::from(nr.layers[0].skin_structure)),
+        ),
+        Target::DlssNrPassStyle(layer) => {
+            let i = usize::from(layer).min(2);
+            larp_gpu::dlssnr::ask_style_on(
+                u32::from(layer),
+                value.map_or(nr.layers[i].style as u32, |v| v as u32),
+            )
         }
-        Target::DlssNrLocalTone => {
-            larp_gpu::dlssnr::ask_local_tone(value.unwrap_or(f64::from(nr.local_tone)))
+        Target::DlssNrPassIntensity(layer) => {
+            let i = usize::from(layer).min(2);
+            larp_gpu::dlssnr::ask_intensity_on(
+                u32::from(layer),
+                value.unwrap_or(f64::from(nr.layers[i].intensity)),
+            )
         }
-        Target::DlssNrLocalStructure => {
-            larp_gpu::dlssnr::ask_local_structure(value.unwrap_or(f64::from(nr.local_structure)))
+        Target::DlssNrPassLocalTone(layer) => {
+            let i = usize::from(layer).min(2);
+            larp_gpu::dlssnr::ask_local_tone_on(
+                u32::from(layer),
+                value.unwrap_or(f64::from(nr.layers[i].local_tone)),
+            )
         }
-        Target::DlssNrAutoMask => {
-            larp_gpu::dlssnr::ask_auto_mask(value.map_or(nr.auto_mask, |v| v >= 0.5))
+        Target::DlssNrPassLocalStructure(layer) => {
+            let i = usize::from(layer).min(2);
+            larp_gpu::dlssnr::ask_local_structure_on(
+                u32::from(layer),
+                value.unwrap_or(f64::from(nr.layers[i].local_structure)),
+            )
         }
-        Target::DlssNrSkinStructure => {
-            larp_gpu::dlssnr::ask_skin_structure(value.unwrap_or(f64::from(nr.skin_structure)))
+        Target::DlssNrPassAutoMask(layer) => {
+            let i = usize::from(layer).min(2);
+            larp_gpu::dlssnr::ask_auto_mask_on(
+                u32::from(layer),
+                value.map_or(nr.layers[i].auto_mask, |v| v >= 0.5),
+            )
+        }
+        Target::DlssNrPassSkinStructure(layer) => {
+            let i = usize::from(layer).min(2);
+            larp_gpu::dlssnr::ask_skin_structure_on(
+                u32::from(layer),
+                value.unwrap_or(f64::from(nr.layers[i].skin_structure)),
+            )
         }
         Target::DlssNrMaskBlend => {
             larp_gpu::dlssnr::ask_mask_blend(value.map_or(nr.mask_blend as u32, |v| v as u32))
@@ -875,7 +998,9 @@ fn ours(target: Target, value: Option<f64>) {
         }
         // Used by run startup when native worker pools are created.
         Target::RecordingWorkers | Target::StartupEnv { .. } => {}
-        Target::Field { .. } | Target::OutputSize { .. } => {}
+        Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
+        Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
 
@@ -943,12 +1068,19 @@ fn ours_status(target: Target) -> String {
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::DlssNr
         | Target::DlssNrPreset
+        | Target::DlssNrLayer
         | Target::DlssNrStyle
         | Target::DlssNrIntensity
         | Target::DlssNrLocalTone
         | Target::DlssNrLocalStructure
         | Target::DlssNrAutoMask
         | Target::DlssNrSkinStructure
+        | Target::DlssNrPassStyle(_)
+        | Target::DlssNrPassIntensity(_)
+        | Target::DlssNrPassLocalTone(_)
+        | Target::DlssNrPassLocalStructure(_)
+        | Target::DlssNrPassAutoMask(_)
+        | Target::DlssNrPassSkinStructure(_)
         | Target::DlssNrMaskBlend
         | Target::DlssNrPasses
         | Target::DlssNrBlend
@@ -956,6 +1088,8 @@ fn ours_status(target: Target) -> String {
         | Target::DlssNrDepth
         | Target::DlssNrMvec
         | Target::DlssNrSplit => larp_gpu::dlssnr::status(),
+        Target::CrowdDensity => crate::population::crowd_status(),
+        Target::TrafficDensity => crate::population::traffic_status(),
         Target::Language
         | Target::RecordingWorkers
         | Target::StartupEnv { .. }
@@ -970,6 +1104,7 @@ fn ours_status(target: Target) -> String {
         | Target::SkipIntro
         | Target::WindowTopmost
         | Target::BlockIme
+        | Target::DrawScale
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
     }
@@ -1736,12 +1871,19 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::LensFlares
             | Target::DlssNr
             | Target::DlssNrPreset
+            | Target::DlssNrLayer
             | Target::DlssNrStyle
             | Target::DlssNrIntensity
             | Target::DlssNrLocalTone
             | Target::DlssNrLocalStructure
             | Target::DlssNrAutoMask
             | Target::DlssNrSkinStructure
+            | Target::DlssNrPassStyle(_)
+            | Target::DlssNrPassIntensity(_)
+            | Target::DlssNrPassLocalTone(_)
+            | Target::DlssNrPassLocalStructure(_)
+            | Target::DlssNrPassAutoMask(_)
+            | Target::DlssNrPassSkinStructure(_)
             | Target::DlssNrMaskBlend
             | Target::DlssNrPasses
             | Target::DlssNrBlend
@@ -1753,7 +1895,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::WindowTopmost
             | Target::BlockIme
             | Target::Language
-            | Target::RecordingWorkers => None,
+            | Target::RecordingWorkers
+            | Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity => None,
         }
     }
 }
@@ -1798,12 +1943,19 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::LensFlares
             | Target::DlssNr
             | Target::DlssNrPreset
+            | Target::DlssNrLayer
             | Target::DlssNrStyle
             | Target::DlssNrIntensity
             | Target::DlssNrLocalTone
             | Target::DlssNrLocalStructure
             | Target::DlssNrAutoMask
             | Target::DlssNrSkinStructure
+            | Target::DlssNrPassStyle(_)
+            | Target::DlssNrPassIntensity(_)
+            | Target::DlssNrPassLocalTone(_)
+            | Target::DlssNrPassLocalStructure(_)
+            | Target::DlssNrPassAutoMask(_)
+            | Target::DlssNrPassSkinStructure(_)
             | Target::DlssNrMaskBlend
             | Target::DlssNrPasses
             | Target::DlssNrBlend
@@ -1815,8 +1967,75 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::SkipIntro
             | Target::WindowTopmost
             | Target::BlockIme
-            | Target::RecordingWorkers => {}
+            | Target::RecordingWorkers
+            | Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity => {}
         }
+    }
+}
+
+fn is_draw_scale_controlled(key: &str) -> bool {
+    // zlarp renamed `lod_scale` -> `object_detail_distance` in the settings table.
+    matches!(
+        key,
+        "lod_scale" | "object_detail_distance" | "grass_lod" | "small_cull_threshold"
+    )
+}
+
+fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
+    opts.iter()
+        .find(|o| o.def.target == Target::DrawScale)
+        .and_then(Opt::written)
+}
+
+/// Scales un-overridden draw-distance fields (`object_detail_distance` /
+/// `lod_scale`, `grass_lod`, and inverse `small_cull_threshold` for `< 1.0`)
+/// from their captured base `o.title`, or restores `o.title` when `scale` is `None`.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
+    for o in opts {
+        if !is_draw_scale_controlled(o.def.key) || o.written().is_some() {
+            continue;
+        }
+        let Some(base) = o.title else {
+            continue;
+        };
+        let val = match scale {
+            None => base,
+            Some(s) => match o.def.key {
+                "lod_scale" | "object_detail_distance" => {
+                    if base > 0.0 {
+                        (base * s).clamp(0.15, 4.0)
+                    } else {
+                        base
+                    }
+                }
+                "grass_lod" => {
+                    if base > 0.0 {
+                        (base * s).clamp(0.10, 4.0)
+                    } else {
+                        base
+                    }
+                }
+                "small_cull_threshold" => {
+                    if s < 1.0 {
+                        if base > 0.0 {
+                            (base / s).min(4.0)
+                        } else {
+                            ((1.0 - s) * 2.5).clamp(0.0, 4.0)
+                        }
+                    } else {
+                        base
+                    }
+                }
+                _ => base,
+            },
+        };
+        // SAFETY: `o.def.target` is a valid `Target::Field` within `BLOCK_SIZE` bytes of `block`.
+        unsafe { put(block, o.def.target, val) };
     }
 }
 
@@ -1832,6 +2051,7 @@ pub unsafe fn applying(block: *mut u8) {
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
+    let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
     for o in &mut s.opts {
         if o.def.key == "object_detail_distance" {
@@ -1860,8 +2080,12 @@ pub unsafe fn applying(block: *mut u8) {
             larp_core::pacing::set_settings_rate(effective.unwrap_or(was));
         }
         match effective {
-            None if first || o.def.key != "taa" => o.title = Some(was),
-            None => {}
+            None if first => o.title = Some(was),
+            None if o.def.key == "taa" => {}
+            None if draw_scale.is_some()
+                && is_draw_scale_controlled(o.def.key)
+                && o.title.is_some() => {}
+            None => o.title = Some(was),
             Some(v) => {
                 if first {
                     o.title = Some(was);
@@ -1882,6 +2106,13 @@ pub unsafe fn applying(block: *mut u8) {
                     );
                 }
             }
+        }
+    }
+    if let Some(scale) = draw_scale {
+        // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
+        unsafe { apply_draw_scale(block, &s.opts, Some(scale)) };
+        if first {
+            ours.push(format!("draw_scale {}%", (scale * 100.0).round() as u32));
         }
     }
     // SAFETY: the caller provides the writable title settings block.
@@ -2044,6 +2275,7 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    let mut recalc_draw_scale = false;
     for o in &mut s.opts {
         // A simultaneous ordinary settings transaction must not consume
         // the resolution reserved for the stopped render-frame boundary.
@@ -2054,14 +2286,25 @@ pub unsafe fn asking(manager: usize) {
             continue;
         };
         o.running = pick;
-        if o.def.target.in_block()
+        if o.def.target == Target::DrawScale {
+            recalc_draw_scale = true;
+            given.push(format!("draw_scale={}", o.text(pick)));
+        } else if o.def.target.in_block()
             && let Some(v) =
                 effective_block_value(o.def.key, pick.map(|i| i.value(o.def))).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
             given.push(format!("{}={}", o.def.key, o.number(v)));
+            if is_draw_scale_controlled(o.def.key) && pick.is_none() {
+                recalc_draw_scale = true;
+            }
         }
+    }
+    if recalc_draw_scale {
+        let scale = draw_scale_value(&s.opts);
+        // SAFETY: our copy, BLOCK_SIZE bytes.
+        unsafe { apply_draw_scale(block, &s.opts, scale) };
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
@@ -2622,6 +2865,75 @@ mod tests {
         unsafe { std::env::remove_var(var) };
 
         assert_eq!(got, None);
+    }
+
+    fn resolution_from_env(lookup: &[(&str, Option<&str>)]) -> Option<(String, f64)> {
+        let def = SETTINGS
+            .iter()
+            .find(|s| matches!(s.target, Target::OutputSize { .. }))
+            .expect("resolution setting exists");
+        let s = Setting {
+            env: Some("LARP_RESOLUTION"),
+            ..*def
+        };
+        env_with(&s, "LARP_RESOLUTION", &|name| {
+            lookup
+                .iter()
+                .find(|(n, _)| *n == name)
+                .and_then(|(_, v)| v.map(str::to_owned))
+        })
+    }
+
+    #[test]
+    fn output_size_env_keeps_its_precedence_for_valid_values() {
+        let at = |text: &str| {
+            resolution_from_env(&[("LARP_NATIVE_OUTPUT", Some(text))])
+                .expect("LARP_NATIVE_OUTPUT is used")
+                .1
+        };
+        assert_eq!(
+            resolution_from_env(&[
+                ("LARP_NATIVE_OUTPUT", Some("1280x720")),
+                ("LARP_NATIVE_SIZE", Some("2560x1440")),
+                ("LARP_RESOLUTION", Some("1080p")),
+            ]),
+            Some(("1280x720".to_owned(), at("1280x720")))
+        );
+        assert_eq!(
+            resolution_from_env(&[
+                ("LARP_NATIVE_SIZE", Some("2560x1440")),
+                ("LARP_RESOLUTION", Some("1080p")),
+            ]),
+            Some(("2560x1440".to_owned(), at("2560x1440")))
+        );
+        assert_eq!(
+            resolution_from_env(&[("LARP_RESOLUTION", Some("1080p"))]),
+            Some(("1080p".to_owned(), at("1080p")))
+        );
+    }
+
+    #[test]
+    fn output_size_env_falls_past_an_invalid_value() {
+        for blank in ["", "   "] {
+            assert_eq!(
+                resolution_from_env(&[
+                    ("LARP_NATIVE_OUTPUT", Some(blank)),
+                    ("LARP_RESOLUTION", Some("1080p")),
+                ]),
+                resolution_from_env(&[("LARP_RESOLUTION", Some("1080p"))])
+            );
+        }
+        assert_eq!(
+            resolution_from_env(&[
+                ("LARP_NATIVE_OUTPUT", Some("not-a-size")),
+                ("LARP_RESOLUTION", Some("1440p")),
+            ]),
+            resolution_from_env(&[("LARP_RESOLUTION", Some("1440p"))])
+        );
+        assert_eq!(
+            resolution_from_env(&[("LARP_RESOLUTION", Some("  1080p  "))]).map(|(t, _)| t),
+            Some("1080p".to_owned())
+        );
     }
 
     #[test]

@@ -157,9 +157,8 @@ impl Pending {
         if let Some(why) = left_out(&self.shaders) {
             tracing::info!(pipeline = %self.key, reason = why, "pipeline: left out");
             let _ = self.made.set(None);
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            std::sync::atomic::fence(Ordering::SeqCst);
+            notify_done();
             return;
         }
         let host = || match &self.base {
@@ -186,12 +185,15 @@ impl Pending {
         // additionally materializes every listed graphics pipeline.
         let compute = self.computes();
         let retention_allowed = !compute && keep_drawn_pipeline();
+        // Loading draw history for the first time can publish a commit pause.
+        let commit_low = drawn_residency().stopped.load(Ordering::Relaxed);
         let keep_drawn = self.retain && retention_allowed;
-        let keep_quad = keeps_quad_variant(self.base.is_some(), !retention_allowed);
-        let world = !compute
-            && kept_under_commit_guard(self.world.load(Ordering::Relaxed), !retention_allowed);
-        let keep_resident =
-            compute || keep_quad || keep_graphics_pipelines() || keep_drawn || world;
+        let keep_quad = keeps_quad_variant(self.base.is_some(), commit_low);
+        let world =
+            !compute && kept_under_commit_guard(self.world.load(Ordering::Relaxed), commit_low);
+        let always_keep = compute || keep_graphics_pipelines();
+        let guarded = keep_drawn || keep_quad || world;
+        let keep_resident = always_keep || kept_under_commit_guard(guarded, commit_low);
         let warming = self.needs_blob_only(keep_resident);
         // A pipeline made only for its blob, whose blob the warm manifest
         // names and is on disk, is passed over without being described
@@ -247,13 +249,22 @@ impl Pending {
             super::manifest::SKIPPED.fetch_add(1, Ordering::Relaxed);
         }
         let Some(made) = warmed else {
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            std::sync::atomic::fence(Ordering::SeqCst);
+            notify_done();
             return;
         };
-        if made.is_none() || !self.release_if_unasked(keep_resident) {
-            if world && made.is_some() {
+        // A worker or the progress thread can pause retention while the driver builds.
+        // A draw that asked meanwhile still wins under the queue lock in release_if_unasked.
+        let keep_finished = always_keep
+            || (made.is_some()
+                && retain_built_graphics(
+                    guarded,
+                    &GUARDED_BUILDS,
+                    &drawn_residency().stopped,
+                    refresh_drawn_commit_guard,
+                ));
+        if made.is_none() || !self.release_if_unasked(keep_finished) {
+            if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
             }
             let kept = if compute {
@@ -261,23 +272,17 @@ impl Pending {
             } else {
                 &KEPT_FOR_DRAWS
             };
-            let prev = kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
-            if (keep_drawn || keep_quad || world)
-                && made.is_some()
-                && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE)
-            {
-                refresh_drawn_commit_guard();
-            }
+            kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
             let _ = self.made.set(made);
+            // Full fence before reading `DONE_WAITERS` in `notify_done` so a waiter
+            // that increments `DONE_WAITERS` before re-checking `self.made.get()`
+            // can never miss a wakeup.
+            std::sync::atomic::fence(Ordering::SeqCst);
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
         }
-        {
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
-        }
+        notify_done();
         #[cfg(feature = "diagnostics")]
         if let Some((count, first, last)) = self
             .dropped
@@ -451,6 +456,9 @@ static KEEP_GRAPHICS_PIPELINES: OnceLock<bool> = OnceLock::new();
 // Preserve the bounded previous draw history, but stop automatically pinning
 // additional PSOs when system commit is low. This never evicts a live draw.
 const DRAWN_COMMIT_FLOOR: u64 = 4 << 30;
+/// Resume retention once headroom is back to 6 GiB (#2446 hysteresis): a reading
+/// near the 4 GiB floor must not switch the pause on and off every sample.
+const DRAWN_COMMIT_RESUME: u64 = 6 << 30;
 struct DrawnResidency {
     enabled: bool,
     stopped: std::sync::atomic::AtomicBool,
@@ -468,16 +476,45 @@ fn drawn_enabled(value: Option<&str>, preload: Option<&str>) -> bool {
     })
 }
 
+/// Whether drawn-pipeline retention stays paused after `headroom_bytes`, given
+/// whether it already was (`paused`): pauses below the floor, resumes only from
+/// [`DRAWN_COMMIT_RESUME`] up (#2446).
+fn drawn_commit_paused(paused: bool, headroom_bytes: u64) -> bool {
+    match paused {
+        true => headroom_bytes < DRAWN_COMMIT_RESUME,
+        false => headroom_bytes < DRAWN_COMMIT_FLOOR,
+    }
+}
+
 impl DrawnResidency {
     fn observe(&self, headroom: Option<u64>) {
-        // Unknown commit is conservative too: a cache optimization must not
-        // silently exhaust commit when the Windows query fails.
-        if headroom.is_none_or(|bytes| bytes < DRAWN_COMMIT_FLOOR)
-            && !self.stopped.swap(true, Ordering::Relaxed)
-        {
+        // Unknown commit is conservative: treat as below the floor so a cache
+        // optimization cannot silently exhaust commit when the query fails.
+        let Some(bytes) = headroom else {
+            if !self.stopped.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "pipelines: stopped retaining additional previously drawn graphics PSOs (commit unread)"
+                );
+            }
+            return;
+        };
+        let was = self.stopped.load(Ordering::Relaxed);
+        let paused = drawn_commit_paused(was, bytes);
+        if paused == was {
+            return;
+        }
+        self.stopped.store(paused, Ordering::Relaxed);
+        if paused {
             tracing::warn!(
-                ?headroom,
-                "pipelines: stopped retaining additional previously drawn graphics PSOs (commit guard)"
+                headroom_mib = bytes >> 20,
+                floor_mib = DRAWN_COMMIT_FLOOR >> 20,
+                resume_mib = DRAWN_COMMIT_RESUME >> 20,
+                "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline retention until it is back to 6 GiB"
+            );
+        } else {
+            tracing::info!(
+                headroom_mib = bytes >> 20,
+                "pipelines: drawn-pipeline retention resumed (Windows commit headroom back to 6 GiB or more)"
             );
         }
     }
@@ -506,6 +543,26 @@ fn drawn_residency() -> &'static DrawnResidency {
 }
 
 const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
+static GUARDED_BUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// Count only candidates subject to the commit guard. An ordinary draw on every
+/// stride boundary of the overall graphics counter used to suppress every sample (#4499).
+fn retain_built_graphics(
+    guarded: bool,
+    builds: &AtomicU64,
+    stopped: &std::sync::atomic::AtomicBool,
+    refresh: impl FnOnce(),
+) -> bool {
+    if !guarded || stopped.load(Ordering::Relaxed) {
+        return false;
+    }
+    let previous = builds.fetch_add(1, Ordering::Relaxed);
+    if previous % DRAWN_COMMIT_CHECK_STRIDE == DRAWN_COMMIT_CHECK_STRIDE - 1 {
+        refresh();
+    }
+    !stopped.load(Ordering::Relaxed)
+}
+
 fn refresh_drawn_commit_guard() {
     drawn_residency().sample();
 }
@@ -525,6 +582,7 @@ fn hold_normal_priority(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("normal"))
 }
 
+#[cfg(test)]
 fn worker_priority(
     holding: bool,
     normal: bool,
@@ -624,27 +682,180 @@ fn keep_graphics_pipelines() -> bool {
 struct SystemCommit {
     used: u64,
     limit: u64,
+    /// How much the page files can still grow ([`page_file_growth`]):
+    /// Windows extends a page file below its maximum on demand, so this is
+    /// commit the limit does not show yet (#2446).
+    growable: u64,
+}
+
+/// One page file: its size now, the most Windows may grow it to, and the
+/// free space on its volume (all bytes).
+#[derive(Clone, Copy, Debug)]
+struct PageFile {
+    size: u64,
+    most: u64,
+    volume_free: u64,
+}
+
+/// How much `files` can still grow: per file, its maximum less its size
+/// now, never more than its volume's free space (a volume shared by two
+/// files is counted once).
+fn growth_of(files: &[(PageFile, char)]) -> u64 {
+    let mut per_volume: Vec<(char, u64, u64)> = Vec::new();
+    for &(f, volume) in files {
+        let grows = f.most.saturating_sub(f.size);
+        match per_volume.iter_mut().find(|v| v.0 == volume) {
+            Some(v) => v.1 = v.1.saturating_add(grows),
+            None => per_volume.push((volume, grows, f.volume_free)),
+        }
+    }
+    per_volume.iter().fold(0u64, |sum, &(_, grows, free)| {
+        sum.saturating_add(grows.min(free))
+    })
+}
+
+/// The drive letter of a page file named as the system names it
+/// (`\??\C:\pagefile.sys`).
+fn page_file_volume(name: &str) -> Option<char> {
+    let path = name.strip_prefix("\\??\\").unwrap_or(name);
+    let mut chars = path.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => {
+            Some(letter.to_ascii_uppercase())
+        }
+        _ => None,
+    }
+}
+
+/// How much the system's page files can still grow (`SystemPageFileInformationEx`),
+/// capped by its volume's free space. 0 if it cannot be read: the safe side.
+fn page_file_growth() -> u64 {
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+    #[repr(C)]
+    struct PageFileInformationEx {
+        next_entry_offset: u32,
+        total_size: u32,
+        total_in_use: u32,
+        peak_usage: u32,
+        page_file_name: UnicodeString,
+        minimum_size: u32,
+        maximum_size: u32,
+    }
+    const SYSTEM_PAGE_FILE_INFORMATION_EX: u32 = 144;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQuerySystemInformation(
+            class: u32,
+            info: *mut std::ffi::c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            root: *const u16,
+            free_to_caller: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
+    }
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+    // SAFETY: a plain query into a local.
+    let page = unsafe {
+        let mut info: SYSTEM_INFO = std::mem::zeroed();
+        GetSystemInfo(&mut info);
+        u64::from(info.dwPageSize)
+    };
+    let mut buffer = vec![0u64; 512];
+    let mut returned = 0u32;
+    // SAFETY: the buffer and its byte length describe writable memory.
+    let status = unsafe {
+        NtQuerySystemInformation(
+            SYSTEM_PAGE_FILE_INFORMATION_EX,
+            buffer.as_mut_ptr().cast(),
+            (buffer.len() * 8) as u32,
+            &mut returned,
+        )
+    };
+    if status < 0 || returned == 0 || page == 0 {
+        return 0;
+    }
+    let bytes = (returned as usize).min(buffer.len() * 8);
+    let base = buffer.as_ptr().cast::<u8>();
+    let mut files = Vec::new();
+    let mut at = 0usize;
+    while at + size_of::<PageFileInformationEx>() <= bytes {
+        // SAFETY: an entry the system wrote inside the buffer, 8-aligned.
+        let entry = unsafe { &*base.add(at).cast::<PageFileInformationEx>() };
+        // SAFETY: the name the system points the entry at, `length` bytes.
+        let name = unsafe {
+            String::from_utf16_lossy(std::slice::from_raw_parts(
+                entry.page_file_name.buffer,
+                usize::from(entry.page_file_name.length) / 2,
+            ))
+        };
+        if let Some(volume) = page_file_volume(&name) {
+            let root: Vec<u16> = format!("{volume}:\\").encode_utf16().chain([0]).collect();
+            let mut free = 0u64;
+            // SAFETY: a NUL-terminated root and a local to write.
+            let known = unsafe {
+                GetDiskFreeSpaceExW(
+                    root.as_ptr(),
+                    &mut free,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            } != 0;
+            let file = PageFile {
+                size: u64::from(entry.total_size) * page,
+                most: u64::from(entry.maximum_size) * page,
+                volume_free: if known { free } else { 0 },
+            };
+            files.push((file, volume));
+        }
+        match entry.next_entry_offset {
+            0 => break,
+            next => at += next as usize,
+        }
+    }
+    growth_of(&files)
 }
 
 impl SystemCommit {
     fn sample() -> Option<Self> {
         let (used, limit) = crate::host::system_commit()?;
-        Some(Self { used, limit })
+        Some(Self {
+            used,
+            limit,
+            growable: page_file_growth(),
+        })
     }
 
+    /// The commit still to be had: up to the limit, and what the page files
+    /// can still grow (Windows grows them as commit nears the limit).
     fn headroom(&self) -> u64 {
-        self.limit.saturating_sub(self.used)
+        self.limit
+            .saturating_add(self.growable)
+            .saturating_sub(self.used)
     }
 
     fn report(&self, threshold: u64, phase: &str) {
         let used_mib = self.used >> 20;
         let limit_mib = self.limit >> 20;
+        let page_file_can_grow_mib = self.growable >> 20;
         let headroom_mib = self.headroom() >> 20;
         if self.headroom() < threshold {
             tracing::warn!(
                 phase,
                 used_mib,
                 limit_mib,
+                page_file_can_grow_mib,
                 headroom_mib,
                 warning_below_mib = threshold >> 20,
                 "resident graphics pipelines: Windows commit headroom is low. Close other apps, check the Windows page file, or disable pipeline retention and restart."
@@ -654,6 +865,7 @@ impl SystemCommit {
                 phase,
                 used_mib,
                 limit_mib,
+                page_file_can_grow_mib,
                 headroom_mib,
                 "resident graphics pipelines: Windows system commit"
             );
@@ -670,6 +882,30 @@ static RELEASED: AtomicU64 = AtomicU64::new(0);
 
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+/// Active waiters sleeping on [`DONE`], updated with `SeqCst` so
+/// [`notify_done`] skips locking [`DONE`] when 0 without losing a wakeup.
+static DONE_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+struct DoneWaiter;
+impl DoneWaiter {
+    fn enter() -> Self {
+        DONE_WAITERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for DoneWaiter {
+    fn drop(&mut self) {
+        DONE_WAITERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn notify_done() {
+    if DONE_WAITERS.load(Ordering::SeqCst) != 0 {
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        done.notify_all();
+    }
+}
 
 /// Waiting allowed per title frame, over all threads.
 const WAIT_BUDGET: Duration = Duration::from_millis(500);
@@ -948,6 +1184,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         // its maker under the same lock): it runs below normal, this thread
         // does not, so it is raised for as long as it makes it.
         boost_maker(p);
+        let _waiter = DoneWaiter::enter();
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
@@ -1320,6 +1557,7 @@ static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 /// ([`boost_on_pop`]).
 fn until_made(p: &Pending, left: Duration) {
     let started = Instant::now();
+    let _waiter = DoneWaiter::enter();
     let (lock, done) = &DONE;
     loop {
         boost_maker(p);
@@ -2269,6 +2507,9 @@ fn spawn_worker(number: usize, burst: Option<usize>) -> bool {
             hold_normal_priority(std::env::var("LARP_PIPELINE_HOLD_PRIORITY").ok().as_deref());
         let mut priority = None;
         loop {
+            if holding_input() || AT_PHASES.load(Ordering::Relaxed) {
+                wait_for_commit_headroom(number);
+            }
             let asked = Instant::now();
             let Some(p) = next(number, burst) else {
                 QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(number);
@@ -2302,6 +2543,88 @@ fn spawn_worker(number: usize, burst: Option<usize>) -> bool {
     } else {
         true
     }
+}
+
+/// Tightest of Windows virtual commit headroom (`ullAvailPageFile`) and
+/// physical free RAM (`ullAvailPhys`): monitoring both prevents high-core
+/// compile bursts from exhausting physical RAM while virtual commit still
+/// looks healthy.
+fn avail_memory_headroom() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    ok.then_some((m.ullAvailPageFile, m.ullAvailPhys))
+}
+
+/// The commit/physical RAM headroom under which bulk compilation is throttled
+/// to [`THROTTLED_WORKERS`].
+const COMMIT_LOW_BYTES: u64 = 2 << 30;
+/// The workers that keep compiling while memory headroom is low.
+const THROTTLED_WORKERS: usize = 2;
+
+/// How many of `max_threads` offline compile threads may compile at once with
+/// `commit_headroom` bytes left. Never none.
+#[cfg(test)]
+fn effective_compile_slots(max_threads: usize, commit_headroom: Option<u64>) -> usize {
+    let max = max_threads.max(1);
+    match commit_headroom {
+        Some(headroom) if headroom < COMMIT_LOW_BYTES => max.min(THROTTLED_WORKERS),
+        _ => max,
+    }
+}
+
+/// During bulk first-time pipeline compilation, cap extra workers
+/// (`worker >= 2`) if Windows commit headroom OR available physical RAM drops
+/// below 2 GiB until both recover above 3 GiB (or bulk compilation ends).
+fn wait_for_commit_headroom(worker: usize) {
+    const RESUME_BYTES: u64 = 3 << 30;
+    const SAMPLE_STRIDE: u64 = 8;
+
+    static CHECKS: AtomicU64 = AtomicU64::new(0);
+    static THROTTLED: AtomicBool = AtomicBool::new(false);
+    static WARNED: AtomicBool = AtomicBool::new(false);
+
+    if worker < THROTTLED_WORKERS {
+        return;
+    }
+    let already = THROTTLED.load(Ordering::Relaxed);
+    if !already
+        && !CHECKS
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(SAMPLE_STRIDE)
+    {
+        return;
+    }
+    let Some((mut commit, mut phys)) = avail_memory_headroom() else {
+        return;
+    };
+    if !already && commit >= COMMIT_LOW_BYTES && phys >= COMMIT_LOW_BYTES {
+        return;
+    }
+    THROTTLED.store(true, Ordering::Relaxed);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            avail_commit_mb = commit >> 20,
+            avail_phys_mb = phys >> 20,
+            "host pipeline workers: low Windows memory headroom; throttling bulk compile to 2 workers until memory drains"
+        );
+    }
+    while (commit < RESUME_BYTES || phys < RESUME_BYTES)
+        && (holding_input() || AT_PHASES.load(Ordering::Relaxed))
+    {
+        std::thread::sleep(Duration::from_millis(100));
+        match avail_memory_headroom() {
+            Some((c, p)) => {
+                commit = c;
+                phys = p;
+            }
+            None => break,
+        }
+    }
+    THROTTLED.store(false, Ordering::Relaxed);
 }
 
 /// Caps the automatically chosen worker count on small-RAM PCs: each worker
@@ -2863,10 +3186,13 @@ mod tests {
         assert!(!policy.stopped.load(Ordering::Relaxed));
         policy.observe(Some(DRAWN_COMMIT_FLOOR - 1));
         assert!(policy.stopped.load(Ordering::Relaxed));
-        policy.observe(Some(64 << 30));
+        // Between floor and resume: stay paused (hysteresis, #2446).
+        policy.observe(Some(DRAWN_COMMIT_FLOOR + (1 << 30)));
+        assert!(policy.stopped.load(Ordering::Relaxed));
+        policy.observe(Some(DRAWN_COMMIT_RESUME));
         assert!(
-            policy.stopped.load(Ordering::Relaxed),
-            "recovery must not oscillate residency"
+            !policy.stopped.load(Ordering::Relaxed),
+            "headroom at the resume floor must restart retention"
         );
         let unknown = DrawnResidency {
             enabled: true,
@@ -2875,6 +3201,39 @@ mod tests {
         };
         unknown.observe(None);
         assert!(unknown.stopped.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn drawn_commit_paused_uses_resume_hysteresis() {
+        assert!(!drawn_commit_paused(false, DRAWN_COMMIT_FLOOR));
+        assert!(drawn_commit_paused(false, DRAWN_COMMIT_FLOOR - 1));
+        assert!(drawn_commit_paused(true, DRAWN_COMMIT_RESUME - 1));
+        assert!(!drawn_commit_paused(true, DRAWN_COMMIT_RESUME));
+    }
+
+    #[test]
+    fn guarded_pipeline_completions_sample_even_with_interleaved_demand_and_honor_a_pause() {
+        let builds = AtomicU64::new(0);
+        let low = std::sync::atomic::AtomicBool::new(false);
+        for i in 1..=DRAWN_COMMIT_CHECK_STRIDE {
+            let keep =
+                retain_built_graphics(true, &builds, &low, || low.store(true, Ordering::Relaxed));
+            assert_eq!(keep, i < DRAWN_COMMIT_CHECK_STRIDE);
+            assert!(!retain_built_graphics(false, &builds, &low, || {
+                panic!("ordinary draw sampled")
+            }));
+        }
+        assert_eq!(builds.load(Ordering::Relaxed), DRAWN_COMMIT_CHECK_STRIDE);
+
+        let keep = retain_built_graphics(true, &builds, &low, || panic!("already paused"));
+        let unasked = Pending::new(Vec::new(), None);
+        unasked.queue_state.store(MAKING, Ordering::Relaxed);
+        unasked.asked.store(u64::MAX, Ordering::Relaxed);
+        assert!(unasked.release_if_unasked(keep));
+        let demanded = Pending::new(Vec::new(), None);
+        demanded.queue_state.store(MAKING, Ordering::Relaxed);
+        demanded.asked.store(1, Ordering::Relaxed);
+        assert!(!demanded.release_if_unasked(keep));
     }
 
     #[test]
@@ -3002,6 +3361,7 @@ mod tests {
         let commit = SystemCommit {
             used: 60 << 30,
             limit: 64 << 30,
+            growable: 0,
         };
         assert_eq!(commit.headroom(), 4 << 30);
         let over_limit = SystemCommit {
@@ -3009,6 +3369,103 @@ mod tests {
             ..commit
         };
         assert_eq!(over_limit.headroom(), 0);
+    }
+
+    #[test]
+    fn headroom_counts_what_the_page_file_can_still_grow() {
+        const GIB: u64 = 1 << 30;
+        let pf = PageFile {
+            size: 8 * GIB,
+            most: 24 * GIB,
+            volume_free: 500 * GIB,
+        };
+        let growable = growth_of(&[(pf, 'C')]);
+        assert_eq!(growable, 16 * GIB);
+        let commit = SystemCommit {
+            used: 37_387 << 20,
+            limit: 40_084 << 20,
+            growable,
+        };
+        assert!(commit.headroom() > 18 * GIB);
+        assert!(!drawn_commit_paused(false, commit.headroom()));
+
+        assert_eq!(
+            growth_of(&[(
+                PageFile {
+                    most: 8 * GIB,
+                    ..pf
+                },
+                'C'
+            )]),
+            0
+        );
+        assert_eq!(
+            growth_of(&[(
+                PageFile {
+                    volume_free: 3 * GIB,
+                    ..pf
+                },
+                'C'
+            )]),
+            3 * GIB
+        );
+        let d = PageFile {
+            size: GIB,
+            most: 5 * GIB,
+            volume_free: 2 * GIB,
+        };
+        assert_eq!(
+            growth_of(&[
+                (
+                    PageFile {
+                        volume_free: 10 * GIB,
+                        ..pf
+                    },
+                    'C'
+                ),
+                (d, 'C')
+            ]),
+            10 * GIB
+        );
+        assert_eq!(growth_of(&[(pf, 'C'), (d, 'D')]), 18 * GIB);
+        assert_eq!(growth_of(&[]), 0);
+    }
+
+    #[test]
+    fn page_file_names_give_their_drive() {
+        assert_eq!(page_file_volume("\\??\\C:\\pagefile.sys"), Some('C'));
+        assert_eq!(page_file_volume("d:\\pagefile.sys"), Some('D'));
+        assert_eq!(
+            page_file_volume("\\Device\\HarddiskVolume3\\pagefile.sys"),
+            None
+        );
+        assert_eq!(page_file_volume(""), None);
+    }
+
+    #[test]
+    fn the_page_file_query_reads_on_this_machine() {
+        let _ = page_file_growth();
+    }
+
+    #[test]
+    fn the_commit_pause_ends_once_headroom_is_back_above_the_band() {
+        const GIB: u64 = 1 << 30;
+        assert!(!drawn_commit_paused(false, 5 * GIB));
+        assert!(!drawn_commit_paused(false, 4 * GIB));
+        assert!(drawn_commit_paused(false, 4 * GIB - 1));
+        assert!(drawn_commit_paused(true, 2 * GIB));
+        assert!(drawn_commit_paused(true, 5 * GIB));
+        assert!(drawn_commit_paused(true, 6 * GIB - 1));
+        assert!(!drawn_commit_paused(true, 6 * GIB));
+        assert!(!drawn_commit_paused(true, 16 * GIB));
+
+        let mut paused = false;
+        let mut seen = Vec::new();
+        for headroom_mib in [9000u64, 2696, 3500, 5000, 7000, 7500, 4500, 3000] {
+            paused = drawn_commit_paused(paused, headroom_mib << 20);
+            seen.push(paused);
+        }
+        assert_eq!(seen, [false, true, true, true, false, false, false, true]);
     }
 
     #[test]
@@ -3133,6 +3590,17 @@ mod tests {
             assert!(Arc::ptr_eq(&p, &got));
             assert_eq!(p.queue_state.load(Ordering::Relaxed), MAKING);
         }
+    }
+
+    #[test]
+    fn effective_compile_slots_throttle_under_low_commit() {
+        assert_eq!(effective_compile_slots(8, None), 8);
+        assert_eq!(effective_compile_slots(8, Some(COMMIT_LOW_BYTES)), 8);
+        assert_eq!(
+            effective_compile_slots(8, Some(COMMIT_LOW_BYTES - 1)),
+            THROTTLED_WORKERS
+        );
+        assert_eq!(effective_compile_slots(1, Some(0)), 1);
     }
 
     #[test]

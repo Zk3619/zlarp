@@ -312,6 +312,7 @@ pub fn run(
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
+    crate::hooks::population(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
@@ -1120,7 +1121,11 @@ pub fn menu_choices(
             (v == "1").then_some("1")
         }),
         ("dlss_preset", "LARP_DLSS_PRESET", dlss_preset_from_menu),
-        ("dlss_rr_preset", "LARP_DLSS_RR_PRESET", dlss_rr_preset_from_menu),
+        (
+            "dlss_rr_preset",
+            "LARP_DLSS_RR_PRESET",
+            dlss_rr_preset_from_menu,
+        ),
         ("fg_preset", "LARP_FG_PRESET", fg_preset_from_menu),
         ("sr_backend", "LARP_SR_BACKEND", sr_backend_from_menu),
         ("fg_backend", "LARP_FG_BACKEND", fg_backend_from_menu),

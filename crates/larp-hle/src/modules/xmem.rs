@@ -690,6 +690,14 @@ pub extern "system" fn XMemIsToolsMemAvailable() -> BOOL {
 
 const PAGE: usize = 64 << 10;
 
+fn physical_mapping_size(n: usize) -> Option<usize> {
+    n.checked_mul(PAGE)
+}
+
+fn physical_mapping_end(base: usize, n: usize) -> Option<usize> {
+    physical_mapping_size(n).and_then(|size| base.checked_add(size))
+}
+
 /// A section, and which of its pages are committed (a bit each, in order;
 /// `commit`; all of them from the start in a section committed whole): once
 /// committed through any view, a page is committed for all.
@@ -1116,6 +1124,10 @@ pub extern "system" fn XMemMapPhysicalPages(
     pages: *const usize,
 ) -> *mut c_void {
     let base = address as usize;
+    let Some(end) = physical_mapping_end(base, n) else {
+        return std::ptr::null_mut();
+    };
+    let size = end - base;
     #[cfg(feature = "diagnostics")]
     count_change(n, !pages.is_null());
     let mut physical = physical();
@@ -1151,14 +1163,14 @@ pub extern "system" fn XMemMapPhysicalPages(
     // the range again; go on if it lies inside the range waited for, else
     // wait again over the union of the two. The lock order is then the
     // spans' wait before the table, never the table and then the wait.
-    let (from, to) = reach(&physical, base, n * PAGE);
+    let (from, to) = reach(&physical, base, size);
     let (from, to) = if pages.is_null() {
         (from, to)
     } else {
         joins(&physical, from, to)
     };
     let _changing = larp_gpu::title_memory_remapping(from, to - from);
-    unmap(&mut physical, base, n * PAGE);
+    unmap(&mut physical, base, size);
     if pages.is_null() {
         return address;
     }
@@ -1320,7 +1332,8 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
         let runs = (0..n)
             .filter(|&i| {
                 i == 0
-                    || addresses[i] as usize != addresses[i - 1] as usize + PAGE
+                    || physical_mapping_end(addresses[i - 1] as usize, 1)
+                        != Some(addresses[i] as usize)
                     || clear(i) != clear(i - 1)
             })
             .count();
@@ -1369,7 +1382,7 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
         let mut run = 1;
         while i + run < n
             && !shown[i + run]
-            && address(i + run) as usize == address(i) as usize + run * PAGE
+            && physical_mapping_end(address(i) as usize, run) == Some(address(i + run) as usize)
             && clear(i + run) == clear(i)
         {
             run += 1;
@@ -1993,6 +2006,19 @@ pub(crate) fn release_module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_mapping_size_rejects_overflow() {
+        assert_eq!(physical_mapping_size(usize::MAX), None);
+        assert_eq!(physical_mapping_end(usize::MAX - PAGE + 1, 2), None);
+    }
+
+    #[test]
+    fn physical_mapping_end_accepts_a_span_that_reaches_the_top() {
+        let base = usize::MAX - 2 * PAGE;
+        assert_eq!(physical_mapping_end(base, 2), Some(usize::MAX));
+        assert_eq!(physical_mapping_end(base, 3), None);
+    }
 
     /// A complete walk's total.
     fn walk(reservations: &mut BTreeMap<usize, usize>) -> usize {

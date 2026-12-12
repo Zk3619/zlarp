@@ -27,6 +27,9 @@ Upstream attribution retained by Kerosene applies to the selected material:
   pull request #15. zlarp converts those imported names for its Traditional
   Chinese catalog and keeps all host locale selection in `larp-core`.
 
-Only the offline modification features listed above are integrated. Kerosene's
-online, addon-loader, theme, installer, and separate runtime features remain
-outside this crate.
+Only selected offline modification features are integrated, with parity limits
+tracked in `KEROSENE-PORTING-STATUS.md`. This crate includes a partial adapter
+for the Kerosene API 1.1 addon format; it does not include Kerosene's online
+features, complete addon management and fault isolation, themes, installer, or
+separate runtime. This attribution and license information is source-only and
+is not shown in the in-game menu.

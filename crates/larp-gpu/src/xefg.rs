@@ -775,13 +775,7 @@ impl Presentation {
         )
     }
 
-    pub(crate) fn resize<T>(&mut self, resize_proxy: impl FnOnce() -> T) -> Option<T> {
-        let result = self.after_queue_completion(resize_proxy)?;
-        self.completion.work_added();
-        Some(result)
-    }
-
-    /// Fence and disable before [`resize`] buffers run on the window thread.
+    /// Fence and disable before resize buffers run on the window thread.
     pub(crate) fn before_resize_buffers(&mut self) -> bool {
         self.after_queue_completion(|| ()).is_some()
     }

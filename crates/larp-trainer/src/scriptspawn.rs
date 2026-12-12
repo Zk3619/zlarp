@@ -166,9 +166,9 @@ fn create(
             c[4] = u64::from(pos[0].to_bits()) | (u64::from(pos[1].to_bits()) << 32);
             c[5] = u64::from(pos[2].to_bits());
             c[6] = u64::from(heading.to_bits());
-            c[7] = 0xffff_ffff_0001_0100;
-            c[8] = 0x0001_0100_0000_0000;
-            c[9] = 1;
+            // Match Kerosene's tested task layout: flags at +0x38, with +0x40 and
+            // +0x48 left zero; the -1.0 value at +0x50 remains below.
+            c[7] = 0x0001_0100;
             c[10] = 0xbf80_0000_0000_0000;
             c[13] = u64::from(token);
             c

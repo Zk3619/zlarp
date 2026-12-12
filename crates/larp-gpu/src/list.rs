@@ -248,6 +248,26 @@ pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
         .collect()
 }
 
+/// Returns `true` if `f` returns true for any host list of a closed title list.
+/// This permits hot-path probes to stop early without allocating the `Vec`
+/// returned by [`host_lists_of`].
+pub(crate) fn host_lists_any<'a>(
+    this: This,
+    mut f: impl FnMut(&'a crate::host::HostList) -> bool,
+) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    // SAFETY: the title passes one of our lists, closed: nothing records into it.
+    let list = unsafe { &*this.cast::<List>() };
+    for part in &list.earlier {
+        if f(&part.host) {
+            return true;
+        }
+    }
+    list.host.as_ref().is_some_and(f)
+}
+
 /// Runs `f` on the host list and draw state of the title's list `this`, if it is one of
 /// ours (its function table is ours) and has a host list: for work of the layer's that a
 /// hooked call of the title records in the middle of the list (`crate::rt`).

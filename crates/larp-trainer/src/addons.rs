@@ -4,13 +4,17 @@
 //! pages in the trainer menu, runs callbacks on the trainer worker, and keeps
 //! each module loaded until shutdown.
 
+use std::collections::HashSet;
 use std::ffi::{CStr, c_char, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+use crate::lang::{fmt, tr};
 
 pub const OK: i32 = 0;
 const BAD_ARG: i32 = 2;
@@ -20,8 +24,12 @@ const NOT_ACTIVE: i32 = 8;
 const ABI_MAJOR: u32 = 1;
 const ABI_MINOR: u32 = 1;
 const MAX_ITEMS: usize = 128;
+const MAX_ADDON_DATA: usize = 2000;
+const MAX_ADDON_DATA_FILE_BYTES: u64 = 1 << 20;
 const MAX_PAGES: usize = 32;
 const MAX_JOBS: usize = 8;
+const MAX_ADDON_JOBS_PER_TICK: usize = 8;
+const MAX_ADDON_RESTORES_PER_TICK: usize = 8;
 const MAX_TEXT: usize = 128;
 const MAX_SUBSCRIPTIONS: usize = 32;
 
@@ -189,6 +197,12 @@ enum State {
     Failed,
 }
 
+impl State {
+    fn is_active(self) -> bool {
+        self == Self::Active
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PageView {
     pub addon: usize,
@@ -300,23 +314,199 @@ struct Addon {
     subscriptions: Vec<Subscription>,
     next_subscription: i32,
     restore: Vec<Invocation>,
+    data_files: [Vec<String>; 4],
+    data: [Vec<String>; 4],
+    next_location: u32,
+    path: PathBuf,
 }
 
 unsafe impl Send for Addon {}
 unsafe impl Send for Job {}
 
+#[allow(clippy::vec_box)]
 struct Manager {
     addons: Vec<Box<Addon>>,
     roots: Vec<PathBuf>,
     data_dir: PathBuf,
+    enabled: bool,
+    disabled: HashSet<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SettingView {
+    pub index: usize,
+    pub name: String,
+    pub status: String,
+    pub enabled: bool,
 }
 static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
+static CLEAN_MODE: AtomicBool = AtomicBool::new(false);
+
+const STATE_MENU_OPEN: u32 = 1;
+const STATE_CLEAN_MODE: u32 = 2;
+const EVENT_CLEAN_MODE_CHANGED: u32 = 8;
+
+#[repr(C)]
+struct CleanModeChangedV1 {
+    on: u32,
+}
+
+pub(crate) fn clean_mode() -> bool {
+    CLEAN_MODE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_clean_mode(enabled: bool) -> bool {
+    let previous = CLEAN_MODE.swap(enabled, Ordering::Relaxed);
+    if previous != enabled {
+        let event = CleanModeChangedV1 {
+            on: u32::from(enabled),
+        };
+        emit(
+            EVENT_CLEAN_MODE_CHANGED,
+            (&event as *const CleanModeChangedV1).cast(),
+            std::mem::size_of::<CleanModeChangedV1>() as u32,
+        );
+    }
+    enabled
+}
+
+pub(crate) fn load_clean_mode(enabled: bool) {
+    CLEAN_MODE.store(enabled, Ordering::Relaxed);
+}
+
+fn state_flags(menu_open: bool, clean_mode: bool) -> u32 {
+    (u32::from(menu_open) * STATE_MENU_OPEN) | (u32::from(clean_mode) * STATE_CLEAN_MODE)
+}
 
 fn cstr(p: *const c_char) -> String {
     if p.is_null() {
         return String::new();
     }
     unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() }
+}
+unsafe fn catalog_text(p: *const c_char, max: usize, required: bool) -> Result<String, ()> {
+    if p.is_null() {
+        return if required { Err(()) } else { Ok(String::new()) };
+    }
+    let bytes = unsafe { CStr::from_ptr(p) }.to_bytes();
+    if bytes.is_empty() {
+        return if required { Err(()) } else { Ok(String::new()) };
+    }
+    if bytes.len() > max || bytes.iter().any(|b| *b < 32 || *b == b'|' || *b == 127) {
+        return Err(());
+    }
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| ())
+}
+
+pub(crate) fn joaat(text: &str) -> u32 {
+    let mut hash = 0u32;
+    for byte in text.bytes() {
+        hash = hash.wrapping_add(u32::from(byte.to_ascii_lowercase()));
+        hash = hash.wrapping_add(hash << 10);
+        hash ^= hash >> 6;
+    }
+    hash = hash.wrapping_add(hash << 3);
+    hash ^= hash >> 11;
+    hash.wrapping_add(hash << 15)
+}
+
+pub(crate) fn model_key(name: &str) -> u64 {
+    fn rotl(x: u64, n: u32) -> u64 {
+        x.rotate_left(n)
+    }
+    fn fmix(mut k: u64) -> u64 {
+        k ^= k >> 33;
+        k = k.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        k ^= k >> 33;
+        k = k.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        k ^ (k >> 33)
+    }
+    let lower = name.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut h1 = 0u64;
+    let mut h2 = 0u64;
+    const C1: u64 = 0x87c3_7b91_1142_53d5;
+    const C2: u64 = 0x4cf5_ad43_2745_937f;
+    for block in bytes.as_chunks::<16>().0 {
+        let mut k1 = u64::from_le_bytes(block[..8].try_into().unwrap());
+        let mut k2 = u64::from_le_bytes(block[8..16].try_into().unwrap());
+        k1 = k1.wrapping_mul(C1);
+        k1 = rotl(k1, 31).wrapping_mul(C2);
+        h1 ^= k1;
+        h1 = rotl(h1, 27)
+            .wrapping_add(h2)
+            .wrapping_mul(5)
+            .wrapping_add(0x52dc_e729);
+        k2 = k2.wrapping_mul(C2);
+        k2 = rotl(k2, 33).wrapping_mul(C1);
+        h2 ^= k2;
+        h2 = rotl(h2, 31)
+            .wrapping_add(h1)
+            .wrapping_mul(5)
+            .wrapping_add(0x3849_5ab5);
+    }
+    let tail = &bytes[bytes.len() / 16 * 16..];
+    let mut k1 = 0u64;
+    let mut k2 = 0u64;
+    for (i, byte) in tail.iter().enumerate() {
+        if i < 8 {
+            k1 |= u64::from(*byte) << (i * 8);
+        } else {
+            k2 |= u64::from(*byte) << ((i - 8) * 8);
+        }
+    }
+    if tail.len() > 8 {
+        k2 = k2.wrapping_mul(C2);
+        k2 = rotl(k2, 33).wrapping_mul(C1);
+        h2 ^= k2;
+    }
+    if !tail.is_empty() {
+        k1 = k1.wrapping_mul(C1);
+        k1 = rotl(k1, 31).wrapping_mul(C2);
+        h1 ^= k1;
+    }
+    h1 ^= bytes.len() as u64;
+    h2 ^= bytes.len() as u64;
+    h1 = h1.wrapping_add(h2);
+    h2 = h2.wrapping_add(h1);
+    h1 = fmix(h1);
+    h2 = fmix(h2);
+    h1.wrapping_add(h2)
+}
+
+fn catalog_row(kind: i32, category: &str, name: &str, key: u64) -> String {
+    if kind == 2 {
+        let key = if key == 0 {
+            u64::from(joaat(name))
+        } else {
+            key
+        };
+        format!("{name}|0x{key:X}")
+    } else {
+        let category = if category.is_empty() {
+            "Other"
+        } else {
+            category
+        };
+        let key = if key == 0 { model_key(name) } else { key };
+        format!("{category}|{name}|0x{key:016X}")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn location_row(
+    id: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    region: &str,
+    district: &str,
+    category: &str,
+    name: &str,
+) -> String {
+    format!("{id}|{x:.2}|{y:.2}|{z:.2}|{region}|{district}|{category}||{name}|")
 }
 fn cbytes(a: &[c_char]) -> String {
     let n = a.iter().position(|&x| x == 0).unwrap_or(a.len());
@@ -369,12 +559,15 @@ pub(crate) fn load(trainer_dir: &Path, mods_dir: Option<&Path>) {
         addons: Vec::new(),
         roots,
         data_dir,
+        enabled: true,
+        disabled: HashSet::new(),
     };
+    load_settings(&mut m);
     for root in m.roots.clone() {
         scan_root(&mut m, &root);
     }
     if !m.addons.is_empty() {
-        crate::log!("addons: loaded {} Kerosene addon(s)", m.addons.len());
+        crate::log!("addons: loaded {} addon(s)", m.addons.len());
     }
     *manager = Some(m);
 }
@@ -443,7 +636,7 @@ fn load_one(m: &mut Manager, path: &Path) {
         init,
         shutdown,
         api: api(std::ptr::null_mut()),
-        state: State::Active,
+        state: State::Disabled,
         last_error: String::new(),
         pages: Vec::new(),
         tick: None,
@@ -454,22 +647,267 @@ fn load_one(m: &mut Manager, path: &Path) {
         subscriptions: Vec::new(),
         next_subscription: 1,
         restore: Vec::new(),
+        data_files: std::array::from_fn(|_| Vec::new()),
+        data: std::array::from_fn(|_| Vec::new()),
+        next_location: 1,
+        path: path.to_owned(),
     });
-    let ptr = (&mut *addon) as *mut Addon;
-    addon.api.context = ptr.cast();
-    let init_api = addon.api;
-    let init_fn = addon.init;
-    let rc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        init_fn(&init_api)
+    if m.enabled && !m.disabled.contains(&addon.id) {
+        activate_addon(&mut addon, 0);
+    }
+    load_data_files(&mut addon);
+    m.addons.push(addon);
+}
+
+fn load_settings(manager: &mut Manager) {
+    let Ok(text) = fs::read_to_string(manager.data_dir.join("settings.ini")) else {
+        return;
+    };
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if let Some(value) = line.strip_prefix("enabled=") {
+            manager.enabled = value != "0" && !value.eq_ignore_ascii_case("false");
+        } else if let Some(id) = line.strip_prefix("disabled=")
+            && valid_id(id)
+        {
+            manager.disabled.insert(id.to_owned());
+        }
+    }
+}
+
+fn persist_settings(manager: &Manager) {
+    let _ = fs::create_dir_all(&manager.data_dir);
+    let mut lines = vec![format!("enabled={}", u8::from(manager.enabled))];
+    let mut disabled: Vec<_> = manager.disabled.iter().collect();
+    disabled.sort();
+    lines.extend(disabled.into_iter().map(|id| format!("disabled={id}")));
+    let path = manager.data_dir.join("settings.ini");
+    let _ = fs::write(path, lines.join("\n"));
+}
+
+fn activate_addon(addon: &mut Addon, init_reason: u32) {
+    addon.pages.clear();
+    addon.tick = None;
+    addon.jobs.clear();
+    addon.subscriptions.clear();
+    addon.restore.clear();
+    addon.data = std::array::from_fn(|_| Vec::new());
+    addon.next_handle = 1;
+    addon.next_subscription = 1;
+    addon.next_location = 1;
+    addon.last_tick = Instant::now();
+    addon.state = State::Active;
+    addon.last_error.clear();
+    addon.api = api((addon as *mut Addon).cast());
+    addon.api.init_reason = init_reason;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        (addon.init)(&addon.api)
     }));
-    if !matches!(rc, Ok(OK)) {
+    if !matches!(result, Ok(OK)) {
         addon.state = State::Failed;
-        addon.last_error = match rc {
-            Ok(code) => format!("init returned {code}"),
-            Err(_) => "init panicked".into(),
+        addon.last_error = match result {
+            Ok(code) => fmt("addon init returned", &[&code]),
+            Err(_) => tr("init panicked").into(),
         };
     }
-    m.addons.push(addon);
+}
+
+fn deactivate_addon(addon: &mut Addon) {
+    if addon.state != State::Active {
+        return;
+    }
+    if let Some(shutdown) = addon.shutdown {
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { shutdown() }));
+        if result.is_err() {
+            addon.last_error = tr("shutdown panicked").into();
+        }
+    }
+    addon.state = State::Disabled;
+    addon.pages.clear();
+    addon.tick = None;
+    addon.jobs.clear();
+    addon.subscriptions.clear();
+    addon.restore.clear();
+    addon.data = std::array::from_fn(|_| Vec::new());
+}
+
+pub(crate) fn settings() -> (bool, Vec<SettingView>) {
+    let lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(manager) = lock.as_ref() else {
+        return (true, Vec::new());
+    };
+    (
+        manager.enabled,
+        manager
+            .addons
+            .iter()
+            .enumerate()
+            .map(|(index, addon)| SettingView {
+                index,
+                name: addon.name.clone(),
+                status: if !manager.enabled || addon.state == State::Disabled {
+                    "off".into()
+                } else if addon.state == State::Failed {
+                    addon.last_error.clone()
+                } else {
+                    "active".into()
+                },
+                enabled: manager.enabled && addon.state == State::Active,
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn set_enabled(enabled: bool) {
+    let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(manager) = lock.as_mut() else { return };
+    if manager.enabled == enabled {
+        return;
+    }
+    manager.enabled = enabled;
+    if enabled {
+        for addon in &mut manager.addons {
+            if !manager.disabled.contains(&addon.id) && addon.state != State::Active {
+                activate_addon(addon, 3);
+            }
+        }
+    } else {
+        for addon in &mut manager.addons {
+            deactivate_addon(addon);
+        }
+    }
+    persist_settings(manager);
+}
+
+pub(crate) fn set_addon_enabled(index: usize, enabled: bool) {
+    let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(manager) = lock.as_mut() else { return };
+    let Some(addon) = manager.addons.get_mut(index) else {
+        return;
+    };
+    if enabled {
+        manager.disabled.remove(&addon.id);
+        if manager.enabled && addon.state != State::Active {
+            activate_addon(addon, 3);
+        }
+    } else {
+        manager.disabled.insert(addon.id.clone());
+        deactivate_addon(addon);
+    }
+    persist_settings(manager);
+}
+
+pub(crate) fn rescan() {
+    let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(manager) = lock.as_mut() else { return };
+    for root in manager.roots.clone() {
+        scan_root(manager, &root);
+    }
+    persist_settings(manager);
+}
+
+fn load_data_files(addon: &mut Addon) {
+    const FILES: [&str; 4] = ["vehicles.txt", "peds.txt", "scenarios.txt", "locations.txt"];
+    for (kind, file) in FILES.iter().enumerate() {
+        let path = addon.data_dir.join(file);
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() > MAX_ADDON_DATA_FILE_BYTES {
+            crate::log!(
+                "addon {}: ignoring oversized or non-file catalog {}",
+                addon.id,
+                path.display()
+            );
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        addon.data_files[kind] = text
+            .lines()
+            .filter(|line| line.len() <= 512)
+            .take(MAX_ADDON_DATA)
+            .map(str::to_owned)
+            .collect();
+    }
+}
+
+/// Kerosene's normalized addon rows, including cached text catalogs and API registrations.
+pub(crate) fn data_lines(kind: i32) -> Vec<String> {
+    if !(0..=3).contains(&kind) {
+        return Vec::new();
+    }
+    let manager = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(manager) = manager.as_ref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for addon in manager
+        .addons
+        .iter()
+        .filter(|addon| addon.state == State::Active)
+    {
+        let rows = addon.data_files[kind as usize]
+            .iter()
+            .chain(addon.data[kind as usize].iter());
+        let mut count = 0;
+        for raw in rows {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            count += 1;
+            if count > MAX_ADDON_DATA {
+                break;
+            }
+            if kind == 2 {
+                out.push(line.to_owned());
+                continue;
+            }
+            let fields: Vec<_> = line.split('|').collect();
+            if kind == 3 {
+                if fields.len() < 9 || fields[0].trim().is_empty() {
+                    continue;
+                }
+                let mut fields: Vec<String> = fields.into_iter().map(str::to_owned).collect();
+                fields[0] = format!("{}:{}", addon.id, fields[0].trim());
+                fields[6] = format!(
+                    "{}: {}",
+                    addon.name,
+                    if fields[6].trim().is_empty() {
+                        "Other"
+                    } else {
+                        fields[6].trim()
+                    }
+                );
+                out.push(fields.join("|"));
+                continue;
+            }
+            let (category, name) = if fields.len() > 1 {
+                (fields[0].trim(), fields[1].trim())
+            } else {
+                ("Other", fields[0].trim())
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let key = fields.get(2).map(|s| s.trim()).filter(|s| !s.is_empty());
+            let category = if category.is_empty() {
+                "Other"
+            } else {
+                category
+            };
+            out.push(format!(
+                "{}: {}|{}{}",
+                addon.name,
+                category,
+                name,
+                key.map_or(String::new(), |key| format!("|{key}"))
+            ));
+        }
+    }
+    out
 }
 
 fn api(ctx: *mut Addon) -> Api {
@@ -482,7 +920,7 @@ fn api(ctx: *mut Addon) -> Api {
         kerosene_minor: 10,
         kerosene_patch: 0,
         game_build: 0,
-        kerosene_version: b"zlarp trainer\0".as_ptr().cast(),
+        kerosene_version: c"zlarp trainer".as_ptr(),
         context: ctx.cast(),
         register_tick,
         unregister_addon,
@@ -522,9 +960,10 @@ fn api(ctx: *mut Addon) -> Api {
 }
 
 unsafe fn addon(ctx: *mut c_void) -> Option<&'static mut Addon> {
-    unsafe { (ctx as *mut Addon).as_mut() }
+    let addon = unsafe { (ctx as *mut Addon).as_mut() }?;
+    (addon.state == State::Active).then_some(addon)
 }
-fn page<'a>(a: &'a mut Addon, handle: u32) -> Option<&'a mut Page> {
+fn page(a: &mut Addon, handle: u32) -> Option<&mut Page> {
     a.pages.iter_mut().find(|p| p.handle == handle)
 }
 fn item_mut(a: &mut Addon, handle: u32) -> Option<&mut Item> {
@@ -1072,28 +1511,79 @@ unsafe extern "C" fn get_data_dir(ctx: *mut c_void, out: *mut c_char, cap: u32) 
     }
 }
 unsafe extern "C" fn get_state(_ctx: *mut c_void) -> u32 {
-    u32::from(crate::menu::is_open())
+    state_flags(crate::menu::is_open(), clean_mode())
 }
 unsafe extern "C" fn add_data(
-    _ctx: *mut c_void,
-    _kind: i32,
-    _category: *const c_char,
-    _name: *const c_char,
-    _key: u64,
+    ctx: *mut c_void,
+    kind: i32,
+    category: *const c_char,
+    name: *const c_char,
+    key: u64,
 ) -> i32 {
-    NOT_ACTIVE
+    let Some(addon) = (unsafe { addon(ctx) }) else {
+        return NOT_ACTIVE;
+    };
+    if !(0..=2).contains(&kind) {
+        return BAD_ARG;
+    }
+    let name = match unsafe { catalog_text(name, 64, true) } {
+        Ok(name) => name,
+        Err(()) => return BAD_ARG,
+    };
+    let category = match unsafe { catalog_text(category, 48, false) } {
+        Ok(category) => category,
+        Err(()) => return BAD_ARG,
+    };
+    let rows = &mut addon.data[kind as usize];
+    if rows.len() >= MAX_ADDON_DATA {
+        return LIMIT;
+    }
+    let line = catalog_row(kind, &category, &name, key);
+    rows.push(line);
+    OK
 }
 unsafe extern "C" fn add_location(
-    _ctx: *mut c_void,
-    _name: *const c_char,
-    _x: f32,
-    _y: f32,
-    _z: f32,
-    _region: *const c_char,
-    _district: *const c_char,
-    _category: *const c_char,
+    ctx: *mut c_void,
+    name: *const c_char,
+    x: f32,
+    y: f32,
+    z: f32,
+    region: *const c_char,
+    district: *const c_char,
+    category: *const c_char,
 ) -> i32 {
-    NOT_ACTIVE
+    let Some(addon) = (unsafe { addon(ctx) }) else {
+        return NOT_ACTIVE;
+    };
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return BAD_ARG;
+    }
+    let name = match unsafe { catalog_text(name, 64, true) } {
+        Ok(name) => name,
+        Err(()) => return BAD_ARG,
+    };
+    let region = match unsafe { catalog_text(region, 48, false) } {
+        Ok(value) => value,
+        Err(()) => return BAD_ARG,
+    };
+    let district = match unsafe { catalog_text(district, 48, false) } {
+        Ok(value) => value,
+        Err(()) => return BAD_ARG,
+    };
+    let category = match unsafe { catalog_text(category, 48, false) } {
+        Ok(value) => value,
+        Err(()) => return BAD_ARG,
+    };
+    let rows = &mut addon.data[3];
+    if rows.len() >= MAX_ADDON_DATA {
+        return LIMIT;
+    }
+    let id = addon.next_location;
+    addon.next_location = addon.next_location.wrapping_add(1).max(1);
+    rows.push(location_row(
+        id, x, y, z, &region, &district, &category, &name,
+    ));
+    OK
 }
 unsafe extern "C" fn add_header(ctx: *mut c_void, menu: u32, label: *const c_char) -> u32 {
     unsafe {
@@ -1293,7 +1783,7 @@ pub(crate) fn set_text(
     let (invocation, addon_name, label) = {
         let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
         let Some(a) = lock.as_mut().and_then(|m| m.addons.get_mut(addon_index)) else {
-            return "addon unavailable".into();
+            return tr("addon unavailable").into();
         };
         let (invocation, label) = {
             let Some(i) = a
@@ -1301,7 +1791,7 @@ pub(crate) fn set_text(
                 .get_mut(page_index)
                 .and_then(|p| p.items.get_mut(item_index))
             else {
-                return "addon item unavailable".into();
+                return tr("addon item unavailable").into();
             };
             let value = value.chars().take(MAX_TEXT).collect::<String>();
             i.value = Value::Text(value.clone());
@@ -1321,7 +1811,7 @@ pub(crate) fn set_text(
             invocation.call()
         }));
         if result.is_err() {
-            return format!("{addon_name}: addon callback panicked");
+            return format!("{addon_name}: {}", tr("addon callback panicked"));
         }
     }
     format!("{addon_name}: {label}")
@@ -1389,6 +1879,7 @@ pub(crate) fn tick() {
             .map(|a| (&**a) as *const Addon as *mut Addon)
             .collect::<Vec<_>>()
     };
+    let (mut jobs_left, mut restores_left) = (MAX_ADDON_JOBS_PER_TICK, MAX_ADDON_RESTORES_PER_TICK);
     for ptr in addons {
         let (tick, jobs, restore) = unsafe {
             let a = &mut *ptr;
@@ -1397,8 +1888,12 @@ pub(crate) fn tick() {
                 a.last_tick = Instant::now();
                 (f, user, dt)
             });
-            let jobs = std::mem::take(&mut a.jobs);
-            let restore = std::mem::take(&mut a.restore);
+            let jobs_count = a.jobs.len().min(jobs_left);
+            let jobs = a.jobs.drain(..jobs_count).collect::<Vec<_>>();
+            jobs_left -= jobs_count;
+            let restore_count = a.restore.len().min(restores_left);
+            let restore = a.restore.drain(..restore_count).collect::<Vec<_>>();
+            restores_left -= restore_count;
             (tick, jobs, restore)
         };
         for invocation in restore {
@@ -1441,7 +1936,7 @@ pub(crate) fn root_pages() -> Vec<PageView> {
             x.pages
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| p.visible)
+                .filter(|(_, p)| x.state.is_active() && p.visible)
                 .map(move |(p, page)| PageView {
                     addon: a,
                     page: p,
@@ -1456,6 +1951,9 @@ pub(crate) fn page_items(addon: usize, page: usize) -> Vec<ItemView> {
         let Some(a) = lock.as_ref().and_then(|m| m.addons.get(addon)) else {
             return Vec::new();
         };
+        if !a.state.is_active() {
+            return Vec::new();
+        }
         let Some(p) = a.pages.get(page) else {
             return Vec::new();
         };
@@ -1523,10 +2021,13 @@ pub(crate) fn activate(addon: usize, page: usize, item: usize, direction: i32) -
     let (invocation, label, addon_name) = {
         let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
         let Some(a) = lock.as_mut().and_then(|m| m.addons.get_mut(addon)) else {
-            return "addon unavailable".into();
+            return tr("addon unavailable").into();
         };
+        if !a.state.is_active() {
+            return tr("addon unavailable").into();
+        }
         let Some(i) = a.pages.get_mut(page).and_then(|p| p.items.get_mut(item)) else {
-            return "addon item unavailable".into();
+            return tr("addon item unavailable").into();
         };
         let (kind, callback, value, label, addon_name) = (
             i.kind,
@@ -1608,7 +2109,7 @@ pub(crate) fn activate(addon: usize, page: usize, item: usize, direction: i32) -
             invocation.call()
         }));
         if outcome.is_err() {
-            return format!("{addon_name}: addon callback panicked");
+            return format!("{addon_name}: {}", tr("addon callback panicked"));
         }
     }
     format!("{addon_name}: {label}")
@@ -1641,10 +2142,10 @@ impl Invocation {
 pub(crate) fn summary() -> String {
     let lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
     let Some(m) = lock.as_ref() else {
-        return "no addon directory".into();
+        return tr("no addon directory").into();
     };
     if m.addons.is_empty() {
-        "no Kerosene addons found".into()
+        tr("No addons found").into()
     } else {
         m.addons
             .iter()
@@ -1654,9 +2155,9 @@ pub(crate) fn summary() -> String {
                     a.name,
                     a.version,
                     match a.state {
-                        State::Active => "active",
-                        State::Disabled => "off",
-                        State::Failed => "failed",
+                        State::Active => tr("Active"),
+                        State::Disabled => tr("off"),
+                        State::Failed => tr("Failed"),
                     }
                 )
             })
@@ -1668,6 +2169,297 @@ pub(crate) fn summary() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static INIT_REASON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static SHUTDOWN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    unsafe extern "C" fn test_tick(_: *mut c_void, _: f64) {}
+
+    unsafe extern "C" fn test_init(api: *const Api) -> i32 {
+        let api = unsafe { &*api };
+        INIT_REASON.store(api.init_reason, Ordering::Relaxed);
+        OK
+    }
+
+    unsafe extern "C" fn test_shutdown() {
+        SHUTDOWN_CALLS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn fixture_addon() -> Box<Addon> {
+        let mut addon = Box::new(Addon {
+            module: std::ptr::null_mut(),
+            info: unsafe { std::mem::zeroed() },
+            id: "io.test.fixture".into(),
+            name: "Fixture".into(),
+            version: "1.0".into(),
+            init: test_init,
+            shutdown: Some(test_shutdown),
+            api: api(std::ptr::null_mut()),
+            state: State::Active,
+            last_error: String::new(),
+            pages: Vec::new(),
+            tick: None,
+            jobs: Vec::new(),
+            next_handle: 1,
+            data_dir: PathBuf::new(),
+            last_tick: Instant::now(),
+            subscriptions: Vec::new(),
+            next_subscription: 1,
+            restore: Vec::new(),
+            data_files: std::array::from_fn(|_| Vec::new()),
+            data: std::array::from_fn(|_| Vec::new()),
+            next_location: 1,
+            path: PathBuf::new(),
+        });
+        let context = (&mut *addon as *mut Addon).cast();
+        addon.api = api(context);
+        addon
+    }
+
+    #[test]
+    fn kerosene_state_flags_keep_menu_and_clean_mode_bits_independent() {
+        assert_eq!(state_flags(false, false), 0);
+        assert_eq!(state_flags(true, false), STATE_MENU_OPEN);
+        assert_eq!(state_flags(false, true), STATE_CLEAN_MODE);
+        assert_eq!(state_flags(true, true), STATE_MENU_OPEN | STATE_CLEAN_MODE);
+    }
+
+    #[test]
+    fn addon_ui_and_callbacks_require_active_state() {
+        assert!(State::Active.is_active());
+        assert!(!State::Disabled.is_active());
+        assert!(!State::Failed.is_active());
+    }
+
+    #[test]
+    fn addon_disable_clears_runtime_registrations_and_reenable_uses_restart_reason() {
+        INIT_REASON.store(0, Ordering::Relaxed);
+        SHUTDOWN_CALLS.store(0, Ordering::Relaxed);
+        let mut addon = fixture_addon();
+        addon.data[0].push("stale|vehicle|0x0000000000000001".into());
+        addon.pages.push(Page {
+            handle: 1,
+            title: "Fixture".into(),
+            visible: true,
+            items: Vec::new(),
+        });
+        addon.tick = Some((test_tick, std::ptr::null_mut()));
+
+        deactivate_addon(&mut addon);
+
+        assert!(matches!(addon.state, State::Disabled));
+        assert!(addon.pages.is_empty());
+        assert!(addon.tick.is_none());
+        assert!(addon.data.iter().all(Vec::is_empty));
+        assert_eq!(SHUTDOWN_CALLS.load(Ordering::Relaxed), 1);
+        let name = std::ffi::CString::new("vehicle_x").unwrap();
+        unsafe {
+            assert_eq!(
+                (addon.api.add_data)(addon.api.context, 0, std::ptr::null(), name.as_ptr(), 1),
+                NOT_ACTIVE
+            );
+        }
+
+        activate_addon(&mut addon, 3);
+
+        assert!(matches!(addon.state, State::Active));
+        assert_eq!(INIT_REASON.load(Ordering::Relaxed), 3);
+        assert!(addon.data.iter().all(Vec::is_empty));
+        unsafe {
+            assert_eq!(
+                (addon.api.add_data)(addon.api.context, 0, std::ptr::null(), name.as_ptr(), 1),
+                OK
+            );
+        }
+        assert_eq!(addon.data[0].len(), 1);
+    }
+
+    #[test]
+    fn clean_mode_event_payload_matches_kerosene_v1_layout() {
+        assert_eq!(EVENT_CLEAN_MODE_CHANGED, 8);
+        assert_eq!(std::mem::size_of::<CleanModeChangedV1>(), 4);
+        assert_eq!(CleanModeChangedV1 { on: 0 }.on, 0);
+        assert_eq!(CleanModeChangedV1 { on: 1 }.on, 1);
+    }
+
+    #[test]
+    fn kerosene_catalog_rows_match_trainer_consumers() {
+        for kind in [0, 1] {
+            let line = catalog_row(kind, "Emergency", "police_sedan", 0);
+            let fields: Vec<_> = line.split('|').collect();
+            assert_eq!(fields.len(), 3);
+            assert_eq!((fields[0], fields[1]), ("Emergency", "police_sedan"));
+            assert_eq!(
+                u64::from_str_radix(fields[2].trim_start_matches("0x"), 16).unwrap(),
+                model_key("police_sedan")
+            );
+        }
+
+        let scenario = catalog_row(2, "", "WORLD_HUMAN_STAND_MOBILE", 0);
+        let (name, hash) = scenario.split_once('|').unwrap();
+        assert_eq!(name, "WORLD_HUMAN_STAND_MOBILE");
+        assert_eq!(
+            u32::from_str_radix(hash.trim_start_matches("0x"), 16).unwrap(),
+            joaat(name)
+        );
+    }
+
+    #[test]
+    fn kerosene_location_rows_parse_into_landmark_entries() {
+        let row = location_row(
+            7,
+            12.345,
+            -98.765,
+            3.2,
+            "Vice City",
+            "Downtown",
+            "Addon",
+            "Test Pier",
+        );
+        let parsed = crate::locations::parse(&row);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "Test Pier");
+        assert_eq!(parsed[0].region, "Vice City");
+        assert_eq!(
+            (parsed[0].x, parsed[0].y, parsed[0].z),
+            (12.35, -98.76, 3.2)
+        );
+    }
+
+    #[test]
+    fn copied_kerosene_abi_registers_catalog_and_location_rows() {
+        let addon = fixture_addon();
+        // This is the by-value API table passed to kerosene_addon_init.
+        let plugin_api = addon.api;
+        let vehicle_category = std::ffi::CString::new("Emergency").unwrap();
+        let vehicle_name = std::ffi::CString::new("police_sedan").unwrap();
+        let ped_category = std::ffi::CString::new("Birds").unwrap();
+        let ped_name = std::ffi::CString::new("a_c_seagull").unwrap();
+        let scenario = std::ffi::CString::new("WORLD_HUMAN_STAND_MOBILE").unwrap();
+        let location_name = std::ffi::CString::new("Test Pier").unwrap();
+        let region = std::ffi::CString::new("Vice City").unwrap();
+        let district = std::ffi::CString::new("Downtown").unwrap();
+        let category = std::ffi::CString::new("Addon").unwrap();
+
+        unsafe {
+            assert_eq!(
+                (plugin_api.add_data)(
+                    plugin_api.context,
+                    0,
+                    vehicle_category.as_ptr(),
+                    vehicle_name.as_ptr(),
+                    0,
+                ),
+                OK
+            );
+            assert_eq!(
+                (plugin_api.add_data)(
+                    plugin_api.context,
+                    1,
+                    ped_category.as_ptr(),
+                    ped_name.as_ptr(),
+                    0,
+                ),
+                OK
+            );
+            assert_eq!(
+                (plugin_api.add_data)(
+                    plugin_api.context,
+                    2,
+                    std::ptr::null(),
+                    scenario.as_ptr(),
+                    0
+                ),
+                OK
+            );
+            assert_eq!(
+                (plugin_api.add_location)(
+                    plugin_api.context,
+                    location_name.as_ptr(),
+                    12.25,
+                    -98.5,
+                    3.0,
+                    region.as_ptr(),
+                    district.as_ptr(),
+                    category.as_ptr(),
+                ),
+                OK
+            );
+        }
+
+        assert_eq!(
+            addon.data[0],
+            [catalog_row(0, "Emergency", "police_sedan", 0)]
+        );
+        assert_eq!(addon.data[1], [catalog_row(1, "Birds", "a_c_seagull", 0)]);
+        assert_eq!(
+            addon.data[2],
+            [catalog_row(2, "", "WORLD_HUMAN_STAND_MOBILE", 0)]
+        );
+        assert_eq!(addon.data[3].len(), 1);
+        let parsed = crate::locations::parse(&addon.data[3][0]);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "Test Pier");
+        assert_eq!(parsed[0].region, "Vice City");
+        assert_eq!((parsed[0].x, parsed[0].y, parsed[0].z), (12.25, -98.5, 3.0));
+    }
+
+    #[test]
+    fn catalog_api_rejects_missing_context_and_malformed_arguments() {
+        let addon = fixture_addon();
+        let plugin_api = addon.api;
+        let category = std::ffi::CString::new("Vehicles").unwrap();
+        let name = std::ffi::CString::new("adder").unwrap();
+
+        unsafe {
+            assert_eq!(
+                (plugin_api.add_data)(std::ptr::null_mut(), 0, category.as_ptr(), name.as_ptr(), 0),
+                NOT_ACTIVE
+            );
+            assert_eq!(
+                (plugin_api.add_location)(
+                    std::ptr::null_mut(),
+                    name.as_ptr(),
+                    0.0,
+                    0.0,
+                    0.0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                ),
+                NOT_ACTIVE
+            );
+            assert_eq!(
+                (plugin_api.add_data)(plugin_api.context, 3, category.as_ptr(), name.as_ptr(), 0),
+                BAD_ARG
+            );
+            assert_eq!(
+                (plugin_api.add_data)(
+                    plugin_api.context,
+                    0,
+                    category.as_ptr(),
+                    std::ptr::null(),
+                    0
+                ),
+                BAD_ARG
+            );
+            assert_eq!(
+                (plugin_api.add_location)(
+                    plugin_api.context,
+                    name.as_ptr(),
+                    f32::NAN,
+                    0.0,
+                    0.0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                ),
+                BAD_ARG
+            );
+        }
+        assert!(addon.data.iter().all(Vec::is_empty));
+    }
+
     #[test]
     fn ids_match_kerosene_rules() {
         assert!(valid_id("io.github.example-addon"));

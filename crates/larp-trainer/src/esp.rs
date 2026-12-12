@@ -5,7 +5,7 @@ use crate::mem::{ptr_ok, read, read_bytes};
 use crate::scriptthread::{PLAYER_PED_ID, handle_of, native};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
@@ -46,6 +46,10 @@ const DEAD: u8 = 4;
 const MINE: u8 = 8;
 
 static TAGS: Mutex<Option<HashMap<(u64, u32), u8>>> = Mutex::new(None);
+#[allow(clippy::type_complexity)]
+static ENTITIES: Mutex<Option<(Instant, u64, u64, Arc<Vec<Ent>>)>> = Mutex::new(None);
+type Scan = Option<(u64, Vec<Ent>, HashMap<(u64, u32), u8>, Duration)>;
+static SCAN_PENDING: Mutex<Option<mpsc::Receiver<Scan>>> = Mutex::new(None);
 static HWND_: AtomicUsize = AtomicUsize::new(0);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
@@ -154,6 +158,7 @@ fn project(c: &Cam, p: [f32; 3]) -> Option<(f32, f32)> {
     })
 }
 
+#[derive(Clone)]
 struct Ent {
     ptr: u64,
     generation: u32,
@@ -183,8 +188,10 @@ fn walk(g: &Game, n: u64, skip: u64, from: [f32; 3], range: f32, out: &mut Vec<E
         return;
     };
     for (i, f) in fl
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .enumerate()
     {
         let ptr = storage + i as u64 * elem;
@@ -232,7 +239,39 @@ pub fn tick(g: &Game) {
     }
     if mask() == 0 {
         *TAGS.lock().unwrap() = None;
+        *ENTITIES.lock().unwrap() = None;
+        *SCAN_PENDING.lock().unwrap() = None;
         return;
+    }
+    if mask() & LOOT != 0 {
+        loot_scan(g);
+    }
+    if mask() & (PEOPLE | VEHICLES) == 0 {
+        *ENTITIES.lock().unwrap() = None;
+        *TAGS.lock().unwrap() = None;
+        return;
+    }
+    let pending = SCAN_PENDING.lock().unwrap().take();
+    if let Some(rx) = pending {
+        match rx.try_recv() {
+            Ok(Some((me, ents, tags, took))) => {
+                static N: AtomicUsize = AtomicUsize::new(0);
+                if N.fetch_add(1, Ordering::Relaxed).is_multiple_of(240) {
+                    log!(
+                        "esp: classified {} entities in {} us (script thread)",
+                        tags.len(),
+                        took.as_micros()
+                    );
+                }
+                *TAGS.lock().unwrap() = Some(tags);
+                *ENTITIES.lock().unwrap() = Some((Instant::now(), g.base, me, Arc::new(ents)));
+            }
+            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {}
+            Err(mpsc::TryRecvError::Empty) => {
+                *SCAN_PENDING.lock().unwrap() = Some(rx);
+                return;
+            }
+        }
     }
     {
         let mut l = LAST.lock().unwrap();
@@ -241,16 +280,10 @@ pub fn tick(g: &Game) {
         }
         *l = Some(Instant::now());
     }
-    if mask() & LOOT != 0 {
-        loot_scan(g);
-    }
-    if mask() & (PEOPLE | VEHICLES) == 0 {
-        return;
-    }
     let g = *g;
-    let r = crate::scriptthread::call(move || {
+    let rx = crate::scriptthread::try_call_async(move || {
         let t = Instant::now();
-        let (_, ents) = entities(&g)?;
+        let (me_ptr, ents) = entities(&g)?;
         let me = native(PLAYER_PED_ID, &[])?;
         let yes = |id: u64, a: &[u64]| native(id, a).is_some_and(|r| r[0] & 0xff != 0);
         let tags: HashMap<(u64, u32), u8> = ents
@@ -279,20 +312,22 @@ pub fn tick(g: &Game) {
                 ((e.ptr, e.generation), tag)
             })
             .collect();
-        Some((tags, t.elapsed()))
-    })
-    .flatten();
-    if let Some((tags, took)) = r {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        if N.fetch_add(1, Ordering::Relaxed) % 240 == 0 {
-            log!(
-                "esp: classified {} entities in {} us (script thread)",
-                tags.len(),
-                took.as_micros()
-            );
-        }
-        *TAGS.lock().unwrap() = Some(tags);
+        Some((me_ptr, ents, tags, t.elapsed()))
+    });
+    if let Some(rx) = rx {
+        *SCAN_PENDING.lock().unwrap() = Some(rx);
     }
+}
+
+fn cached_entities(g: &Game) -> Option<(u64, Arc<Vec<Ent>>)> {
+    ENTITIES
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|(at, base, me, ents)| {
+            (*base == g.base && at.elapsed() <= Duration::from_secs(1))
+                .then(|| (*me, Arc::clone(ents)))
+        })
 }
 
 fn vehicle_name(hash: u64) -> Option<&'static str> {
@@ -574,7 +609,7 @@ unsafe fn render(g: &Game, h: HWND, s: &mut Surface, origin: POINT, full: bool) 
     }
     let (w, hh) = (s.w as f32, s.h as f32);
     let k = (s.h / 540).max(1);
-    if let (Some(cam), Some((me, ents))) = (camera(g), entities(g)) {
+    if let (Some(cam), Some((me, ents))) = (camera(g), cached_entities(g)) {
         let at = crate::game::world_position(me).unwrap_or(cam.pos);
         for l in LOOT_SEEN.lock().unwrap().iter() {
             let Some((x, y)) = project(&cam, l.pos) else {
@@ -595,7 +630,7 @@ unsafe fn render(g: &Game, h: HWND, s: &mut Surface, origin: POINT, full: bool) 
             s.text(x, r.bottom + k, &format!("{}  {d:.0} m", l.label), l.colour);
         }
         let tags = TAGS.lock().unwrap();
-        for e in &ents {
+        for e in ents.iter() {
             let tag = tags
                 .as_ref()
                 .and_then(|t| t.get(&(e.ptr, e.generation)))
@@ -679,7 +714,7 @@ unsafe fn render(g: &Game, h: HWND, s: &mut Surface, origin: POINT, full: bool) 
 fn run(g: Game) {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let class: Vec<u16> = "worldsmith_esp".encode_utf16().chain([0]).collect();
+        let class: Vec<u16> = "zlarp_trainer_esp".encode_utf16().chain([0]).collect();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(DefWindowProcW),
             hInstance: inst,
@@ -953,10 +988,13 @@ fn loot_scan(g: &Game) {
         return;
     };
     let fl: Vec<u32> = fl
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .collect();
     let weapon_vt = g.base + g.build.offsets.weapon_model_vt;
+    #[allow(clippy::type_complexity)]
     let mut found: Vec<(f32, usize, u32, u64, [f32; 3], String, u32)> = Vec::new();
     const BLOCK: usize = 64;
     for b0 in (0..fl.len()).step_by(BLOCK) {
@@ -974,7 +1012,10 @@ fn loot_scan(g: &Game) {
             let e = &buf[i * elem as usize..][..0x80];
             let pos = unpack(e, 0x70);
             let d2 = dot(sub(pos, at), sub(pos, at));
-            if !(d2 <= range * range) {
+            if !matches!(
+                d2.partial_cmp(&(range * range)),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            ) {
                 continue;
             }
             let arch = u64::from_le_bytes(e[0x20..0x28].try_into().unwrap());

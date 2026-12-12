@@ -13,7 +13,9 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn find_entry(table: &[u8], slot: u32) -> Option<usize> {
     table
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .position(|e| u32::from_le_bytes(e[8..12].try_into().unwrap()) == slot)
 }
 

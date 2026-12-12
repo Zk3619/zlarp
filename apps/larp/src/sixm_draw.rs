@@ -244,6 +244,21 @@ pub struct Scene {
     /// The game is drawing the radar this frame. When it is not, chat uses
     /// the radar's own corner instead of floating above an empty slot.
     pub radar_present: bool,
+    pub online_panel: Option<OnlinePanel>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OnlinePanel {
+    pub page: usize,
+    pub selected: usize,
+    pub endpoint: String,
+    pub join_password: String,
+    pub server_password: String,
+    pub status: String,
+    pub connected: bool,
+    pub companion_running: bool,
+    pub model_name: String,
+    pub models: Vec<String>,
 }
 
 pub fn paint(scene: &Scene, width: u32, height: u32) -> Vec<[u8; 4]> {
@@ -307,7 +322,261 @@ pub fn paint(scene: &Scene, width: u32, height: u32) -> Vec<[u8; 4]> {
         }
     }
     paint_chat(&mut pixels, width, height, scene);
+    if let Some(panel) = &scene.online_panel {
+        paint_online_panel(&mut pixels, width, height, panel);
+    }
     pixels
+}
+
+fn paint_online_panel(pixels: &mut [[u8; 4]], width: u32, height: u32, panel: &OnlinePanel) {
+    if width < 240 || height < 180 {
+        return;
+    }
+    let scale = (height as f32 / 900.0).clamp(0.7, 1.4);
+    let w = (600.0 * scale).min(width as f32 - 32.0) as i32;
+    let h = (420.0 * scale).min(height as f32 - 32.0) as i32;
+    let x = (width as i32 - w) / 2;
+    let y = (height as i32 - h) / 2;
+    fill_rect(pixels, width, height, x, y, w, h, [13, 18, 24, 238]);
+    fill_rect(
+        pixels,
+        width,
+        height,
+        x,
+        y,
+        w,
+        (3.0 * scale) as i32,
+        [90, 200, 194, 255],
+    );
+
+    let pages = [
+        larp_core::i18n::text("sixm.online.page.overview"),
+        larp_core::i18n::text("sixm.online.page.connect"),
+        larp_core::i18n::text("sixm.online.page.local_server"),
+        larp_core::i18n::text("sixm.online.page.character"),
+    ];
+    let page = panel.page.min(pages.len() - 1);
+    let px = (20.0 * scale).clamp(14.0, 24.0);
+    draw_ui_text(
+        pixels,
+        width,
+        height,
+        x + 28,
+        y + 25,
+        larp_core::i18n::text("sixm.online.title"),
+        px * 1.35,
+        [245, 248, 250],
+    );
+    let mut tx = x + 28;
+    for (i, title) in pages.iter().enumerate() {
+        let color = if i == page {
+            [112, 226, 213]
+        } else {
+            [145, 157, 169]
+        };
+        draw_ui_text(pixels, width, height, tx, y + 65, title, px * 0.8, color);
+        tx += (title.chars().count() as f32 * px * 0.52 + 24.0 * scale) as i32;
+    }
+    fill_rect(
+        pixels,
+        width,
+        height,
+        x + 25,
+        y + 94,
+        w - 50,
+        1,
+        [72, 84, 94, 255],
+    );
+
+    let rows: Vec<String> = match page {
+        0 => vec![
+            larp_core::i18n::format("sixm.online.status", &[&panel.status]),
+            larp_core::i18n::text("sixm.online.action.connect_to_server").into(),
+            larp_core::i18n::text("sixm.online.action.create_local_server").into(),
+            larp_core::i18n::format("sixm.online.current_character", &[&panel.model_name]),
+            if panel.companion_running {
+                larp_core::i18n::text("sixm.online.action.remove_test_player").into()
+            } else {
+                larp_core::i18n::text("sixm.online.action.create_test_player").into()
+            },
+            larp_core::i18n::text("sixm.online.action.change_model").into(),
+        ],
+        1 => vec![
+            larp_core::i18n::format("sixm.online.server_address", &[&panel.endpoint]),
+            larp_core::i18n::format(
+                "sixm.online.join_password",
+                &[&"*".repeat(panel.join_password.chars().count())],
+            ),
+            larp_core::i18n::text("sixm.online.connect").into(),
+            larp_core::i18n::text("sixm.online.disconnect").into(),
+            larp_core::i18n::text("sixm.online.back").into(),
+        ],
+        2 => vec![
+            larp_core::i18n::format(
+                "sixm.online.local_server_password",
+                &[&"*".repeat(panel.server_password.chars().count())],
+            ),
+            larp_core::i18n::text("sixm.online.action.start_local_server").into(),
+            larp_core::i18n::text("sixm.online.back").into(),
+        ],
+        _ => {
+            let mut rows = panel.models.clone();
+            if !panel.connected {
+                rows.insert(
+                    0,
+                    larp_core::i18n::text("sixm.online.connect_before_character").into(),
+                );
+            }
+            rows
+        }
+    };
+    let first_y = y + 125;
+    let stride = (31.0 * scale) as i32;
+    let visible_rows = ((h - 185).max(stride) / stride).max(1) as usize;
+    let first_row = panel
+        .selected
+        .saturating_sub(visible_rows / 2)
+        .min(rows.len().saturating_sub(visible_rows));
+    for (i, text) in rows.iter().enumerate().skip(first_row).take(visible_rows) {
+        let visible_index = i - first_row;
+        let ry = first_y + visible_index as i32 * stride;
+        if i == panel.selected {
+            fill_rect(
+                pixels,
+                width,
+                height,
+                x + 20,
+                ry - 4,
+                w - 40,
+                stride - 2,
+                [42, 67, 76, 230],
+            );
+            fill_rect(
+                pixels,
+                width,
+                height,
+                x + 20,
+                ry - 4,
+                (3.0 * scale) as i32,
+                stride - 2,
+                [112, 226, 213, 255],
+            );
+        }
+        let color = if page == 3 && !panel.connected && i == 0 {
+            [238, 185, 103]
+        } else if i == panel.selected {
+            [247, 249, 250]
+        } else {
+            [185, 194, 202]
+        };
+        draw_ui_text_limited(
+            pixels,
+            width,
+            height,
+            x + 34,
+            ry,
+            text,
+            px * 0.78,
+            color,
+            x + w - 24,
+        );
+    }
+
+    let footer = match page {
+        1 => larp_core::i18n::text("sixm.online.footer.connect"),
+        2 => larp_core::i18n::text("sixm.online.footer.start_server"),
+        3 => larp_core::i18n::text("sixm.online.footer.choose_character"),
+        _ => larp_core::i18n::text("sixm.online.footer.open"),
+    };
+    let footer_px = (px * 0.48).clamp(7.0, 12.0);
+    fill_rect(
+        pixels,
+        width,
+        height,
+        x + 25,
+        y + h - 62,
+        w - 50,
+        1,
+        [72, 84, 94, 255],
+    );
+    draw_ui_text_limited(
+        pixels,
+        width,
+        height,
+        x + 28,
+        y + h - 52,
+        larp_core::i18n::text("sixm.online.footer.navigation"),
+        footer_px,
+        [134, 151, 163],
+        x + w - 20,
+    );
+    draw_ui_text_limited(
+        pixels,
+        width,
+        height,
+        x + 28,
+        y + h - 31,
+        footer,
+        footer_px,
+        [134, 151, 163],
+        x + w - 20,
+    );
+}
+
+fn fill_rect(
+    pixels: &mut [[u8; 4]],
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    color: [u8; 4],
+) {
+    let x0 = x.max(0).min(width as i32) as u32;
+    let y0 = y.max(0).min(height as i32) as u32;
+    let x1 = (x + w).max(0).min(width as i32) as u32;
+    let y1 = (y + h).max(0).min(height as i32) as u32;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let i = (py * width + px) as usize;
+            let a = u32::from(color[3]);
+            let inv = 255 - a;
+            for (channel, src) in [(0, color[0]), (1, color[1]), (2, color[2])] {
+                pixels[i][channel] =
+                    ((u32::from(src) * a + u32::from(pixels[i][channel]) * inv) / 255) as u8;
+            }
+            pixels[i][3] = 255;
+        }
+    }
+}
+
+fn draw_ui_text(
+    pixels: &mut [[u8; 4]],
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    text: &str,
+    px: f32,
+    color: [u8; 3],
+) {
+    draw_ui_text_limited(pixels, width, height, x, y, text, px, color, width as i32);
+}
+
+fn draw_ui_text_limited(
+    pixels: &mut [[u8; 4]],
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    text: &str,
+    px: f32,
+    color: [u8; 3],
+    limit: i32,
+) {
+    let (gw, gh, mask) = larp_gpu::overlay::line_coverage(text, px);
+    blit_mask(pixels, width, height, x, y, gw, gh, &mask, color, limit);
 }
 
 /// Where the chat sits. With the radar on screen, the left edge matches the

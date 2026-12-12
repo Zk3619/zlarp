@@ -229,78 +229,108 @@ pub fn ask_scale(scale: f64) {
     ASKED_SCALE.store((scale as f32).to_bits(), Relaxed);
 }
 
-/// While Streamline FG ran we temporarily replaced OWN with DLSS Quality so
-/// FG tags a lower render/depth/MV footprint (debug-962435: OWN@4K Present
-/// ~46ms / ~20 native; Off Present ~22ms / ~35 native).
+/// Opt-in (`LARP_FG_OWN_DLSS=1`): while Streamline FG runs, temporarily
+/// replace OWN with DLSS Quality. Default off — FG follows the user's
+/// upscaler/scale ask (no forced downgrade).
 static FG_OWN_PROMOTED: AtomicBool = AtomicBool::new(false);
 static FG_OWN_SAVED_UPSCALER: AtomicU32 = AtomicU32::new(OWN);
 static FG_OWN_SAVED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
+/// When opt-in promote remakes scale, defer the FG proxy remake until
+/// [`resetting`] finishes — both in one present blew commit/pagefile
+/// (os error 1455).
+static FG_REBUILD_AFTER_PROMOTE: AtomicBool = AtomicBool::new(false);
 
 /// Light frame resets remake FFX/passthrough (or absorb an upscaler ask) but
 /// must **not** flush the kept-mip cache: emptying hundreds of MB forces a
 /// DirectStorage/disk refill storm while DLSS-G / swap-chain work also
-/// allocates — commit and disk hit 100% and the title freezes. Used for FG
-/// Off↔On and FG's temporary OWN→DLSS promote when VRAM still has headroom.
-/// Menu upscaler changes always take a full reset (see [`ask_upscaler`]).
+/// allocates — commit and disk hit 100% and the title freezes (play.log:
+/// FG Off + "VRAM pressure" empty → stall 20s). Used for FG Off↔On.
+/// Opt-in OWN→DLSS promote empties mips itself and takes a full reset.
+/// Menu upscaler changes take a full reset ([`ask_upscaler`]).
 static FG_LIGHT_RESET: AtomicBool = AtomicBool::new(false);
-
-/// Card-used MB at/above which a FG light reset still empties kept mips.
-/// ~10GB leaves room for DLSS/FG create without OOM on a 16GB card at 4K.
-const FG_LIGHT_VRAM_PRESSURE_MB: u64 = 10_000;
 
 fn fg_own_promote_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    // Default on: OWN@4K + Streamline FG Present-blocks (~half native) and the
-    // Off→On remake+alloc spike hang the machine. Temporary DLSS Quality while
-    // FG is on cuts FG's colour/depth/MV footprint. Set LARP_FG_OWN_DLSS=0 to
-    // keep OWN sharpness (not recommended at ≥1440p with FG).
+    // Default off: keep the user's upscaler/scale while FG is on.
+    // OWN@4K + FG Present-blocks (~half native); pick DLSS/FSR in settings
+    // if you want a lower FG footprint. `LARP_FG_OWN_DLSS=1` restores the
+    // old temporary OWN→DLSS Quality promote.
     *ON.get_or_init(|| match std::env::var("LARP_FG_OWN_DLSS") {
-        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
-        Err(_) => true,
+        Ok(v) => matches!(v.trim(), "1" | "true" | "on" | "yes"),
+        Err(_) => false,
     })
 }
 
-/// Streamline FG on + title OWN → DLSS Quality until FG turns off (default;
-/// `LARP_FG_OWN_DLSS=0` disables), so FG tags a lower render/depth/MV footprint.
-pub(crate) fn promote_for_streamline_fg() {
-    if !fg_own_promote_enabled() || !ready(DLSS) {
-        return;
+/// Opt-in (`LARP_FG_OWN_DLSS=1`): Streamline FG on + title OWN → DLSS Quality
+/// until FG turns off. Default does nothing so FG keeps the user's upscaler.
+///
+/// Safe to call repeatedly: early asks often land before NGX is `ready`.
+///
+/// Returns whether this call newly promoted (callers defer FG swap-chain
+/// rebuild until [`resetting`] finishes the scale remake).
+pub(crate) fn promote_for_streamline_fg() -> bool {
+    if !fg_own_promote_enabled() {
+        return false;
+    }
+    if FG_OWN_PROMOTED.load(Relaxed) {
+        return false;
+    }
+    if !ready(DLSS) {
+        return false;
     }
     if upscaler() != OWN {
-        return;
+        return false;
     }
     if FG_OWN_PROMOTED.swap(true, Relaxed) {
-        return;
+        return false;
     }
     FG_OWN_SAVED_UPSCALER.store(ASKED_UPSCALER.load(Relaxed), Relaxed);
     FG_OWN_SAVED_SCALE.store(ASKED_SCALE.load(Relaxed), Relaxed);
     ASKED_UPSCALER.store(DLSS, Relaxed);
     // Menu "quality" ≈ 0.667 of output; FG then runs on ~1440p colour at 4K.
     ASKED_SCALE.store((0.667_f32).to_bits(), Relaxed);
-    // Promote allocates DLSS; free held mips under pressure (same OOM class as
-    // ask_upscaler amid FG). Light path only when the card still has headroom.
-    request_fg_memory_aware_reset();
+    // Scale 1.0→0.667 remakes the title's RT set. Free kept mips *before* that
+    // remake so DLSS+new RTs are not layered on ~9GB of cache (commit/pagefile
+    // blow-up, os error 1455). Full reset (not light): settle + empty already
+    // done; FG proxy rebuild is deferred via [`FG_REBUILD_AFTER_PROMOTE`].
+    let before_mb = card_used_mb();
+    let freed = crate::mips::empty_kept_for_frame_reset();
     tracing::info!(
-        "upscaler: temporarily using DLSS Quality while Streamline FG is on (LARP_FG_OWN_DLSS=0 keeps OWN)"
+        before_mb,
+        freed_mips_mb = freed >> 20,
+        "upscaler: emptied held mips before OWN→DLSS promote for FG"
+    );
+    request_frame_reset();
+    tracing::info!(
+        "upscaler: LARP_FG_OWN_DLSS — temporarily using DLSS Quality while Streamline FG is on"
     );
     // #region agent log
     crate::agent_dbg::log(
         "A,D",
         "dlss.rs:promote_for_streamline_fg",
-        "OWN promoted to DLSS Quality for FG",
+        "OWN promoted to DLSS Quality for FG (opt-in)",
         "{\"from\":\"OWN\",\"to\":\"DLSS\",\"scale\":0.667}",
     );
     // #endregion
+    true
 }
 
-/// Restores the upscaler ask saved by [`promote_for_streamline_fg`].
+/// Mark that Streamline FG's proxy remake should wait until after a promote
+/// scale remake ([`resetting`]).
+pub(crate) fn defer_fg_swapchain_rebuild_after_promote() {
+    FG_REBUILD_AFTER_PROMOTE.store(true, Ordering::Release);
+}
+
+/// Restores the upscaler ask saved by opt-in [`promote_for_streamline_fg`].
 pub(crate) fn restore_after_streamline_fg() {
+    // Off before promote's reset finished: drop the deferred On rebuild.
+    FG_REBUILD_AFTER_PROMOTE.store(false, Ordering::Release);
     if !FG_OWN_PROMOTED.swap(false, Relaxed) {
         return;
     }
     ASKED_UPSCALER.store(FG_OWN_SAVED_UPSCALER.load(Relaxed), Relaxed);
     ASKED_SCALE.store(FG_OWN_SAVED_SCALE.load(Relaxed), Relaxed);
-    request_fg_memory_aware_reset();
+    request_fg_light_frame_reset();
     tracing::info!("upscaler: Streamline FG off — restored previous upscaler ask");
     // #region agent log
     crate::agent_dbg::log(
@@ -542,27 +572,17 @@ pub(crate) fn on() -> bool {
 ///
 /// FG Off↔On uses [`request_fg_light_frame_reset`]: skip emptying kept mips
 /// so the toggle does not refill hundreds of MB from disk while DLSS-G allocates.
-/// Under VRAM pressure the light path still empties — otherwise DLSS/FG create
-/// races the kept-mip cache past the DXGI budget (OOM abort).
 pub fn resetting() {
     crate::slotfree::frame_reset();
     let before_mb = card_used_mb();
     let light = FG_LIGHT_RESET.swap(false, Ordering::AcqRel);
-    let under_pressure = before_mb >= FG_LIGHT_VRAM_PRESSURE_MB;
-    let freed_mips = if light && !under_pressure {
+    let freed_mips = if light {
         tracing::info!(
             before_mb,
             "upscaler: FG light frame reset — keeping held mips (skip disk refill storm)"
         );
         0
     } else {
-        if light && under_pressure {
-            tracing::info!(
-                before_mb,
-                pressure_mb = FG_LIGHT_VRAM_PRESSURE_MB,
-                "upscaler: FG light reset under VRAM pressure — emptying held mips"
-            );
-        }
         crate::mips::empty_kept_for_frame_reset()
     };
     let settle_ms = reset_settle_ms();
@@ -598,6 +618,14 @@ pub fn resetting() {
             settle_ms,
             "upscaler: frame reset prepared card memory before rebuild"
         );
+    }
+    // Opt-in promote finished remaking RTs; now remake the Streamline proxy
+    // so FG alloc does not stack on the scale transition.
+    if FG_REBUILD_AFTER_PROMOTE.swap(false, Ordering::AcqRel) {
+        tracing::info!(
+            "swap chain: FG rebuild after opt-in OWN→DLSS promote reset (deferred to avoid commit spike)"
+        );
+        crate::host::request_fg_swapchain_rebuild();
     }
 }
 
@@ -672,16 +700,6 @@ pub fn answers() -> bool {
 pub(crate) fn request_fg_light_frame_reset() {
     FG_LIGHT_RESET.store(true, Ordering::Release);
     request_frame_reset();
-}
-
-/// Like [`request_fg_light_frame_reset`], but falls back to a full mip flush
-/// when the card is already near the DXGI budget (promote/restore allocate).
-fn request_fg_memory_aware_reset() {
-    if card_used_mb() >= FG_LIGHT_VRAM_PRESSURE_MB {
-        request_frame_reset();
-    } else {
-        request_fg_light_frame_reset();
-    }
 }
 
 /// Asks the title for a frame reset so FG passthrough can create or tear
@@ -1446,13 +1464,6 @@ fn preset() -> u32 {
         }),
         Err(_) => PRESET_M,
     }
-}
-
-/// Parses a `LARP_DLSS_PRESET` value (letter A–O, 0–15, `default`, or
-/// `auto`). Unknown → M. `auto` stays as [`PRESET_AUTO`] so [`preset_for`]
-/// can follow the quality mode (#3452).
-pub(crate) fn parse_preset_value(v: &str) -> u32 {
-    parse_preset(v).unwrap_or(PRESET_M)
 }
 
 fn parse_preset(v: &str) -> Result<u32, &str> {

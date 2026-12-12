@@ -8,7 +8,10 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::host::transition;
 
-const SLOTS: usize = 4;
+/// Ring depth for timestamp readback. Must exceed typical in-flight presents under
+/// [`crate::host::late`] (and FG); a short ring makes `Map` on the readback wait for the
+/// GPU — a CPU hitch that is independent of NR resolution.
+const SLOTS: usize = 16;
 const DELTA_SAMPLE_INTERVAL: usize = 30;
 /// 4 timestamps per slot: [total_start, eval_start, eval_end, total_end].
 const QUERIES_PER_SLOT: u32 = 4;

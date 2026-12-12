@@ -18,6 +18,7 @@ pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R 
 }
 
 mod addons;
+mod animals;
 mod body;
 mod build;
 mod car;
@@ -73,6 +74,53 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Published for host-poll nav (`pump_host_keys`), same Game the worker uses.
+static HOST_GAME: std::sync::Mutex<Option<locate::Game>> = std::sync::Mutex::new(None);
+
+#[derive(Default)]
+struct OpenKeyLatch {
+    held: AtomicBool,
+    requested: AtomicBool,
+}
+
+impl OpenKeyLatch {
+    fn observe(&self, down: bool) {
+        if down {
+            if !self.held.swap(true, Ordering::AcqRel) {
+                self.requested.store(true, Ordering::Release);
+            }
+        } else {
+            self.held.store(false, Ordering::Release);
+        }
+    }
+
+    fn take(&self) -> bool {
+        self.requested.swap(false, Ordering::AcqRel)
+    }
+
+    fn reset(&self) {
+        self.held.store(false, Ordering::Release);
+        self.requested.store(false, Ordering::Release);
+    }
+}
+
+static OPEN_KEY: OpenKeyLatch = OpenKeyLatch {
+    held: AtomicBool::new(false),
+    requested: AtomicBool::new(false),
+};
+
+static ACT_KEY: OpenKeyLatch = OpenKeyLatch {
+    held: AtomicBool::new(false),
+    requested: AtomicBool::new(false),
+};
+
+/// F12 — SixM online panel toggle (same host latch style as F10 / trainer open).
+static ONLINE_TOGGLE: OpenKeyLatch = OpenKeyLatch {
+    held: AtomicBool::new(false),
+    requested: AtomicBool::new(false),
+};
+
+const VK_F12: u16 = 0x7b;
 
 /// Trainer lifetime owned by the host, dropped before the mapped title image.
 /// Only one runtime may be started in a process (upstream native tables are cached).
@@ -149,6 +197,7 @@ impl Drop for Runtime {
         vmhook::remove();
         menu::remove();
         esp::remove();
+        *HOST_GAME.lock().unwrap_or_else(|e| e.into_inner()) = None;
         ACTIVE.store(false, Ordering::Release);
     }
 }
@@ -164,9 +213,81 @@ pub fn sync_multiplayer_players(players: Vec<MultiplayerPlayer>) {
     multiplayer::publish(players);
 }
 
+/// Gate all multiplayer-only model and remote-ped behavior on an authenticated session.
+pub fn set_multiplayer_online(online: bool) {
+    multiplayer::set_online(online);
+}
+
+/// Curated Favorites shared by the in-game online panel and trainer's quick picker.
+pub fn multiplayer_model_options() -> &'static [(&'static str, u64)] {
+    &people::ONLINE_MODELS
+}
+
+/// Full ped catalog grouped by top-level category (protagonists first) for the online character browser.
+pub fn multiplayer_model_catalog() -> &'static [(String, Vec<(String, u64)>)] {
+    people::model_catalog()
+}
+
+/// Translate a vehicle or ped catalog category using the trainer's shared labels.
+pub fn multiplayer_catalog_label(category: &str) -> String {
+    menu::catalog_group_label(category)
+}
+
 /// Latest game-thread sample of the actual local ped, including its model.
 pub fn multiplayer_local_player() -> Option<MultiplayerPlayer> {
     multiplayer::local_player()
+}
+
+/// Queue the server-selected character model for application on the game script thread.
+pub fn request_multiplayer_model(model: u64) {
+    multiplayer::request_local_model(model);
+}
+
+/// Sync SixM online panel open state with host input (same role as F10's
+/// `menu_open`: open ⇒ feed+block, closed ⇒ neither).
+pub fn set_online_panel_open(open: bool) {
+    menu::set_online_input_capture(open);
+}
+
+/// Whether the SixM online panel is open and owns keyboard like F10.
+pub fn online_panel_open() -> bool {
+    menu::online_input_capture()
+}
+
+/// Backward-compatible alias used by the gameinput block check.
+pub fn online_input_captured() -> bool {
+    online_panel_open()
+}
+
+/// Consume one keyboard press for the online panel (fed from host gameinput).
+pub fn take_online_key() -> Option<(u16, bool)> {
+    menu::take_online_key()
+}
+
+/// F12 edge from the same host poll as F10 — SixM toggles the online panel.
+pub fn take_online_toggle() -> bool {
+    ONLINE_TOGGLE.take()
+}
+
+pub(crate) fn reset_online_toggle() {
+    ONLINE_TOGGLE.reset();
+}
+
+/// Close the trainer menu (F12 / F10 opening another overlay).
+pub fn close_menu() {
+    OPEN_KEY.reset();
+    ACT_KEY.reset();
+    menu::close();
+}
+
+/// Host overlay toggle keys (F10 / trainer open+act / F12) — window sinks must
+/// not swallow these so every overlay stays reachable like F10.
+pub fn is_host_overlay_toggle(vk: u8) -> bool {
+    let vk = u16::from(vk);
+    vk == 0x79
+        || vk == VK_F12
+        || vk == menu::KEY_OPEN.load(Ordering::Relaxed)
+        || vk == menu::KEY_ACT.load(Ordering::Relaxed)
 }
 
 /// Host weather recovery yields while the user selected weather or No rain.
@@ -183,34 +304,60 @@ pub fn open_key() -> String {
     config::key_name(menu::KEY_OPEN.load(Ordering::Relaxed))
 }
 
-/// F10 settings always take priority over trainer navigation and search.
+/// F10 settings always take priority over trainer and online (same as before).
 pub fn set_settings_open(open: bool) {
     SETTINGS_OPEN.store(open, Ordering::Release);
     if open {
+        OPEN_KEY.reset();
+        ACT_KEY.reset();
+        ONLINE_TOGGLE.reset();
         menu::close();
+        menu::set_online_input_capture(false);
     }
 }
 
-/// Consume opening/closing keys too, before the 50 ms trainer worker catches up.
-/// A bounded release latch prevents a held navigation key leaking on close.
+pub(crate) fn take_open_request() -> bool {
+    OPEN_KEY.take()
+}
+
+pub(crate) fn take_act_request() -> bool {
+    ACT_KEY.take()
+}
+
+/// Host gameinput poll — same path as F10 (`menu_input` → raw_vks).
+///
+/// F3/F4 (trainer), F12 (online), and F10 (settings, handled beside this) each
+/// edge-toggle independently. Opening one overlay closes the others; there is
+/// no separate sticky "capture vs panel" mutex.
 pub fn blocks_input(keys: &[u8]) -> bool {
-    static RELEASE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     if !ACTIVE.load(Ordering::Acquire) || SETTINGS_OPEN.load(Ordering::Acquire) {
         return false;
     }
-    let opening = keys
-        .iter()
-        .any(|&k| u16::from(k) == menu::KEY_OPEN.load(Ordering::Relaxed));
-    let mut release = RELEASE.lock().unwrap_or_else(|e| e.into_inner());
-    if is_open() || opening {
-        *release = Some(std::time::Instant::now());
-        return true;
+    let open_vk = menu::KEY_OPEN.load(Ordering::Relaxed);
+    let act_vk = menu::KEY_ACT.load(Ordering::Relaxed);
+    let opening = keys.iter().any(|&k| u16::from(k) == open_vk);
+    let acting = keys.iter().any(|&k| u16::from(k) == act_vk);
+    let f12 = keys.iter().any(|&k| u16::from(k) == VK_F12);
+    // Always arm every overlay toggle (F10-style). Exclusivity is applied when
+    // the edge is taken — never by muting another overlay's latch.
+    OPEN_KEY.observe(opening);
+    ACT_KEY.observe(acting);
+    ONLINE_TOGGLE.observe(f12);
+    // Apply open/close on this poll — same timing as F10 — so a busy trainer
+    // worker cannot leave the latch pending and the menu feeling dead in-game.
+    if OPEN_KEY.take() {
+        menu::toggle_open_from_host();
     }
-    if release.is_some_and(|at| !keys.is_empty() && at.elapsed() < Duration::from_secs(2)) {
-        return true;
+    menu::feed_host_keys(keys);
+    menu::feed_online_host_keys(keys);
+    // Apply nav on this poll (F10-style) — do not wait for the worker.
+    if is_open()
+        && let Ok(guard) = HOST_GAME.lock()
+        && let Some(g) = *guard
+    {
+        menu::pump_host_keys(&g);
     }
-    *release = None;
-    false
+    is_open() || online_panel_open() || opening || f12
 }
 
 pub(crate) fn pressed(vk: u16) -> bool {
@@ -235,12 +382,27 @@ pub(crate) fn nap(d: Duration) -> bool {
         if STOP.load(Ordering::Acquire) {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(20)));
     }
     !STOP.load(Ordering::Acquire)
 }
 
+fn player_ready(g: &locate::Game) -> bool {
+    game::player_ped(g)
+        .ok()
+        .and_then(game::world_position)
+        .is_some_and(|p| p[0] != 0.0)
+}
+
 fn run(g: locate::Game) {
+    // Bindings must be live before the menu hook/tick, otherwise F3/F4 look
+    // "dead" for the whole steady-player wait (and that wait used to block tick).
+    settings::load_preferences();
+    *HOST_GAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
     log!(
         "game build {} at {:#x}; trainer menu = {} (F10 remains zlarp settings)",
         g.build.name,
@@ -249,42 +411,51 @@ fn run(g: locate::Game) {
     );
     menu::install();
     esp::install(&g);
-    // Wait for a stable player before restoring modifications.
-    let mut steady = 0;
-    while steady < 10 {
-        steady = if game::player_ped(&g)
-            .ok()
-            .and_then(game::world_position)
-            .is_some_and(|p| p[0] != 0.0)
-        {
-            steady + 1
-        } else {
-            0
-        };
-        if !nap(Duration::from_secs(1)) {
-            return;
-        }
-    }
-    settings::load(&g);
-    props::load();
+    // Restore world/player mods only after a short stable ped sample. Menu
+    // open/nav must keep ticking the whole time — a flaky ped used to reset the
+    // old 10×1s wait and leave hotkeys unresponsive for minutes.
+    let mut steady = 0u32;
+    let mut mods_loaded = false;
     let mut fp = false;
-    while nap(Duration::from_millis(50)) {
+    while nap(Duration::from_millis(if menu::is_open() { 8 } else { 50 })) {
         guard("worker tick", || {
             menu::tick(&g);
-            addons::tick();
-            esp::tick(&g);
-            garage::tick(&g);
-            wanted::tick(&g);
-            wallet::tick(&g);
-            toggles::run_tick(&g);
-            world::traffic_tick(&g);
-            world::chaos_tick(&g);
-            player::tick(&g);
-            multiplayer::tick(&g);
-            settings::save();
+            // While the menu is open, skip world/mod ticks so nav on the host
+            // poll is not fighting worker hitch (F10 settings does the same).
+            if mods_loaded && !menu::is_open() {
+                addons::tick();
+                esp::tick(&g);
+                garage::tick(&g);
+                wanted::tick(&g);
+                wallet::tick(&g);
+                toggles::run_tick(&g);
+                animals::tick(&g);
+                world::traffic_tick(&g);
+                world::chaos_tick(&g);
+                player::tick(&g);
+                multiplayer::tick(&g);
+                settings::save();
+            }
         });
+        if !mods_loaded {
+            if player_ready(&g) {
+                steady = steady.saturating_add(1);
+            } else {
+                steady = 0;
+            }
+            // ~10 × 50 ms of a live ped (0.5 s), not 10 × 1 s with full reset.
+            if steady >= 10 {
+                guard("load trainer mods", || {
+                    settings::load(&g);
+                    props::load();
+                });
+                mods_loaded = true;
+                log!("trainer: player stable; modifications restored");
+            }
+        }
         let now_fp = guard("first person hotkey", || {
-            hotkey::down()
+            mods_loaded
+                && hotkey::down()
                 && !menu::is_open()
                 && !SETTINGS_OPEN.load(Ordering::Acquire)
                 && game_focused()
@@ -295,4 +466,72 @@ fn run(g: locate::Game) {
         fp = now_fp;
     }
     guard("multiplayer ped cleanup", || multiplayer::shutdown(&g));
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::OpenKeyLatch;
+
+    #[test]
+    fn short_open_key_press_survives_until_the_worker_takes_it() {
+        let latch = OpenKeyLatch::default();
+
+        latch.observe(true);
+        latch.observe(false);
+
+        assert!(latch.take());
+        assert!(!latch.take());
+    }
+
+    #[test]
+    fn held_open_key_queues_only_one_toggle() {
+        let latch = OpenKeyLatch::default();
+
+        latch.observe(true);
+        latch.observe(true);
+        assert!(latch.take());
+        assert!(!latch.take());
+
+        latch.observe(false);
+        latch.observe(true);
+        assert!(latch.take());
+    }
+
+    #[test]
+    fn settings_menu_discards_a_pending_trainer_toggle() {
+        let latch = OpenKeyLatch::default();
+
+        latch.observe(true);
+        latch.reset();
+
+        assert!(!latch.take());
+    }
+
+    #[test]
+    fn reset_while_key_still_down_would_rearm_the_edge() {
+        // Documents why closing the online panel must not reset ONLINE_TOGGLE:
+        // take() leaves held=true; a full reset while F12 is down makes the next
+        // observe() look like a fresh press (close then reopen).
+        let latch = OpenKeyLatch::default();
+        latch.observe(true);
+        assert!(latch.take());
+        latch.reset();
+        latch.observe(true);
+        assert!(
+            latch.take(),
+            "reset + still-down must rearm; callers must not reset on capture end"
+        );
+    }
+
+    #[test]
+    fn take_leaves_held_so_a_still_down_key_does_not_rearm() {
+        let latch = OpenKeyLatch::default();
+        latch.observe(true);
+        assert!(latch.take());
+        latch.observe(true);
+        assert!(!latch.take());
+        latch.observe(false);
+        latch.observe(true);
+        assert!(latch.take());
+    }
 }

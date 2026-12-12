@@ -220,6 +220,10 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     }
     if cached_radial_wheel_active() || mouse::right_stick_mouse_active() {
         clear_motion();
+        // Keep `LAST_LOOK_US` fresh while the title is actively calling `look_pull`
+        // so releasing Alt / drag / radial wheel hands back directly to `camera_live()`
+        // without a 1-poll fallback into `smooth_mouse_stick` (#4568).
+        LAST_LOOK_US.store(now_us(), Ordering::Relaxed);
         return;
     }
     let (dx, dy) = take_motion(block as usize, now_us());

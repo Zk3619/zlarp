@@ -40,6 +40,8 @@
 //! - A long report continues on lines indented two spaces; no line much
 //!   past 200 characters.
 
+use std::io::Write;
+
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -76,23 +78,104 @@ pub fn init() {
         .try_init();
 }
 
+/// The filter `LARP_LOG`'s value asks for, else `RUST_LOG`'s, else
+/// [`DEFAULT`]. Whitespace goes around directives and `=`; an empty value,
+/// or one with only commas and spaces, is as unset. A value that is set
+/// but does not parse is reported on stderr before [`DEFAULT`] is used.
 fn filter(larp: Option<String>, rust: Option<String>) -> EnvFilter {
-    [larp, rust]
+    filter_to(larp, rust, &mut std::io::stderr())
+}
+
+/// Like [`filter`], writing parse failures to `warn`.
+fn filter_to(larp: Option<String>, rust: Option<String>, warn: &mut impl Write) -> EnvFilter {
+    let Some((source, v)) = [("LARP_LOG", larp), ("RUST_LOG", rust)]
         .into_iter()
-        .flatten()
-        .map(|value| value.trim().to_owned())
-        .find(|value| !value.is_empty())
-        .and_then(|value| EnvFilter::try_new(value).ok())
-        .unwrap_or_else(|| EnvFilter::new(DEFAULT))
+        .find_map(|(source, value)| normalize_filter_value(&value?).map(|v| (source, v)))
+    else {
+        return EnvFilter::new(DEFAULT);
+    };
+    let parsed = if v.split(',').any(is_invalid_bare_numeric_level) {
+        Err("invalid bare numeric level".to_owned())
+    } else {
+        EnvFilter::try_new(&v).map_err(|error| error.to_string())
+    };
+    match parsed {
+        Ok(filter) => filter,
+        Err(error) => {
+            let shown = truncated_filter_value(&v);
+            let _ = writeln!(
+                warn,
+                "larp: {source} value {shown:?} could not be parsed ({error}); \
+                 using the default filter"
+            );
+            EnvFilter::new(DEFAULT)
+        }
+    }
+}
+
+/// Each comma-separated directive trimmed, empty ones dropped, rejoined with
+/// `,`, or `None` when nothing remains.
+fn normalize_filter_value(value: &str) -> Option<String> {
+    let chunks: Vec<String> = value
+        .split(',')
+        .map(|chunk| {
+            let chunk = chunk.trim();
+            if chunk.contains('[') {
+                chunk.to_owned()
+            } else if let Some(eq) = chunk.find('=') {
+                let (target, level) = chunk.split_at(eq);
+                format!("{}={}", target.trim_end(), level[1..].trim_start())
+            } else {
+                chunk.to_owned()
+            }
+        })
+        .filter(|chunk| !chunk.is_empty())
+        .collect();
+    (!chunks.is_empty()).then(|| chunks.join(","))
+}
+
+fn is_invalid_bare_numeric_level(chunk: &str) -> bool {
+    let digits = chunk.strip_prefix('-').unwrap_or(chunk);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    if chunk.starts_with('-') {
+        return true;
+    }
+    let digits = digits.trim_start_matches('0');
+    match digits.as_bytes() {
+        [] => false,
+        [digit] => *digit > b'5',
+        _ => true,
+    }
+}
+
+fn truncated_filter_value(value: &str) -> String {
+    const MAX_CHARS: usize = 200;
+    if value.chars().count() <= MAX_CHARS {
+        value.to_owned()
+    } else {
+        let truncated: String = value.chars().take(MAX_CHARS).collect();
+        format!("{truncated}…")
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT, filter};
+    use super::{DEFAULT, filter, filter_to};
     use tracing_subscriber::filter::LevelFilter;
 
     fn read(larp: Option<&str>, rust: Option<&str>) -> String {
         filter(larp.map(str::to_owned), rust.map(str::to_owned)).to_string()
+    }
+
+    fn read_warning(larp: Option<&str>, rust: Option<&str>) -> (String, String) {
+        let mut warn = Vec::new();
+        let filter = filter_to(larp.map(str::to_owned), rust.map(str::to_owned), &mut warn);
+        (
+            filter.to_string(),
+            String::from_utf8(warn).unwrap_or_default(),
+        )
     }
 
     #[test]
@@ -121,5 +204,96 @@ mod tests {
         assert_eq!(read(Some("warn"), Some("trace")), "warn");
         assert_eq!(read(None, Some("trace")), "trace");
         assert_eq!(read(None, None), DEFAULT);
+    }
+
+    #[test]
+    fn spaces_after_commas_do_not_panic_or_discard_a_directive() {
+        let (filter, warning) = read_warning(Some("info, larp=debug"), None);
+        assert!(warning.is_empty(), "valid value warned: {warning}");
+        assert_eq!(filter, "larp=debug,info");
+        let (filter, warning) = read_warning(Some("info, é=info"), None);
+        assert!(warning.is_empty(), "valid value warned: {warning}");
+        assert_eq!(filter, "é=info,info");
+    }
+
+    #[test]
+    fn spaces_around_equals_are_not_part_of_the_filter() {
+        for value in [
+            "larp =trace",
+            "larp= trace",
+            "larp = trace",
+            "larp=trace ,info",
+        ] {
+            let (filter, warning) = read_warning(Some(value), None);
+            assert!(warning.is_empty(), "{value:?} warned: {warning}");
+            if value == "larp=trace ,info" {
+                assert_eq!(filter, "larp=trace,info", "{value:?}");
+            } else {
+                assert_eq!(filter, "larp=trace", "{value:?}");
+            }
+        }
+        let (shown, warning) = read_warning(Some("info, debug"), None);
+        assert!(warning.is_empty(), "valid value warned: {warning}");
+        assert_eq!(shown, "debug");
+        let level = filter(Some("info, debug".into()), None).max_level_hint();
+        assert_eq!(level, Some(LevelFilter::DEBUG));
+    }
+
+    #[test]
+    fn a_comma_only_value_is_as_unset() {
+        for value in [",", ",,", " , "] {
+            let (filter, warning) = read_warning(Some(value), None);
+            assert_eq!(filter, DEFAULT, "{value:?}");
+            assert!(warning.is_empty(), "{value:?} warned: {warning}");
+        }
+        assert_eq!(read(Some(","), Some("warn")), "warn");
+        assert_eq!(read(Some("info,"), None), "info");
+        let level = filter(Some(",".into()), None).max_level_hint();
+        assert_ne!(
+            level,
+            Some(LevelFilter::OFF),
+            "a comma-only LARP_LOG must not silence every line"
+        );
+    }
+
+    #[test]
+    fn bare_numeric_levels_outside_0_to_5_warn_and_fall_back_to_default() {
+        for value in ["6", "99", "-1", "info,6"] {
+            let (filter, warning) = read_warning(Some(value), None);
+            assert_eq!(filter, DEFAULT, "{value:?}");
+            assert!(warning.contains("default filter"), "{value:?}: {warning}");
+        }
+        assert_eq!(read(Some("5"), None), "trace");
+        assert_eq!(read(Some("0"), None), "off");
+        let (_, warning) = read_warning(Some("5"), None);
+        assert!(warning.is_empty(), "valid value warned: {warning}");
+    }
+
+    #[test]
+    fn a_bare_typo_word_stays_a_dead_target_at_trace() {
+        let (filter, warning) = read_warning(Some("trac"), None);
+        assert!(warning.is_empty(), "pinned behaviour warned: {warning}");
+        assert_eq!(filter, "trac=trace");
+    }
+
+    #[test]
+    fn an_empty_level_stays_trace() {
+        let (filter, warning) = read_warning(Some("a="), None);
+        assert!(warning.is_empty(), "pinned behaviour warned: {warning}");
+        assert_eq!(filter, "a=trace");
+    }
+
+    #[test]
+    fn the_warning_names_the_variable_and_truncates_the_value() {
+        let (_, warning) = read_warning(Some("larp_gpu=trac"), None);
+        assert!(warning.contains("LARP_LOG"), "{warning}");
+        assert!(warning.contains("default filter"), "{warning}");
+        let (_, warning) = read_warning(None, Some("larp_gpu=trac"));
+        assert!(warning.contains("RUST_LOG"), "{warning}");
+
+        let long = format!("{}=trac", "x".repeat(300));
+        let (_, warning) = read_warning(Some(&long), None);
+        assert!(!warning.contains(&"x".repeat(201)), "value not truncated");
+        assert!(warning.contains('…'), "{warning}");
     }
 }

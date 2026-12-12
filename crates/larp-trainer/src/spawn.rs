@@ -867,6 +867,10 @@ pub fn ensure_loaded(g: &Game, model: u32) -> bool {
         if t.elapsed() > std::time::Duration::from_secs(5)
             || !crate::nap(std::time::Duration::from_millis(100))
         {
+            let hash = model_info(g, model)
+                .and_then(|mi| read::<u64>(mi + 0x60))
+                .unwrap_or(0);
+            log!("spawn: model {model:#x} ({hash:#018x}) failed to stream within 5 s");
             return false;
         }
     }
@@ -1084,6 +1088,10 @@ const VEHICLE_PARAMS_DEFAULTS: &[(usize, u32, usize)] = &[
 ];
 
 pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) -> Option<u64> {
+    let requested_hash = model_info(g, model)
+        .and_then(|mi| read::<u64>(mi + 0x60))
+        .unwrap_or(0);
+    log!("spawn: vehicle request model {model:#x} ({requested_hash:#018x})");
     if !ensure_loaded(g, model) {
         return None;
     }
@@ -1274,7 +1282,38 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
         let q = queue(mgr, veh, p, -1);
         log!("spawn: queued for setup: {q}");
         veh
-    });
+    })
+    .filter(|&veh| is_live_vehicle(&g, veh));
+    if v.is_none() {
+        log!(
+            "spawn: internal vehicle creation failed for model {model:#x} ({hash:#018x}); trying the game vehicle task"
+        );
+        let heading = (-dir[0]).atan2(dir[1]).to_degrees();
+        if let Some(handles) = crate::scriptspawn::vehicle(&g, hash, world, heading) {
+            let veh = vehicles_near(&g, [world[0], world[1]], 12.0)
+                .into_iter()
+                .filter(|&veh| crate::scriptthread::handle_of(g.base, veh) == handles)
+                .min_by(|&a, &b| {
+                    let distance = |veh| {
+                        world_position(veh)
+                            .map_or(f32::INFINITY, |p| (p[0] - world[0]).hypot(p[1] - world[1]))
+                    };
+                    distance(a).total_cmp(&distance(b))
+                });
+            if let Some(veh) = veh {
+                log!("spawn: game vehicle task created {veh:#x} for model {model:#x}");
+                crate::vehicle_key::watch_spawn(g.base, veh);
+                crate::vehicle_tracker::watch_spawn(&g, veh);
+                LAST_VEHICLE.store(veh, std::sync::atomic::Ordering::Relaxed);
+                SPAWNED_VEHICLES.lock().unwrap().push(veh);
+                journal(&format!("ok {hash:016x}"));
+                return Some(veh);
+            }
+            log!(
+                "spawn: game vehicle task completed but its vehicle was not found near the requested position"
+            );
+        }
+    }
     if let Some(veh) = v.filter(|&v| v != 0)
         && WATCH_LIST.swap(false, std::sync::atomic::Ordering::Relaxed)
     {
@@ -1608,9 +1647,7 @@ pub fn unique_variants(g: &Game, model_hash: u64) -> Vec<(String, u32, bool)> {
         .collect();
     let lv = liveries(g, model_hash);
     for decal in [true, false] {
-        let mut k = 0;
-        for &(it, d) in lv.iter().filter(|x| x.1 == decal) {
-            k += 1;
+        for (k, &(it, d)) in lv.iter().filter(|x| x.1 == decal).enumerate() {
             let kind = if d { "decal" } else { "paint" };
             out.push((
                 format!(
@@ -1618,7 +1655,7 @@ pub fn unique_variants(g: &Game, model_hash: u64) -> Vec<(String, u32, bool)> {
                     names
                         .get(&it)
                         .cloned()
-                        .unwrap_or_else(|| format!("{kind} {k}"))
+                        .unwrap_or_else(|| format!("{kind} {}", k + 1))
                 ),
                 it,
                 false,
@@ -1731,11 +1768,8 @@ fn scan_model_data(g: &Game, mut f: impl FnMut(u64, u64)) {
                 while off < size {
                     let len = (size - off).min(1 << 20) as usize;
                     if let Some(buf) = crate::mem::read_bytes(rb + off, len) {
-                        for (k, w) in buf.chunks_exact(8).enumerate() {
-                            f(
-                                rb + off + 8 * k as u64,
-                                u64::from_le_bytes(w.try_into().unwrap_or_default()),
-                            );
+                        for (k, w) in buf.as_chunks::<8>().0.iter().enumerate() {
+                            f(rb + off + 8 * k as u64, u64::from_le_bytes(*w));
                         }
                     }
                     off += len as u64;
@@ -2479,7 +2513,7 @@ pub fn is_live_vehicle(g: &Game, v: u64) -> bool {
         ptr(pool + 0x28),
         read::<u32>(pool + 0x30).unwrap_or(0),
     );
-    if elem == 0 || v < storage || (v - storage) % elem != 0 {
+    if elem == 0 || v < storage || !(v - storage).is_multiple_of(elem) {
         return false;
     }
     let i = (v - storage) / elem;

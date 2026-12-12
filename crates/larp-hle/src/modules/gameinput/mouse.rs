@@ -72,7 +72,15 @@ pub fn mnk_enabled() -> bool {
 static RAW_DX: AtomicI32 = AtomicI32::new(0);
 static RAW_DY: AtomicI32 = AtomicI32::new(0);
 static WHEEL_QUEUE: Mutex<WheelQueue> = Mutex::new(WheelQueue::new());
+/// The mouse buttons from the window's messages. The bits under
+/// [`PRESSED_SHIFT`] are held now; the same bits above it went down since
+/// the last poll, so a click whose up arrived before the poll (messages
+/// handled in a burst after a hitch) still shows down once (#3364).
 static MOUSE_BUTTONS: AtomicU32 = AtomicU32::new(0);
+const PRESSED_SHIFT: u32 = 16;
+const HELD: u32 = (1 << PRESSED_SHIFT) - 1;
+#[cfg(test)]
+static MOUSE_TEST_LOCK: Mutex<()> = Mutex::new(());
 static CAPTURED: AtomicBool = AtomicBool::new(false);
 static INPUT_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static CAPTURE_SUSPENDED: AtomicBool = AtomicBool::new(false);
@@ -380,30 +388,30 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     },
     ControlMeta {
         key: "look_up",
-        aliases: &[],
+        aliases: &["right_stick_up", "rightstickup"],
         label: "Look up",
-        about: "Camera stick up; mouse movement also controls the camera.",
+        about: "Camera / right stick up while the mouse is idle; mouse movement also controls the camera.",
         default_text: "I",
     },
     ControlMeta {
         key: "look_down",
-        aliases: &[],
+        aliases: &["right_stick_down", "rightstickdown"],
         label: "Look down",
-        about: "Camera stick down; shared across gameplay contexts.",
+        about: "Camera / right stick down while the mouse is idle; shared across gameplay contexts.",
         default_text: "K",
     },
     ControlMeta {
         key: "look_left",
-        aliases: &[],
+        aliases: &["right_stick_left", "rightstickleft"],
         label: "Look left",
-        about: "Camera stick left; shared across gameplay contexts.",
+        about: "Camera / right stick left while the mouse is idle; shared across gameplay contexts.",
         default_text: "J",
     },
     ControlMeta {
         key: "look_right",
-        aliases: &[],
+        aliases: &["right_stick_right", "rightstickright"],
         label: "Look right",
-        about: "Camera stick right; shared across gameplay contexts.",
+        about: "Camera / right stick right while the mouse is idle; shared across gameplay contexts.",
         default_text: "L",
     },
     ControlMeta {
@@ -2349,8 +2357,10 @@ impl WheelQueue {
 
 pub(crate) fn discard_motion() {
     extended::reset_drag();
+    RIGHT_STICK_MOUSE_ACTIVE.store(false, Ordering::Relaxed);
     RAW_DX.store(0, Ordering::Relaxed);
     RAW_DY.store(0, Ordering::Relaxed);
+    MOUSE_BUTTONS.fetch_and(HELD, Ordering::Relaxed);
     *WHEEL_QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = WheelQueue::new();
     crate::mousehook::clear_motion();
     let mut f = LOOK_FILTER.lock().unwrap_or_else(|e| e.into_inner());
@@ -2358,6 +2368,23 @@ pub(crate) fn discard_motion() {
     f.vy = 0.0;
     f.last = None;
     f.last_motion = None;
+}
+
+/// A mouse button went down (its window message): held, and pressed since
+/// the last poll, in one step (#3364).
+fn mouse_down(bit: u32) {
+    MOUSE_BUTTONS.fetch_or(bit | bit << PRESSED_SHIFT, Ordering::Relaxed);
+}
+
+/// The mouse buttons a poll sees: held now, or pressed since the last poll.
+/// Reading them and taking the presses is one step.
+fn polled_mouse_buttons(captured: bool) -> u32 {
+    let state = MOUSE_BUTTONS.fetch_and(HELD, Ordering::Relaxed);
+    if captured {
+        (state | state >> PRESSED_SHIFT) & HELD
+    } else {
+        0
+    }
 }
 
 /// The look sensitivity (`controls.ini` `sensitivity`, `LARP_MOUSE_SENS`; 1.0 by default),
@@ -2563,6 +2590,13 @@ pub fn handle_window_message(
         GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEMOUSE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+
+    // Record key edges before overlay sinks swallow the message. Online/chat
+    // early_sink returning true used to skip the WM_KEYDOWN arm and drop short
+    // taps that begin and end between 8 ms polls.
+    if input_focused() && matches!(message, wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN) {
+        super::KEY_EDGES.down(wparam);
+    }
 
     if early_sink(message, wparam, lparam) {
         return true;
@@ -2813,7 +2847,7 @@ pub fn handle_window_message(
                 return set_capture(hwnd, true);
             }
             if CAPTURED.load(Ordering::Relaxed) {
-                MOUSE_BUTTONS.fetch_or(MB_LEFT, Ordering::Relaxed);
+                mouse_down(MB_LEFT);
             }
             false
         }
@@ -2826,7 +2860,7 @@ pub fn handle_window_message(
                 super::note_kbm_activity();
             }
             if CAPTURED.load(Ordering::Relaxed) {
-                MOUSE_BUTTONS.fetch_or(MB_RIGHT, Ordering::Relaxed);
+                mouse_down(MB_RIGHT);
             }
             false
         }
@@ -2843,7 +2877,7 @@ pub fn handle_window_message(
                 super::note_kbm_activity();
             }
             if CAPTURED.load(Ordering::Relaxed) {
-                MOUSE_BUTTONS.fetch_or(MB_MIDDLE, Ordering::Relaxed);
+                mouse_down(MB_MIDDLE);
             }
             false
         }
@@ -2866,9 +2900,9 @@ pub fn handle_window_message(
                 super::note_kbm_activity();
             }
             if CAPTURED.load(Ordering::Relaxed) && hi == 1 {
-                MOUSE_BUTTONS.fetch_or(MB_X1, Ordering::Relaxed);
+                mouse_down(MB_X1);
             } else if CAPTURED.load(Ordering::Relaxed) && hi == 2 {
-                MOUSE_BUTTONS.fetch_or(MB_X2, Ordering::Relaxed);
+                mouse_down(MB_X2);
             }
             false
         }
@@ -2898,9 +2932,7 @@ pub fn handle_window_message(
             false
         }
         wm::WM_SYSKEYDOWN if wparam == 0x79 => {
-            if input_focused() {
-                super::KEY_EDGES.down(wparam);
-            }
+            // KEY_EDGES already recorded above (before early_sink).
             if CAPTURED.load(Ordering::Relaxed) && !menu_open {
                 set_capture(hwnd, false);
                 MENU_CAPTURE.store(MENU_CAP_PENDING, Ordering::Relaxed);
@@ -2908,9 +2940,7 @@ pub fn handle_window_message(
             false
         }
         wm::WM_KEYDOWN => {
-            if input_focused() {
-                super::KEY_EDGES.down(wparam);
-            }
+            // KEY_EDGES already recorded above (before early_sink).
             // F10 releases mouse capture cleanly; F5 toggles force on-foot mode,
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
@@ -3083,7 +3113,16 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
     ((vx * gain).clamp(-1.0, 1.0), (vy * gain).clamp(-1.0, 1.0))
 }
 
+/// Whether a Windows Alt system chord (`Alt+Enter`, `Alt+Tab`, `Alt+F4`) is
+/// currently held, so those keys do not leak into gameplay bindings or stick drags.
+fn is_alt_system_chord(keys: &[KeyState]) -> bool {
+    key_held(keys, 0x12) && (key_held(keys, 0x0D) || key_held(keys, 0x09) || key_held(keys, 0x73))
+}
+
 fn bound_vk_held(keys: &[KeyState], mb: u32, vk: u8) -> bool {
+    if matches!(vk, 0x09 | 0x0D | 0x12 | 0x73 | 0xA4 | 0xA5) && is_alt_system_chord(keys) {
+        return false;
+    }
     match vk {
         0x01 => mb & MB_LEFT != 0,
         0x02 => mb & MB_RIGHT != 0,
@@ -3160,6 +3199,7 @@ fn camera_key_available(
                 .any(|keys| keys.contains(&vk)))
 }
 
+#[cfg(test)]
 fn keyboard_pad(
     cfg: &Bindings,
     keys: &[KeyState],
@@ -3304,11 +3344,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
     let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
 
-    let mb = if captured {
-        MOUSE_BUTTONS.load(Ordering::Relaxed)
-    } else {
-        0
-    };
+    let mb = polled_mouse_buttons(captured);
 
     let wheel = WHEEL_QUEUE
         .lock()
@@ -3326,21 +3362,22 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
     // steers the 360-degree analog right stick directly with the mouse.
+    let alt_chord = is_alt_system_chord(keys);
     let drag_allowed = captured
         && !CAPTURE_SUSPENDED.load(Ordering::Relaxed)
         && !REBIND_CAPTURING.load(Ordering::Relaxed)
         && !super::pad_last_active()
         && !crate::vehicle::frontend_active()
         && !crate::mapmouse::is_map_active()
-        && !wheel_open;
+        && !wheel_open
+        && !alt_chord;
     let dragging = drag_allowed
         && (pair_held(keys, mb, &cfg.extra.left_drag)
             || pair_held(keys, mb, &cfg.extra.right_drag));
-    let rs_mouse_held = direct_active
-        && drag_allowed
-        && pair_held(keys, mb, &cfg.right_stick_mouse_vk)
-        && !key_held(keys, 0x0D) // don't collide with Alt+Enter
-        && !key_held(keys, 0x09); // don't collide with Alt+Tab
+    // Right-Stick mouse / puzzle drag yield to Windows Alt system chords
+    // (`Alt+Enter`, `Alt+Tab`, `Alt+F4`) so those keys do not steer the pad (#4568).
+    let rs_mouse_held =
+        direct_active && drag_allowed && pair_held(keys, mb, &cfg.right_stick_mouse_vk);
     let was_rs_mouse = RIGHT_STICK_MOUSE_ACTIVE.swap(rs_mouse_held || dragging, Ordering::Relaxed);
     if (rs_mouse_held || dragging) != was_rs_mouse {
         crate::mousehook::clear_motion();
@@ -3425,6 +3462,77 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mouse_up_for_test(bit: u32) {
+        MOUSE_BUTTONS.fetch_and(!bit, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn right_stick_aliases_configure_look_bindings() {
+        let entries = parse_ini_text(
+            "right_stick_up=U\nright_stick_down=N\nright_stick_left=H\nright_stick_right=K\n",
+        );
+        assert_eq!(
+            control_keys(&entries, "look_up", ControllerLayout::Default),
+            vec![b'U']
+        );
+        assert_eq!(
+            control_keys(&entries, "look_down", ControllerLayout::Default),
+            vec![b'N']
+        );
+        assert_eq!(
+            control_keys(&entries, "look_left", ControllerLayout::Default),
+            vec![b'H']
+        );
+        assert_eq!(
+            control_keys(&entries, "look_right", ControllerLayout::Default),
+            vec![b'K']
+        );
+    }
+
+    #[test]
+    fn one_click_is_one_press_to_the_polls_in_every_order() {
+        let _guard = MOUSE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved = MOUSE_BUTTONS.swap(0, Ordering::Relaxed);
+        let poll = || polled_mouse_buttons(true) & MB_LEFT != 0;
+        // Poll, down, poll (held), poll (held), up, poll.
+        let mut polls = vec![poll()];
+        mouse_down(MB_LEFT);
+        polls.push(poll());
+        polls.push(poll());
+        mouse_up_for_test(MB_LEFT);
+        polls.push(poll());
+        assert_eq!(polls, [false, true, true, false]);
+        // Down and up both between two polls (a burst after a hitch).
+        mouse_down(MB_LEFT);
+        mouse_up_for_test(MB_LEFT);
+        assert_eq!([poll(), poll()], [true, false]);
+        // Not captured: the press is dropped, not kept for a later poll.
+        mouse_down(MB_LEFT);
+        mouse_up_for_test(MB_LEFT);
+        assert_eq!(polled_mouse_buttons(false), 0);
+        assert!(!poll());
+        MOUSE_BUTTONS.store(saved, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_down_racing_a_poll_is_one_press() {
+        let _guard = MOUSE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved = MOUSE_BUTTONS.swap(0, Ordering::Relaxed);
+        // Interleave downs and polls on one word so a down cannot sit
+        // unseen between a load of held and a clear of presses.
+        for _ in 0..64 {
+            mouse_down(MB_LEFT);
+            assert_eq!(polled_mouse_buttons(true) & MB_LEFT, MB_LEFT);
+            mouse_up_for_test(MB_LEFT);
+            assert_eq!(polled_mouse_buttons(true) & MB_LEFT, 0);
+        }
+        MOUSE_BUTTONS.store(saved, Ordering::Relaxed);
+    }
 
     #[test]
     fn regression_vehicle_fire_has_no_hidden_on_foot_cover_key() {

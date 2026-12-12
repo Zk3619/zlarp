@@ -66,7 +66,9 @@ fn capture() -> Option<(usize, usize, Vec<u8>)> {
         PrintWindow(hwnd, mem, 2);
         grab(&mut px);
         if px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
         {
             BitBlt(mem, 0, 0, w as i32, h as i32, wdc, 0, 0, SRCCOPY);

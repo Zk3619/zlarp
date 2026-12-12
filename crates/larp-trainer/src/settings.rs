@@ -8,7 +8,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
-        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={}\nkey_act={}\nvignette={}\nkey_fp={:x}\npad_fp={:x}\nno_key={}\nno_trackers={}\n",
+        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={}\nkey_act={}\nvignette={}\nkey_fp={:x}\npad_fp={:x}\nno_key={}\nno_trackers={}\nclean_mode={}\nanimal_controls={}\n",
         crate::toggles::bits(),
         crate::toggles::LEVEL[0].load(Ordering::Relaxed),
         crate::toggles::LEVEL[1].load(Ordering::Relaxed),
@@ -28,6 +28,8 @@ fn current() -> String {
         crate::hotkey::PAD_FP.load(Ordering::Relaxed),
         b(&crate::vehicle_key::ENABLED),
         b(&crate::vehicle_tracker::ENABLED),
+        u8::from(crate::addons::clean_mode()),
+        b(&crate::animals::ENABLED),
     ) + &reputation()
         + &crate::positions::to_settings()
         + &crate::people::saved_to_settings()
@@ -94,9 +96,21 @@ pub fn load_preferences() {
             .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
             .map(str::trim)
     };
-    let (open, act) = crate::config::bindings(get("key_open"), get("key_act"));
+    let raw_open = get("key_open");
+    let raw_act = get("key_act");
+    let (open, act) = crate::config::bindings(raw_open, raw_act);
     crate::menu::KEY_OPEN.store(open, Ordering::Relaxed);
     crate::menu::KEY_ACT.store(act, Ordering::Relaxed);
+    crate::addons::load_clean_mode(get("clean_mode") == Some("1"));
+    let migrated = raw_open.is_some_and(|v| crate::config::parse_key(v) != Some(open))
+        || raw_act.is_some_and(|v| crate::config::parse_key(v) != Some(act));
+    if migrated {
+        crate::log!(
+            "settings: menu keys {} / {} (host keeps F5–F10; older F8/F6 bindings were remapped)",
+            crate::config::key_name(open),
+            crate::config::key_name(act)
+        );
+    }
 }
 
 pub fn load(g: &Game) {
@@ -109,6 +123,11 @@ pub fn load(g: &Game) {
     crate::vehicle_key::set_enabled(get("no_key").and_then(|v| v.parse().ok()).unwrap_or(true));
     crate::vehicle_tracker::set_enabled(
         get("no_trackers")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(true),
+    );
+    crate::animals::set_enabled(
+        get("animal_controls")
             .and_then(|v| v.parse().ok())
             .unwrap_or(true),
     );

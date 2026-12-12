@@ -1153,6 +1153,10 @@ struct Built {
     /// How many of `entries` are [`OWED`], and which, a bit by the entry's
     /// slot of the table.
     owed: u32,
+    /// Which [`Lasts`] kinds appear in `entries` (bit `Lasts as u8`), so
+    /// count changes can skip the invalidate walk when no lasting work of
+    /// that kind is present.
+    lasts_mask: u8,
     /// Entries not translated yet because no bound shader has read them.
     pending: u32,
     owing: Vec<u64>,
@@ -1199,6 +1203,16 @@ struct Counts {
     buffers: u64,
     textures: u64,
     objects: u64,
+}
+
+impl Counts {
+    /// Bits of [`Lasts`] kinds that must be re-owed for the change from
+    /// `self` to `now` (adapted to zlarp's Counts/Opening/List lasts).
+    fn dirty_mask(self, now: Self) -> u8 {
+        let emptied = self.buffers != now.buffers || self.textures != now.textures;
+        let opened = self.objects != now.objects;
+        (u8::from(emptied) << (Lasts::Counts as u8)) | (u8::from(opened) << (Lasts::Opening as u8))
+    }
 }
 
 /// The entries of a table a stage reads: those it names (`TablePlan::named`,
@@ -1286,6 +1300,7 @@ impl Built {
         self.made = false;
         self.prior = false;
         self.owed = 0;
+        self.lasts_mask = 0;
         self.pending = 0;
         reuse_built_vec(&mut self.entries);
         reuse_built_vec(&mut self.owing);
@@ -2046,11 +2061,9 @@ struct Picks<T = crate::shadow::Shadow> {
     /// The slots whose view reads a copy.
     views: u32,
     /// Cached snapshot of `(shadow, min_from, max_to)` for every entry in
-    /// `spans`, rebuilt only when `spans_dirty` is set (a copy added/removed
-    /// or a span's outer `[min_from, max_to)` boundary changed). Avoids
-    /// cloning ~6,000 `Arc<Shadow>`s and walking 12,000 `BTreeMap`s every frame.
-    published: std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>,
-    spans_dirty: bool,
+    /// `spans`. Adding/removing a copy or moving an outer endpoint clears
+    /// the cache immediately. A pass already using the old slice owns its own reference.
+    published: Option<std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>>,
 }
 
 impl<T> Default for Picks<T> {
@@ -2066,8 +2079,7 @@ impl<T> Default for Picks<T> {
             by_watch: Default::default(),
             spans: Default::default(),
             views: 0,
-            published: std::sync::Arc::from([]),
-            spans_dirty: false,
+            published: None,
         }
     }
 }
@@ -2147,15 +2159,15 @@ impl<T> Picks<T> {
                 }
                 if span.from.is_empty() {
                     self.spans.remove(&key);
-                    self.spans_dirty = true;
+                    self.published = None;
                 } else {
                     if from_removed && *from == span.min_from {
                         span.min_from = *span.from.keys().next().unwrap();
-                        self.spans_dirty = true;
+                        self.published = None;
                     }
                     if to_removed && *to == span.max_to {
                         span.max_to = *span.to.keys().next_back().unwrap();
-                        self.spans_dirty = true;
+                        self.published = None;
                     }
                 }
                 self.views -= 1;
@@ -2181,11 +2193,11 @@ impl<T> Picks<T> {
                 *span.to.entry(*to).or_default() += 1;
                 if *from < span.min_from {
                     span.min_from = *from;
-                    self.spans_dirty = true;
+                    self.published = None;
                 }
                 if *to > span.max_to {
                     span.max_to = *to;
-                    self.spans_dirty = true;
+                    self.published = None;
                 }
             } else {
                 let mut from_map = std::collections::BTreeMap::new();
@@ -2202,7 +2214,7 @@ impl<T> Picks<T> {
                         max_to: *to,
                     },
                 );
-                self.spans_dirty = true;
+                self.published = None;
             }
             self.views += 1;
         }
@@ -2228,16 +2240,15 @@ impl<T> Picks<T> {
     /// copy in `spans`, rebuilding only when a span was added, removed, or
     /// changed its outer endpoints.
     fn published_spans(&mut self) -> std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]> {
-        if self.spans_dirty {
+        let snapshot = self.published.get_or_insert_with(|| {
             let built: Vec<_> = self
                 .spans
                 .values()
                 .map(|span| (span.shadow.clone(), span.min_from, span.max_to))
                 .collect();
-            self.published = std::sync::Arc::from(built);
-            self.spans_dirty = false;
-        }
-        self.published.clone()
+            std::sync::Arc::from(built)
+        });
+        snapshot.clone()
     }
 
     /// What a look at a slot no event named found changed, as an index of
@@ -7118,14 +7129,17 @@ impl State {
             if opened {
                 tablefill::add(N::Opened, 1);
             }
-            for e in &mut built.entries {
-                match Lasts::of(*e) {
-                    Lasts::Counts if emptied => *e |= OWED,
-                    Lasts::Opening if opened => *e |= OWED,
-                    _ => {}
+            let dirty_mask = built.counts.dirty_mask(now);
+            if built.lasts_mask & dirty_mask != 0 {
+                for e in &mut built.entries {
+                    match Lasts::of(*e) {
+                        Lasts::Counts if emptied => *e |= OWED,
+                        Lasts::Opening if opened => *e |= OWED,
+                        _ => {}
+                    }
                 }
+                built.owe();
             }
-            built.owe();
             built.counts = now;
         }
         // Nothing owed by any entry: nothing to read.
@@ -7185,6 +7199,7 @@ impl State {
                 entry_kind(e),
             ) {
                 built.entries[i] = e & !(OWED | 3 << LASTS_SHIFT) | (lasts as u32) << LASTS_SHIFT;
+                built.lasts_mask |= 1u8 << (lasts as u8);
                 built.owed -= 1;
                 built.owing[k as usize / 64] &= !(1 << (k % 64));
             }
@@ -9331,7 +9346,9 @@ impl Built {
         self.owing.resize(self.words.len().div_ceil(64), 0);
         self.owed = 0;
         self.pending = 0;
+        let mut mask = 0u8;
         for &e in &self.entries {
+            mask |= 1u8 << (Lasts::of(e) as u8);
             self.pending += u32::from(e & PENDING != 0);
             if e & OWED != 0 {
                 let k = (e & crate::tablefill::INDEX) as usize;
@@ -9339,6 +9356,7 @@ impl Built {
                 self.owed += 1;
             }
         }
+        self.lasts_mask = mask;
     }
 
     /// Whether the entry at slot `k` of the table is owed.
@@ -11433,6 +11451,31 @@ mod picks_tests {
         assert!(!Arc::ptr_eq(&snap, &picks.published_spans()));
     }
 
+    #[test]
+    fn invalidating_spans_releases_the_cache_reference_but_preserves_active_readers() {
+        let mut picks = Picks::<u32>::default();
+        let copy = Arc::new(1);
+        let weak = Arc::downgrade(&copy);
+        picks.update(
+            0,
+            Some(Picked {
+                copy: Some((copy, 10, 20)),
+                watch: (10, 20),
+                entry: None,
+            }),
+        );
+
+        let reader = picks.published_spans();
+        picks.update(0, None);
+        assert_eq!(*reader[0].0, 1);
+        drop(reader);
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "the invalidated cache still owns the removed copy"
+        );
+    }
+
     #[ignore = "microbenchmark"]
     #[test]
     fn bench_published_spans_vs_rebuild() {
@@ -11531,5 +11574,52 @@ mod picks_tests {
         println!(
             "bench_published_spans_vs_rebuild (80k slots, 6.4k copies, {PASSES} passes): naive_spans={naive_spans_us:.2} us/pass, cached_spans={cached_spans_us:.2} us/pass, take_put_1k={take_put_us:.2} us/pass, update_noop_1k={update_noop_us:.2} us/pass"
         );
+    }
+}
+
+#[cfg(test)]
+mod lasts_dirty_mask_tests {
+    use super::{Built, Counts, LASTS_SHIFT, Lasts, OWED};
+
+    #[test]
+    fn dirty_mask_skips_unrelated_lasts_kinds() {
+        let mut built = Built::default();
+        built.words.resize(4, 0);
+        built.entries = vec![
+            0 | ((Lasts::Opening as u32) << LASTS_SHIFT),
+            1 | ((Lasts::List as u32) << LASTS_SHIFT),
+            2 | OWED | ((Lasts::Counts as u32) << LASTS_SHIFT),
+        ];
+        built.owe();
+        assert_eq!(built.owed, 1);
+        assert!(built.owes(2));
+
+        let base = Counts {
+            moved: 1,
+            buffers: 10,
+            textures: 20,
+            objects: 30,
+        };
+        let opened_only = Counts {
+            moved: 1,
+            buffers: 10,
+            textures: 20,
+            objects: 31,
+        };
+        let emptied = Counts {
+            moved: 1,
+            buffers: 11,
+            textures: 20,
+            objects: 30,
+        };
+        assert_ne!(built.lasts_mask & base.dirty_mask(opened_only), 0);
+        assert_ne!(built.lasts_mask & base.dirty_mask(emptied), 0);
+        let list_only = Counts {
+            moved: 1,
+            buffers: 10,
+            textures: 20,
+            objects: 30,
+        };
+        assert_eq!(built.lasts_mask & base.dirty_mask(list_only), 0);
     }
 }

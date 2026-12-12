@@ -103,14 +103,26 @@ pub(super) fn post_present<T: Send + 'static>(
             )
         })?;
     let pending = register(hwnd, run);
-    sender
-        .try_send((hwnd.0 as usize, pending.id))
-        .map_err(|error| {
+    let token = (hwnd.0 as usize, pending.id);
+    // Prefer try_send so a healthy path stays non-blocking; if the capacity-1
+    // worker is still inside a long Streamline FG Present, **block** instead of
+    // returning Full — dropping the Present caused stutter and FG colour flash
+    // (play.log: hundreds of "full channel" in one second).
+    match sender.try_send(token) {
+        Ok(()) => {}
+        Err(mpsc::TrySendError::Full(token)) => sender.send(token).map_err(|error| {
             windows::core::Error::new(
                 windows::Win32::Foundation::E_FAIL,
                 format!("present queue: {error}"),
             )
-        })?;
+        })?,
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                "present queue: disconnected",
+            ));
+        }
+    }
     Ok(pending)
 }
 

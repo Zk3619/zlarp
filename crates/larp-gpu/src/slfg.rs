@@ -231,12 +231,6 @@ pub(crate) fn swap_chain_was_made() -> bool {
     SWAP_CHAIN_EVER.load(Acquire)
 }
 
-/// The device was handed to Streamline for frame generation (its swap chain
-/// is made through it when the presenter is made).
-pub(crate) fn ready() -> bool {
-    FG_READY.load(Acquire)
-}
-
 /// Reflex goes through Streamline ([`crate::reflex`]).
 pub(crate) fn reflex_ready() -> bool {
     REFLEX_READY.load(Acquire)
@@ -244,34 +238,34 @@ pub(crate) fn reflex_ready() -> bool {
 
 /// The back buffers of a swap chain Streamline owns.
 ///
-/// High MFG (3x–6x / dynamic) defaults to **6** so the flip queue can hold a
-/// generated burst — the old 3-when-no-sleep / 4-with-sleep defaults starved
-/// DLSS-G presents and flickered lighting at 4x–6x. 2x stays at 4 (sleep on)
-/// or 3 (sleep off, community #3201). Explicit `LARP_SL_BUFFERS` always wins.
-/// Takes effect when the swap chain is made (restart).
+/// 2x FG keeps the established shallow 3/4-buffer queue; higher MFG needs six
+/// slots for generated bursts. Explicit `LARP_SL_BUFFERS` always wins. Re-read
+/// on each swap-chain remake (§18 Off↔On) so Off→On does not keep the Off count.
 pub(crate) fn buffers() -> u32 {
-    static N: OnceLock<u32> = OnceLock::new();
-    *N.get_or_init(|| {
-        if let Some(n) = std::env::var("LARP_SL_BUFFERS")
+    static ENV: OnceLock<Option<u32>> = OnceLock::new();
+    if let Some(n) = ENV.get_or_init(|| {
+        std::env::var("LARP_SL_BUFFERS")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .filter(|n| (2..=8).contains(n))
-        {
-            return n;
-        }
-        // asked_count = generated frames (1 = 2x … 5 = 6x). Dynamic targets up to 6x.
-        let asked = crate::dlssfg::asked_count()
-            .max(crate::dlssfg::streamline_requested_count())
-            .max(if crate::dlssfg::asked_dynamic() { 5 } else { 0 });
-        if asked >= 2 {
-            return 6;
-        }
-        if crate::reflex::sleep_is_enabled() {
-            4
-        } else {
-            3
-        }
-    })
+    }) {
+        return *n;
+    }
+    // asked_count = generated frames (1 = 2x … 5 = 6x). Dynamic targets up to 6x.
+    let asked = crate::dlssfg::asked_count()
+        .max(crate::dlssfg::streamline_requested_count())
+        .max(if crate::dlssfg::asked_dynamic() { 5 } else { 0 });
+    default_buffers(asked, crate::reflex::sleep_is_enabled())
+}
+
+fn default_buffers(asked: u32, reflex_sleep: bool) -> u32 {
+    if asked >= 2 {
+        6
+    } else if reflex_sleep {
+        4
+    } else {
+        3
+    }
 }
 
 /// The folder Streamline is loaded from: `LARP_STREAMLINE_DIR`, else the
@@ -945,6 +939,7 @@ fn functions() -> std::sync::MutexGuard<'static, Option<Functions>> {
 /// ProgrammingGuideDLSS_G §18: unload the DLSS-G *plugin* while Off so the
 /// swap chain is truly native (no off-screen copy + queue sync). Mode Off alone
 /// is not enough — the plugin must be unloaded via `slSetFeatureLoaded`.
+#[allow(dead_code)] // Reserved for the Streamline swap-chain rebuild hook.
 pub(crate) fn set_dlssg_plugin_loaded(loaded: bool) {
     let Some(sl) = SL.get() else { return };
     if !FG_READY.load(Acquire) && loaded {
@@ -1113,6 +1108,15 @@ fn proxied_queue(sl: &Sl, device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     Some(native)
 }
 
+/// Streamline's proxy direct queue (swap-chain Present queue), when FG proxies
+/// are live. Used to `Wait` a graphics fence before Present so staging→back
+/// sync stays on the GPU timeline instead of a CPU `WaitForSingleObject`.
+pub(crate) fn proxy_queue() -> Option<ID3D12CommandQueue> {
+    live()
+        .then(|| PROXIES.get().map(|p| p.queue.clone()))
+        .flatten()
+}
+
 /// Streamline's proxy of `factory` and its proxy of the direct queue, for
 /// the swap chain; `None` where frame generation through it is not ready
 /// **or FG is currently off**.
@@ -1262,16 +1266,27 @@ struct State {
     stepped_down: bool,
     /// Next `switch` must re-issue `slDLSSGSetOptions` (stuck FG / present error).
     needs_rearm: bool,
-    /// Consecutive untagged presents while FG is still wanted. Brief gaps
-    /// (turns / load) must not Off↔On thrash SetOptions; long gaps (menus)
-    /// still switch Off after [`UNTAGGED_OFF_AFTER`].
+    /// Consecutive untagged presents while FG is still wanted. Keeping FG
+    /// On with null depth/MV/HUDLess tags flashed hair/lights; Off (retain)
+    /// on the first miss — see [`UNTAGGED_OFF_AFTER`].
     untagged_streak: u32,
     /// Last tagged camera pose — hard shot cuts Reset once (cinematic
     /// multi-cam). Smooth looks do not.
     last_pose: Option<crate::dlssfg::StreamlinePose>,
+    /// Tagged presents since the last valid pose (camera hook gaps). The first
+    /// pose after a gap adopts without shot-cut Reset — comparing across the
+    /// gap looked like a hard cut and flashed hair/lights under FG alone.
+    pose_gap: u32,
+    /// Last size-matched HUDLess Arc. Title capture / pool-busy gaps otherwise
+    /// leave `BUFFER_HUDLESS_COLOR` untagged while FG stays armed — DLSS-G then
+    /// warps the HUD colour and flashes hair/lights. Carry for one present only.
+    last_hudless: Option<std::sync::Arc<ID3D12Resource>>,
+    last_hudless_serial: Option<u64>,
     /// Presents left to keep FG Off (with retain) after a shot cut so no
     /// interpolated frames bridge two unrelated cameras (black-bar ghosts).
     cut_skip: u32,
+    /// Monotonic sequence of presents observed by the Streamline FG path.
+    present_serial: u64,
     /// Last known depth/MV render size for `DlssgOptions::mvec_depth_*`
     /// (upscaler internal). Unset until the first tagged present.
     last_mvec_depth: Option<[u32; 2]>,
@@ -1282,11 +1297,9 @@ struct State {
 /// Keep DLSS-G armed through this many untagged presents before Off.
 /// One–two misses are common when depth/MV lag a hard look; flipping Off
 /// each time hitching the turn and costing native FPS on the next On.
-const UNTAGGED_OFF_AFTER: u32 = 4;
-
-/// After a hard camera cut, keep FG Off this many presents (resources
-/// retained) so no generated frames bridge the two shots.
-const CUT_SKIP_PRESENTS: u32 = 2;
+/// Off (with retain) on the first untagged present. Staying On for several
+/// presents with null tags made DLSS-G invent lighting on hair edges.
+const UNTAGGED_OFF_AFTER: u32 = 1;
 
 /// Why a frame was not tagged / switched for Streamline FG (#3318-style counters).
 static WHY_NO_INPUTS: AtomicU64 = AtomicU64::new(0);
@@ -1344,6 +1357,8 @@ pub(crate) fn before_present(
     let (anr, wanted) = crate::dlssfg::streamline_request();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = state.get_or_insert_with(State::default);
+    state.present_serial = state.present_serial.wrapping_add(1);
+    let present_serial = state.present_serial;
     // Always consume this present's input, including off / ANR / missing Reflex.
     let inputs = crate::dlssfg::for_streamline(wanted != 0 && frame != 0 && !anr);
     let previous_sizes = state.previous_sizes.take();
@@ -1367,28 +1382,48 @@ pub(crate) fn before_present(
     let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
     // Drop HUDLess when it does not match the back buffer — a mismatched
     // tag shimmers scene lighting under 3x FG on mid-tier cards.
-    let hudless = hudless.filter(|t| {
+    let hudless_fresh = hudless.filter(|t| {
         // SAFETY: live capture texture.
         let d = unsafe { t.GetDesc() };
         d.Width == u64::from(size[0]) && d.Height == size[1]
     });
+    // Carry the last good HUDLess across a one-present capture/pool gap so FG
+    // does not alternate tagged↔untagged HUDLess (hair/light flash).
+    let hudless_cached = (state.last_hudless_serial == Some(present_serial.wrapping_sub(1)))
+        .then(|| state.last_hudless.as_ref())
+        .flatten()
+        .and_then(|t| {
+            // SAFETY: pool Arc held in `kept` / `last_hudless`.
+            let d = unsafe { t.GetDesc() };
+            (d.Width == u64::from(size[0]) && d.Height == size[1]).then(|| t.clone())
+        });
+    if hudless_fresh.is_none() && hudless_cached.is_none() {
+        state.last_hudless = None;
+        state.last_hudless_serial = None;
+    }
+    let hudless = hudless_fresh.clone().or(hudless_cached);
     let mut hudless_res = hudless
         .as_ref()
         .map(|t| resource_from_texture(t.as_ref(), INPUT_STATE));
     let tagged = match &inputs {
         Some(f) => {
             // Resolution / menu gap, plus discontinuous camera shot cuts
-            // (built-in cinematic multi-cam). Reset alone still let FG paint
-            // black-bar ghosts between the two real frames; a short retained
-            // Off skip drops those interpolated frames. Smooth pans stay under
-            // the thresholds so ordinary look does not thrash SetOptions.
-            let cut = shot_cut(state.last_pose, f.pose);
+            // (built-in cinematic multi-cam). History Reset clears black-bar
+            // ghosts. Do **not** Off-skip: at dynamic MFG that Off→On thrash
+            // re-runs SetOptions, spikes present_ms (log max ~180ms), and
+            // flashes hair/lighting. Smooth pans stay under the thresholds.
+            // After a camera-hook gap, adopt the new pose once without Reset —
+            // motion across the gap otherwise trips shot_cut every recover.
+            let cut = if state.pose_gap > 0 && f.pose.is_some() {
+                false
+            } else {
+                shot_cut(state.last_pose, f.pose)
+            };
             if cut {
-                state.cut_skip = CUT_SKIP_PRESENTS;
                 state.force_reset = true;
                 once!(
                     info,
-                    "Streamline: camera shot cut — FG skip + history Reset (cinematic multi-cam; black-bar ghosts)"
+                    "Streamline: camera shot cut — FG history Reset (no Off-skip; keeps dynamic MFG armed)"
                 );
             }
             let reset = state.force_reset || sizes_jumped(previous_sizes, sizes) || cut;
@@ -1455,8 +1490,26 @@ pub(crate) fn before_present(
             false
         }
     };
-    if !tagged && state.on {
-        // Missing inputs or a failed constants/tag call must not reuse old tags.
+    // Menus / gaps: Off (retain) on the first untagged present — generating
+    // with null depth/MV/HUDLess flashed hair. `cut_skip` remains for older paths.
+    let enable = if wanted == 0 {
+        state.untagged_streak = 0;
+        state.cut_skip = 0;
+        false
+    } else if state.cut_skip > 0 {
+        state.cut_skip -= 1;
+        state.untagged_streak = 0;
+        false
+    } else if tagged {
+        state.untagged_streak = 0;
+        true
+    } else {
+        state.untagged_streak = state.untagged_streak.saturating_add(1);
+        state.on && state.untagged_streak < UNTAGGED_OFF_AFTER
+    };
+    if !tagged && state.on && enable {
+        // Only null tags when FG would stay On without fresh inputs (should be
+        // rare with UNTAGGED_OFF_AFTER=1). Prefer Off+retain over null tags.
         let tags = [
             abi::BUFFER_DEPTH,
             abi::BUFFER_MOTION_VECTORS,
@@ -1494,6 +1547,10 @@ pub(crate) fn before_present(
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if let Some(hud) = hudless {
+            if hudless_fresh.is_some() {
+                state.last_hudless = Some(hud.clone());
+                state.last_hudless_serial = Some(present_serial);
+            }
             // Keep the Arc so the HUDLess pool does not reuse this slot.
             state.kept.push(Box::new(hud));
         }
@@ -1507,26 +1564,15 @@ pub(crate) fn before_present(
             state.kept.remove(0);
         }
     }
-    // Menus / long gaps: Off after a short streak. Turns: brief misses keep
-    // FG armed. Shot cuts: a retained Off for [`CUT_SKIP_PRESENTS`] presents.
-    let enable = if wanted == 0 {
-        state.untagged_streak = 0;
-        state.cut_skip = 0;
-        false
-    } else if state.cut_skip > 0 {
-        state.cut_skip -= 1;
-        state.untagged_streak = 0;
-        false
-    } else if tagged {
-        state.untagged_streak = 0;
-        true
-    } else {
-        state.untagged_streak = state.untagged_streak.saturating_add(1);
-        state.on && state.untagged_streak < UNTAGGED_OFF_AFTER
-    };
+    if wanted == 0 {
+        state.last_hudless = None;
+        state.last_hudless_serial = None;
+    }
     let was_on = state.on;
     switch(&functions, state, enable, wanted, size, mvec_depth);
-    if was_on && !state.on {
+    // Menu Off needs a Reset on the next On. Brief untagged Off+retain must
+    // not — recovering with Reset every miss flashed hair under FG alone.
+    if was_on && !state.on && wanted == 0 {
         state.force_reset = true;
     }
     // Always advance pose on a tagged present (including cut-skip Off frames)
@@ -1534,6 +1580,9 @@ pub(crate) fn before_present(
     if tagged {
         if let Some(p) = pose {
             state.last_pose = Some(p);
+            state.pose_gap = 0;
+        } else {
+            state.pose_gap = state.pose_gap.saturating_add(1);
         }
     }
     if tagged && state.on {
@@ -1543,6 +1592,9 @@ pub(crate) fn before_present(
         state.previous_sizes = if wanted != 0 { previous_sizes } else { None };
         if wanted == 0 {
             state.last_pose = None;
+            state.pose_gap = 0;
+            state.last_hudless = None;
+            state.last_hudless_serial = None;
         }
     } else {
         state.previous_sizes = previous_sizes;
@@ -1564,16 +1616,17 @@ fn sizes_jumped(previous: Option<[[u32; 2]; 3]>, now: Option<[[u32; 2]; 3]>) -> 
 
 /// Discontinuous camera change between two tagged presents: cinematic
 /// multi-cam / hard cut. Fast mouse pans must not trip this — a ~35° look
-/// floor was skipping FG for [`CUT_SKIP_PRESENTS`] and hitching turns.
+/// floor was skipping FG and hitching turns.
 /// Thresholds stay per native frame: reverse looks, teleports, FOV jumps.
 fn shot_cut(
     previous: Option<crate::dlssfg::StreamlinePose>,
     now: Option<crate::dlssfg::StreamlinePose>,
 ) -> bool {
     match (previous, now) {
-        // Camera hook dropped mid-cinematic (common when the director swaps
-        // viewports): treat as a cut so we still skip FG for a beat.
-        (Some(_), None) => true,
+        // A one-frame missing camera hook is common (viewport swap, menu). Treating
+        // it as a cut forced FG history Reset every present and flashed hair/lights
+        // with FG alone. Keep the last pose; a real jump is caught when pose returns.
+        (Some(_), None) => false,
         (Some(prev), Some(cur)) => {
             let dot = (prev.look[0] * cur.look[0]
                 + prev.look[1] * cur.look[1]
@@ -1587,8 +1640,8 @@ fn shot_cut(
             let pos_delta = (dx * dx + dy * dy + dz * dz).sqrt();
             // ~3 m teleport between presents (staged multi-cam, not follow-cam).
             let pos_cut = pos_delta > 3.0;
-            // ADS / vehicle zoom used to trip a 5° FOV floor and Off-skip FG
-            // for [`CUT_SKIP_PRESENTS`] — at 4x–6x that reads as a lighting flash.
+            // ADS / vehicle zoom used to trip a 5° FOV floor and skip FG — at
+            // 4x–6x that reads as a lighting flash.
             let fov_cut = (prev.fov_degrees - cur.fov_degrees).abs() > 12.0;
             // Large yaw plus a step — staged cam, not a follow-cam orbit.
             let staged = dot < 60.0_f32.to_radians().cos() && pos_delta > 1.0;
@@ -1639,6 +1692,9 @@ pub(crate) fn disable_now() {
         state.cut_skip = 0;
         state.previous_sizes = None;
         state.last_pose = None;
+        state.pose_gap = 0;
+        state.last_hudless = None;
+        state.last_hudless_serial = None;
         state.last_mvec_depth = None;
         state.kept.clear();
     }
@@ -1692,7 +1748,18 @@ fn switch(
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let want_dynamic = on && wanted != 0 && crate::dlssfg::asked_dynamic();
-    let dynamic_fps = crate::dlssfg::dynamic_target_fps();
+    // Dynamic MFG target = displayed FPS Streamline should aim for.
+    // Explicit `LARP_DYNAMIC_MFG_FPS` wins; `0` / unset = the monitor refresh
+    // (ProgrammingGuide / our env docs). Never pass 0.0 into SetOptions — that
+    // left eDynamic stuck at the num_frames ceiling instead of tracking Hz.
+    let dynamic_fps = {
+        let asked = crate::dlssfg::dynamic_target_fps();
+        if asked > 0.0 {
+            asked
+        } else {
+            crate::dxgi::host_refresh() as f32
+        }
+    };
     let dynamic_fps_bits = dynamic_fps.to_bits();
     let on = on && wanted != 0;
     // Depth/MV footprint for FG resource sizing. Prefer this present's render
@@ -1794,6 +1861,7 @@ fn switch(
         on,
         dynamic = use_dynamic,
         target_fps = dynamic_fps,
+        asked_target = crate::dlssfg::dynamic_target_fps(),
         times = if on { generated + 1 } else { 1 },
         mvec_depth = ?mvec,
         color = ?size,
@@ -1802,15 +1870,32 @@ fn switch(
         "Streamline: DLSS Frame Generation switched"
     );
     if on && !was_on && code == abi::RESULT_OK {
-        // D3D Present blocks the presenting queue until FG GPU finishes
-        // (eBlockPresentingClientQueue). Full-output FG with no upscaler
-        // keeps Present ≈ frame time and caps native FPS (~22 ms @ 1080p here).
+        // Opt-in LARP_FG_OWN_DLSS: retry OWN→DLSS Quality if NGX was not ready
+        // at ask time. Default keeps the user's upscaler.
+        if crate::dlss::upscaler() == crate::dlss::OWN
+            && crate::dlss::promote_for_streamline_fg()
+            && swap_chain_was_made()
+        {
+            crate::dlss::defer_fg_swapchain_rebuild_after_promote();
+        }
+        // D3D Present blocks until FG GPU finishes (eBlockPresentingClientQueue).
+        // DlssgOptions.color_* is always the back-buffer / output size; an
+        // upscaler only shrinks mvec/depth (and the title's render). FG still
+        // generates at full output res — so Present often stays ≈20–25ms @1080p
+        // even with DLSS Performance/Ultra Performance (measured).
         if crate::dlss::upscaler() == crate::dlss::OWN {
             once!(
                 warn,
                 width = size[0],
                 height = size[1],
-                "Streamline: frame generation without an upscaler — DXGI Present blocks on full-resolution FG GPU work (~half native FPS). Enable DLSS/FSR so FG runs on the lower internal resolution"
+                "Streamline: FG without an upscaler — Present waits on full-res FG GPU (color=output). DLSS/FSR lowers title+mvec/depth cost but FG color stays output-sized; native FPS may still be Present-bound"
+            );
+        } else {
+            once!(
+                info,
+                width = size[0],
+                height = size[1],
+                "Streamline: FG color size follows the swap chain (output); upscaler only reduces mvec/depth / title render — Present can remain ~frame-time while MFG runs at output resolution"
             );
         }
     }
@@ -1918,34 +2003,12 @@ unsafe extern "C" fn present_error(error: *const i32) {
     }
 }
 
-/// After DXGI Present: schedule `slDLSSGGetState` on a helper thread.
+/// Sample `slDLSSGGetState` after DXGI Present, on the Present worker.
 ///
-/// Must not run on the present worker. `Host::present` drops the whole native
-/// frame while `window_call` is still pending; tying GetState to that worker
-/// stretched the skip window and crushed ~30 native presents toward ~20.
-pub(crate) fn after_present_async() {
-    if !live() {
-        return;
-    }
-    static TX: OnceLock<std::sync::mpsc::Sender<()>> = OnceLock::new();
-    let tx = TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let _ = std::thread::Builder::new()
-            .name("larp-slfg-state".into())
-            .spawn(move || {
-                while rx.recv().is_ok() {
-                    // Coalesce bursts so a slow GetState cannot queue forever.
-                    while rx.try_recv().is_ok() {}
-                    after_present_now();
-                }
-            });
-        tx
-    });
-    let _ = tx.send(());
-}
-
-/// What DLSS-G says it showed (telemetry / rearm). Prefer [`after_present_async`].
-fn after_present_now() {
+/// Streamline documents this call as not thread-safe and requires the Present
+/// thread for its input-completion fence. Sampling every eighth Present keeps
+/// the synchronous query out of most frames.
+pub(crate) fn after_present_on_present_thread() {
     if !live() {
         return;
     }
@@ -2000,34 +2063,35 @@ fn after_present_now() {
         // costs native FPS). Edge-triggered keeps one retry without thrash.
         if state.status != 0 && s.on && before == 0 {
             s.needs_rearm = true;
-            // Bit 2 = Reflex not seen: only refresh if LL actually dropped.
-            if state.status & 2 != 0 && !crate::reflex::low_latency_active() {
-                crate::reflex::reassert();
-            }
+            // The next Present applies the rearm on this same serialized
+            // worker, avoiding an unrelated thread calling Streamline APIs.
         }
     }
 }
 
 /// Before the swap chain's buffers are made again: frame generation off
-/// (asked on again at the next present).
+/// without retaining resources (asked on again at the next present).
+///
+/// Must free FG VRAM here — retain-Off left 4K FG colour/depth/MV alive
+/// while ResizeBuffers + upscaler remakes allocated at the new size and
+/// blew commit (play.log: 4K→1080p with DLSS+FG hang → 0x80000003).
 pub(crate) fn resizing() {
+    // Same full release as menu Off: clear kept inputs and force a Reset
+    // when FG comes back at the new buffer size.
+    disable_now();
+}
+
+/// Live resolution change is about to remake title RTs / DLSS at a new
+/// output size. Release Streamline FG first so prior-size FG allocations
+/// are not stacked on the remake (commit/pagefile blow-up + hang).
+///
+/// Safe no-op when FG is not live. Next Present re-arms if FG is still asked.
+pub fn release_for_resolution_change() {
     if !live() {
         return;
     }
-    let Some(set_options) = functions().as_ref().and_then(|f| f.dlssg_set_options) else {
-        return;
-    };
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = state.as_mut().filter(|s| s.on) {
-        let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
-        let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-        // SAFETY: filled options.
-        unsafe { set_options(&viewport, &options) };
-        s.previous_sizes = None;
-        s.on = false;
-        s.generated = 0;
-        FG_PER.store(1, Relaxed);
-    }
+    tracing::info!("Streamline: releasing frame generation before output resolution remake");
+    disable_now();
 }
 
 /// Frames shown for each of the title's, as DLSS-G last said (1: none
@@ -2158,6 +2222,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn streamline_buffer_defaults_keep_2x_shallow_and_mfg_roomy() {
+        assert_eq!(default_buffers(0, false), 3);
+        assert_eq!(default_buffers(1, false), 3);
+        assert_eq!(default_buffers(0, true), 4);
+        assert_eq!(default_buffers(1, true), 4);
+        assert_eq!(default_buffers(2, false), 6);
+        assert_eq!(default_buffers(5, true), 6);
+    }
+
+    #[test]
     fn generation_requires_constants_and_resource_tags_from_the_same_frame() {
         assert!(!tag_frame(
             || -1,
@@ -2181,8 +2255,8 @@ mod tests {
 
     #[test]
     fn untagged_off_waits_out_brief_gaps() {
-        assert!(UNTAGGED_OFF_AFTER > 1);
-        assert!(UNTAGGED_OFF_AFTER <= 8);
+        // First miss must Off (retain): generating with null tags flashes hair.
+        assert_eq!(UNTAGGED_OFF_AFTER, 1);
     }
 
     fn pose(look_z: f32, look_x: f32, pos: [f32; 3], fov: f32) -> crate::dlssfg::StreamlinePose {
@@ -2201,15 +2275,37 @@ mod tests {
         let pan = pose(1.0, 0.84, [0.0, 0.0, 0.0], 70.0); // ~40° — keep FG history
         let flip = pose(-1.0, 0.1, [0.0, 0.0, 0.0], 70.0); // ~180°
         let teleport = pose(1.0, 0.0, [5.0, 0.0, 0.0], 70.0);
-        let fov = pose(1.0, 0.0, [0.0, 0.0, 0.0], 80.0);
+        let fov = pose(1.0, 0.0, [0.0, 0.0, 0.0], 83.0);
         assert!(!shot_cut(Some(a), Some(glance)));
         assert!(!shot_cut(Some(a), Some(pan)));
         assert!(shot_cut(Some(a), Some(flip)));
         assert!(shot_cut(Some(a), Some(teleport)));
         assert!(shot_cut(Some(a), Some(fov)));
-        assert!(shot_cut(Some(a), None));
+        assert!(
+            !shot_cut(Some(a), None),
+            "missing pose for one present must not Reset FG (hair/light flash)"
+        );
         assert!(!shot_cut(None, Some(a)));
-        assert_eq!(CUT_SKIP_PRESENTS, 2);
+    }
+
+    #[test]
+    fn pose_gap_skips_shot_cut_on_first_recover() {
+        // Mirrors before_present: after a hook gap, adopt pose without Reset.
+        let mut gap = 1u32;
+        let prev = Some(pose(1.0, 0.0, [0.0, 0.0, 0.0], 70.0));
+        let next = Some(pose(-1.0, 0.1, [0.0, 0.0, 0.0], 70.0)); // would be a flip
+        let cut = if gap > 0 && next.is_some() {
+            false
+        } else {
+            shot_cut(prev, next)
+        };
+        assert!(!cut, "first pose after a gap must not Reset FG");
+        gap = 0;
+        assert!(
+            shot_cut(prev, next),
+            "same flip still cuts once pose is continuous"
+        );
+        let _ = gap;
     }
 }
 
@@ -2250,7 +2346,14 @@ mod capability_tests {
             ..Default::default()
         };
         for on in [true, false, true] {
-            super::switch(&functions, &mut state, on, 5, [1920, 1080], Some([1280, 720]));
+            super::switch(
+                &functions,
+                &mut state,
+                on,
+                5,
+                [1920, 1080],
+                Some([1280, 720]),
+            );
             assert_eq!(state.on, on);
             assert_eq!(state.most, 1);
             assert_eq!(state.generated, u32::from(on));

@@ -31,7 +31,6 @@ impl Span {
 #[derive(Default)]
 struct Totals {
     queued: u64,
-    skipped: u64,
     blocked: u64,
     queue: Span,
     call: Span,
@@ -47,11 +46,6 @@ fn record(f: impl FnOnce(&mut Totals)) {
 pub(super) fn queued() {
     if enabled() {
         record(|t| t.queued += 1);
-    }
-}
-pub(super) fn skipped() {
-    if enabled() {
-        record(|t| t.skipped += 1);
     }
 }
 pub(super) fn blocked(waited: Duration) {
@@ -92,7 +86,6 @@ pub(super) fn report() {
         .unwrap_or_default();
     tracing::info!(
         queued = t.queued,
-        skipped_pending = t.skipped,
         blocked_pending = t.blocked,
         completed = t.call.count,
         queue_ms = t.queue.mean_ms(),

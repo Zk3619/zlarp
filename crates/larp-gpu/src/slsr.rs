@@ -67,6 +67,16 @@ static NEXT_DISPATCH: AtomicU64 = AtomicU64::new(0);
 static DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// Previous camera matrices for temporal reprojection (updated after each success).
 static PREV_VIEW: Mutex<Option<SrView>> = Mutex::new(None);
+/// Serialises Streamline SR set_options / constants / tags / evaluate. The title
+/// can record several upscaler lists at once (`late`); concurrent
+/// `slEvaluateFeature` on viewport 1 produced `0xbad00005` floods.
+static EVAL: Mutex<()> = Mutex::new(());
+/// Monotonic Streamline frame index for SR (not `frame::current()` — that
+/// collides when several dispatches share one title frame, yielding
+/// `duplicated constants` then failed evaluates).
+static SR_FRAME: AtomicU64 = AtomicU64::new(1);
+/// Last `slDLSSSetOptions` fingerprint so we do not thrash on every dispatch.
+static LAST_OPTIONS: Mutex<Option<(u32, u32, u32, u32, u32, bool, bool)>> = Mutex::new(None);
 
 #[derive(Clone, Copy)]
 struct SrView {
@@ -503,7 +513,10 @@ fn evaluate(
     let Some((sl, set_options, evaluate)) = crate::slfg::sr_hooks() else {
         return false;
     };
-    let frame = crate::frame::current().max(1) as u32;
+    let _eval = EVAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Own Streamline frame index: `frame::current()` is shared by FG Present and
+    // by every late-path SR dispatch in the same title frame → eErrorDuplicatedConstants.
+    let frame = SR_FRAME.fetch_add(1, Relaxed).max(1) as u32;
     let Some(token) = crate::slfg::sr_frame_token(frame) else {
         return false;
     };
@@ -522,7 +535,8 @@ fn evaluate(
     }
 
     let mode = dlss_mode(render, upscale);
-    let mut options = abi::DlssOptions::new(mode, upscale, preset_u32(render, upscale));
+    let preset = preset_u32(render, upscale);
+    let mut options = abi::DlssOptions::new(mode, upscale, preset);
     options.color_buffers_hdr = abi::boolean(hdr);
     options.use_auto_exposure = abi::boolean(auto_exposure);
     options.pre_exposure = if pre_exposure == 0.0 {
@@ -531,11 +545,32 @@ fn evaluate(
         pre_exposure
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_SR);
-    // SAFETY: Streamline feature function with filled options.
-    let code = unsafe { set_options(&viewport, &options) };
-    if code != 0 {
-        once_sl_fail("slDLSSSetOptions", code);
-        return false;
+    let fingerprint = (
+        mode,
+        preset,
+        upscale[0],
+        upscale[1],
+        render[0] ^ (render[1] << 16),
+        hdr,
+        auto_exposure,
+    );
+    let need_options = {
+        let mut last = LAST_OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == Some(fingerprint) {
+            false
+        } else {
+            *last = Some(fingerprint);
+            true
+        }
+    };
+    if need_options {
+        // SAFETY: Streamline feature function with filled options.
+        let code = unsafe { set_options(&viewport, &options) };
+        if code != 0 {
+            once_sl_fail("slDLSSSetOptions", code);
+            *LAST_OPTIONS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return false;
+        }
     }
 
     let input_state = 0x40u32; // NON_PIXEL_SHADER_RESOURCE
@@ -624,7 +659,10 @@ fn evaluate(
 
     // SAFETY: live token and viewport; Streamline copies what it needs.
     let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
-    if code != 0 {
+    // Duplicated = this token already has constants (FG Present or a prior SR
+    // attempt). Still tag + evaluate; aborting here left every late list
+    // falling through to NGX while sl.dlss kept throwing 0xbad00005.
+    if code != 0 && code != abi::RESULT_DUPLICATED_CONSTANTS {
         once_sl_fail("slSetConstants", code);
         return false;
     }
@@ -653,13 +691,24 @@ fn evaluate(
             cmd,
         )
     };
-    if code != 0 {
+    // `RESULT_WARN_OUT_OF_VRAM` (39) is a soft warning: evaluate still wrote
+    // the upscale. Treating it as a hard fail made every frame fall through to
+    // NGX (double SR cost) → severe FPS drop at 4K+FG (play.log code=39).
+    if code != 0 && code != abi::RESULT_WARN_OUT_OF_VRAM {
         once_sl_fail("slEvaluateFeature", code);
         EVAL_FAILS.fetch_add(1, Relaxed);
         PERIOD_FAIL.fetch_add(1, Relaxed);
         NEXT_DISPATCH.store(0, Relaxed);
         clear_clip_history();
         return false;
+    }
+    if code == abi::RESULT_WARN_OUT_OF_VRAM {
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        if SAID.fetch_add(1, Relaxed) < 3 {
+            tracing::warn!(
+                "Streamline SR: out of VRAM warning; keeping SL output (not falling through to NGX)"
+            );
+        }
     }
     EVAL_FAILS.store(0, Relaxed);
     NGX_PREFERS.store(0, Relaxed);

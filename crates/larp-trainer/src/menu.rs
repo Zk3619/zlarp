@@ -1,18 +1,20 @@
 use crate::game::{player_ped, world_position};
-use crate::lang::tr;
+use crate::lang::{fmt, tr};
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub(crate) static KEY_OPEN: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0x77);
-pub(crate) static KEY_ACT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0x75);
+pub(crate) static KEY_OPEN: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(crate::config::DEFAULT_OPEN);
+pub(crate) static KEY_ACT: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(crate::config::DEFAULT_ACT);
 
 fn key_name(vk: u16) -> String {
     crate::config::key_name(vk)
@@ -55,6 +57,38 @@ enum Key {
 static KEYS: Mutex<std::collections::VecDeque<Key>> = Mutex::new(std::collections::VecDeque::new());
 static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TYPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ONLINE_CAPTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct OnlineKeyboardCapture {
+    keys: std::collections::VecDeque<(u16, bool)>,
+}
+
+static ONLINE_KEYS: Mutex<OnlineKeyboardCapture> = Mutex::new(OnlineKeyboardCapture {
+    keys: std::collections::VecDeque::new(),
+});
+
+pub(crate) fn set_online_input_capture(enabled: bool) {
+    if ONLINE_CAPTURE.swap(enabled, Ordering::AcqRel) == enabled {
+        return;
+    }
+    ONLINE_KEYS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .keys
+        .clear();
+}
+
+pub(crate) fn online_input_capture() -> bool {
+    ONLINE_CAPTURE.load(Ordering::Acquire)
+}
+
+pub(crate) fn take_online_key() -> Option<(u16, bool)> {
+    ONLINE_KEYS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .keys
+        .pop_front()
+}
 
 pub(crate) fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
@@ -88,42 +122,102 @@ fn key_of(vk: u16, typing: bool) -> Option<Key> {
     }
 }
 
-unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match std::panic::catch_unwind(|| unsafe { keyboard_inner(code, wp, lp) }) {
-        Ok(r) => r,
-        Err(_) => unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) },
+/// Edge-detect host gameinput virtual keys into the trainer key queue.
+/// Held arrows/enter also repeat (F10 settings cadence) so nav does not feel swallowed.
+pub(crate) fn feed_host_keys(vks: &[u8]) {
+    use std::time::{Duration, Instant};
+    const REPEAT_AFTER: Duration = Duration::from_millis(350);
+    const REPEAT_EVERY: Duration = Duration::from_millis(90);
+    static PREV: Mutex<[bool; 256]> = Mutex::new([false; 256]);
+    static REPEAT: Mutex<Option<(u16, Instant)>> = Mutex::new(None);
+    let mut held = [false; 256];
+    for &vk in vks {
+        held[usize::from(vk)] = true;
     }
-}
-
-unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && OPEN.load(Ordering::Relaxed) && crate::game_focused() {
-        let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
-        let (vk, down, typing) = (
-            k.vkCode as u16,
-            wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize,
-            TYPING.load(Ordering::Relaxed),
-        );
-        let alt = k.flags & LLKHF_ALTDOWN != 0;
-        if let Some(m) = key_of(vk, typing).filter(|_| !alt) {
-            if down
-                && let Ok(mut q) = KEYS.try_lock()
-                && q.len() < 32
-            {
-                q.push_back(m);
+    let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
+    let mut repeat = REPEAT.lock().unwrap_or_else(|e| e.into_inner());
+    if !OPEN.load(Ordering::Relaxed) {
+        *prev = held;
+        *repeat = None;
+        return;
+    }
+    let typing = TYPING.load(Ordering::Relaxed);
+    let open_vk = KEY_OPEN.load(Ordering::Relaxed);
+    let act_vk = KEY_ACT.load(Ordering::Relaxed);
+    let mut q = KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut edged: Option<u16> = None;
+    for vk in 0u16..256 {
+        let i = vk as usize;
+        if !held[i] || prev[i] {
+            continue;
+        }
+        // Open/Act/F12 are latched in blocks_input; do not also enqueue as nav.
+        if vk == open_vk || vk == act_vk || vk == 0x7b {
+            continue;
+        }
+        if let Some(key) = key_of(vk, typing) {
+            if q.len() < 64 {
+                q.push_back(key);
             }
-            if down || matches!(m, Key::Move(_)) {
-                return 1;
+            if matches!(key, Key::Move(1..=6) | Key::Jump(_)) {
+                edged = Some(vk);
             }
-        } else if typing
-            && down
-            && !alt
-            && !(0x70..=0x87).contains(&vk)
-            && !matches!(vk, 0x5b | 0x5c)
-        {
-            return 1;
         }
     }
-    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) }
+    let now = Instant::now();
+    if let Some(vk) = edged {
+        *repeat = Some((vk, now + REPEAT_AFTER));
+    } else if let Some((vk, at)) = *repeat {
+        let i = usize::from(vk);
+        if !held[i] {
+            *repeat = None;
+        } else if now >= at {
+            if let Some(key) = key_of(vk, typing)
+                && q.len() < 64
+            {
+                q.push_back(key);
+            }
+            *repeat = Some((vk, now + REPEAT_EVERY));
+        }
+    }
+    *prev = held;
+}
+
+/// Apply queued nav on the host poll thread (same timing as F10).
+pub(crate) fn pump_host_keys(g: &Game) {
+    if !OPEN.load(Ordering::Relaxed) {
+        return;
+    }
+    drain_host_keys(g);
+}
+
+/// Edge-detect host keys into the SixM online panel queue (same path as F10).
+pub(crate) fn feed_online_host_keys(vks: &[u8]) {
+    static PREV: Mutex<[bool; 256]> = Mutex::new([false; 256]);
+    let mut held = [false; 256];
+    for &vk in vks {
+        held[usize::from(vk)] = true;
+    }
+    let shift = held[0x10] || held[0xa0] || held[0xa1];
+    let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
+    if !ONLINE_CAPTURE.load(Ordering::Acquire) || OPEN.load(Ordering::Relaxed) {
+        *prev = held;
+        return;
+    }
+    let mut capture = ONLINE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    for vk in 0u16..256 {
+        let i = vk as usize;
+        if !held[i] || prev[i] {
+            continue;
+        }
+        if vk == 0x7b || matches!(vk, 0x10 | 0xa0 | 0xa1 | 0x5b | 0x5c) {
+            continue;
+        }
+        if capture.keys.len() < 128 {
+            capture.keys.push_back((vk, shift));
+        }
+    }
+    *prev = held;
 }
 const ROWS: usize = 16;
 const CLASS: &str = "zlarp_trainer_menu";
@@ -157,8 +251,27 @@ enum Row {
     Slot(usize),
     Saved(usize),
     AddonRoot,
+    AddonSettings,
+    AddonMaster(bool),
+    AddonRescan,
+    AddonEntry(crate::addons::SettingView),
     AddonPage(crate::addons::PageView),
     AddonItem(crate::addons::ItemView),
+    LandmarkRegion(String),
+    LandmarkLocation(usize),
+    ScenarioTarget,
+    ScenarioMethod,
+    ScenarioStop,
+    ScenarioGroup(usize),
+    ScenarioItem(usize),
+}
+
+#[derive(Clone)]
+struct ScenarioEntry {
+    hash: u32,
+    group: usize,
+    name: String,
+    bundled: bool,
 }
 
 const SYNONYMS: [(&str, &[&str]); 21] = [
@@ -257,6 +370,7 @@ fn build_index(m: &Menu) -> Vec<Found> {
     };
     let mut v: Vec<Found> = (0..TOP).map(|k| mk(None, Row::Section(k))).collect();
     v.push(mk(None, Row::AddonRoot));
+    v.push(mk(None, Row::AddonSettings));
     for page in crate::addons::root_pages() {
         v.push(mk(None, Row::AddonPage(page.clone())));
         for item in crate::addons::page_items(page.addon, page.page) {
@@ -284,7 +398,7 @@ const TOGGLE: usize = 100;
 const SUB: usize = 900;
 const TOP: usize = 12;
 
-const SECTIONS: [(&str, &str, &[usize]); 25] = [
+const SECTIONS: [(&str, &str, &[usize]); 28] = [
     (
         "Player",
         "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor",
@@ -307,7 +421,7 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
     (
         "Weapons",
         "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere",
-        &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24],
+        &[49, 102, 27, TOGGLE, SUB + 13, TOGGLE + 24],
     ),
     (
         "Vehicles",
@@ -321,8 +435,8 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
     ),
     (
         "People",
-        "Spawn people and enemies, copy someone, saved people, bodyguards, nearby",
-        &[64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54],
+        "Spawn people and enemies, become a model, copy someone, saved people, bodyguards, nearby",
+        &[64, 81, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54, SUB + 27],
     ),
     (
         "World",
@@ -349,7 +463,7 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
     (
         "Teleport",
         "Waypoint, mission objective, nuke, forward, up, 10 saved positions",
-        &[9, 53, 74, 5, 6, 7],
+        &[9, 53, 74, 5, 6, 7, SUB + 25, SUB + 26],
     ),
     (
         "Money & Jason & Lucia",
@@ -371,6 +485,7 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
             TOGGLE + 33,
             TOGGLE + 42,
             TOGGLE + 43,
+            101,
         ],
     ),
     (
@@ -428,8 +543,8 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
     ),
     (
         "Playable characters",
-        "Play as Vicki, Mandy, or back to yourself",
-        &[81, 82, 78],
+        "Browse protagonists, story characters, and NPCs by category; favorites for a quick handoff; Enter becomes them",
+        &[45, 64, 81, 77, 78, 82],
     ),
     (
         "Clothes",
@@ -453,6 +568,21 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
         &[85, 13, TOGGLE + 30, 35, 86],
     ),
     ("Keys", "Rebind the menu keys", &[92, 93]),
+    (
+        "Landmarks",
+        "Community landmark coordinates are approximate. Your vehicle comes along.",
+        &[],
+    ),
+    (
+        "Scenarios",
+        "Request an ambient scenario on the selected target. The game may reject incompatible animations.",
+        &[],
+    ),
+    (
+        "Animal Controls",
+        "Attack, jump, call, and take off when playing as an animal; Kerosene-compatible actions are queued asynchronously.",
+        &[103, 104, 107, 108],
+    ),
 ];
 
 fn parent(k: usize) -> Option<usize> {
@@ -494,7 +624,7 @@ fn var_group(v: &(String, u32, bool)) -> &'static str {
     }
 }
 
-const ROOT: [&str; 101] = [
+const ROOT: [&str; 109] = [
     "Props",
     "Buildings",
     "Spawn a vehicle",
@@ -540,7 +670,7 @@ const ROOT: [&str; 101] = [
     "Menu position",
     "Fly speed",
     "Spawn person",
-    "Person",
+    "Browse people",
     "Count",
     "Bodyguards",
     "Dismiss bodyguards",
@@ -559,7 +689,7 @@ const ROOT: [&str; 101] = [
     "Bodyguards: no clothes",
     "Skip checkpoint",
     "Spawn enemies",
-    "Quick pick",
+    "Favorites",
     "Jason",
     "Guards",
     "Engine on / off",
@@ -576,7 +706,7 @@ const ROOT: [&str; 101] = [
     "Back to yourself",
     "Lucia",
     "Reset everything",
-    "Play as Vicki",
+    "Become selected person",
     "Play as Mandy",
     "Chest physics",
     "Butt physics",
@@ -596,26 +726,23 @@ const ROOT: [&str; 101] = [
     "Language",
     "No Key Needed",
     "No Trackers",
+    "Clean recording mode",
+    "Loadouts",
+    "Animal Controls",
+    "Animal attack",
+    "Weather level",
+    "Traffic level",
+    "Animal jump / take off",
+    "Animal call",
 ];
 
-const QUICK_PICKS: [(&str, u64); 11] = [
-    ("Mandy", 0x9546_0bfd_b390_7738),
-    ("Vicki", 0x6307_3d1e_e4a0_783a),
-    ("Cal", 0x78b2_6fde_4636_0cd8),
-    ("Brian", 0xb691_2a80_ed6c_91a8),
-    ("Dre'Quan", 0x7bec_e054_2858_499b),
-    ("Stefanie", 0x8b25_fb11_bca9_0835),
-    ("Armored SWAT", 0xe309_3586_4a8f_db5a),
-    ("Bodyguard", 0x4c52_6f3b_ba2d_8444),
-    ("Legendary bear", 0x0a96_439a_0064_36d6),
-    ("Black panther", 0xc6e7_e492_66b1_ee9f),
-    ("Two-headed gator", 0x16ce_7804_4eed_2b21),
-];
+const QUICK_PICKS: [(&str, u64); 17] = crate::people::ONLINE_MODELS;
 static QUICK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub(crate) static CORNER: AtomicUsize = AtomicUsize::new(0);
 const CORNERS: [&str; 4] = ["top left", "top right", "bottom left", "bottom right"];
 
+#[allow(clippy::type_complexity)]
 struct Menu {
     open: bool,
     at: Option<Kind>,
@@ -635,8 +762,13 @@ struct Menu {
     search: Option<Search>,
     saved: bool,
     addons_open: bool,
+    addon_settings_open: bool,
     addon_page: Option<crate::addons::PageView>,
     addon_edit: Option<(crate::addons::ItemView, String)>,
+    landmarks: Option<Vec<crate::locations::Location>>,
+    landmark_region: Option<String>,
+    scenarios: Option<Vec<ScenarioEntry>>,
+    scenario_group: Option<usize>,
 }
 
 static MENU: Mutex<Menu> = Mutex::new(Menu {
@@ -658,8 +790,13 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     search: None,
     saved: false,
     addons_open: false,
+    addon_settings_open: false,
     addon_page: None,
     addon_edit: None,
+    landmarks: None,
+    landmark_region: None,
+    scenarios: None,
+    scenario_group: None,
 });
 static HWND_: AtomicUsize = AtomicUsize::new(0);
 
@@ -707,7 +844,38 @@ fn load(file: &str, kind: Kind, keep: impl Fn(&str, f32) -> bool) -> Vec<Entry> 
         .collect();
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v.dedup_by(|a, b| a.hash == b.hash);
+    if kind == Kind::Vehicle {
+        v.extend(crate::addons::data_lines(0).into_iter().filter_map(|line| {
+            let (category, model, hash) = addon_model_row(&line)?;
+            let mut path = vec![category.to_owned()];
+            path.push(model.chars().next()?.to_ascii_uppercase().to_string());
+            path.push(model.to_owned());
+            Some(Entry {
+                name: model.to_owned(),
+                hash,
+                size: 0.0,
+                path,
+            })
+        }));
+        v.sort_by(|a, b| a.path.cmp(&b.path));
+        v.dedup_by(|a, b| a.hash == b.hash);
+    }
     v
+}
+
+fn addon_model_row(line: &str) -> Option<(&str, &str, u64)> {
+    let mut fields = line.split('|');
+    let category = fields.next()?.trim();
+    let model = fields.next()?.trim();
+    if category.is_empty() || model.is_empty() {
+        return None;
+    }
+    let hash = fields
+        .next()
+        .and_then(|value| value.trim().strip_prefix("0x"))
+        .and_then(|value| u64::from_str_radix(value, 16).ok())
+        .unwrap_or_else(|| crate::addons::model_key(model));
+    Some((category, model, hash))
 }
 
 fn load_all(m: &mut Menu) {
@@ -738,6 +906,9 @@ fn people() -> Vec<Entry> {
         ("cr", "Animals"),
         ("", "Other"),
     ];
+    /// Prefix so catalog folders sort ahead of legacy name-prefix groups.
+    const CATALOG_BASE: usize = 0;
+    const LEGACY_BASE: usize = 100;
     let mut v: Vec<(usize, Entry)> = crate::people::models()
         .iter()
         .map(|(k, n)| {
@@ -746,21 +917,26 @@ fn people() -> Vec<Entry> {
             let (gi, path, name) = if let Some(category) = category {
                 let shown = display.unwrap_or(n.as_str()).to_string();
                 let mut path: Vec<String> = category.split('/').map(str::to_string).collect();
-                if !category.starts_with("Animals/") {
+                let skip_letter = category.starts_with("Animals")
+                    || category.starts_with("Player & Protagonists");
+                if !skip_letter {
                     let letter = shown
-                        .split('_')
-                        .find(|t| t.len() > 1)
-                        .and_then(|t| t.chars().next())
+                        .chars()
+                        .find(|c| c.is_ascii_alphabetic())
                         .unwrap_or('?')
                         .to_ascii_uppercase()
                         .to_string();
                     path.push(letter);
                 }
                 path.push(shown.clone());
-                (GROUPS.len(), path, shown)
+                (
+                    CATALOG_BASE + crate::people::catalog_category_rank(category),
+                    path,
+                    shown,
+                )
             } else if n == "?" {
                 (
-                    GROUPS.len(),
+                    LEGACY_BASE + GROUPS.len(),
                     vec!["Other".into(), format!("{k:016x}")],
                     format!("{k:016x}"),
                 )
@@ -777,13 +953,14 @@ fn people() -> Vec<Entry> {
                     .unwrap_or('?')
                     .to_ascii_uppercase()
                     .to_string();
-                (gi, vec![GROUPS[gi].1.into(), letter, n.clone()], n.clone())
+                (
+                    LEGACY_BASE + gi,
+                    vec![GROUPS[gi].1.into(), letter, n.clone()],
+                    n.clone(),
+                )
             };
             let path = if path.is_empty() {
-                vec![
-                    GROUPS.get(gi).map_or("Unnamed", |g| g.1).into(),
-                    name.clone(),
-                ]
+                vec!["Unnamed".into(), name.clone()]
             } else {
                 path
             };
@@ -798,6 +975,24 @@ fn people() -> Vec<Entry> {
             )
         })
         .collect();
+    v.extend(crate::addons::data_lines(1).into_iter().filter_map(|line| {
+        let (category, model, hash) = addon_model_row(&line)?;
+        let letter = model
+            .chars()
+            .find(|c| c.is_ascii_alphabetic())
+            .unwrap_or('?')
+            .to_ascii_uppercase()
+            .to_string();
+        Some((
+            CATALOG_BASE + 10_000,
+            Entry {
+                name: model.to_owned(),
+                hash,
+                size: 0.0,
+                path: vec![category.to_owned(), letter, model.to_owned()],
+            },
+        ))
+    }));
     v.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
     v.into_iter().map(|x| x.1).collect()
 }
@@ -809,6 +1004,14 @@ fn rebuild(m: &mut Menu) {
     m.index = build_index(m);
     if m.section == Some(MONEY) {
         MONEY_DIRTY.store(true, Ordering::Relaxed);
+    }
+    if m.addon_settings_open {
+        let (enabled, entries) = crate::addons::settings();
+        m.rows = std::iter::once(Row::AddonMaster(enabled))
+            .chain(std::iter::once(Row::AddonRescan))
+            .chain(entries.into_iter().map(Row::AddonEntry))
+            .collect();
+        return;
     }
     if m.addons_open {
         m.rows = if let Some(page) = &m.addon_page {
@@ -857,6 +1060,46 @@ fn rebuild(m: &mut Menu) {
         };
         return;
     }
+    if m.section == Some(25) {
+        let locations = m.landmarks.get_or_insert_with(landmark_rows);
+        m.rows = if let Some(region) = &m.landmark_region {
+            locations
+                .iter()
+                .enumerate()
+                .filter(|(_, location)| location.region == *region)
+                .map(|(index, _)| Row::LandmarkLocation(index))
+                .collect()
+        } else {
+            let mut regions: Vec<_> = locations
+                .iter()
+                .map(|location| location.region.clone())
+                .collect();
+            regions.sort();
+            regions.dedup();
+            m.rows = regions.into_iter().map(Row::LandmarkRegion).collect();
+            return;
+        };
+        return;
+    }
+    if m.section == Some(26) {
+        let scenarios = m.scenarios.get_or_insert_with(scenario_rows);
+        m.rows = if let Some(group) = m.scenario_group {
+            scenarios
+                .iter()
+                .enumerate()
+                .filter(|(_, scenario)| scenario.group == group)
+                .map(|(index, _)| Row::ScenarioItem(index))
+                .collect()
+        } else {
+            let mut rows = vec![Row::ScenarioTarget, Row::ScenarioMethod, Row::ScenarioStop];
+            let mut groups: Vec<usize> = scenarios.iter().map(|scenario| scenario.group).collect();
+            groups.sort_unstable();
+            groups.dedup();
+            rows.extend(groups.into_iter().map(Row::ScenarioGroup));
+            rows
+        };
+        return;
+    }
     let Some(kind) = m.at else {
         m.rows = match m.section {
             Some(k) => {
@@ -872,6 +1115,7 @@ fn rebuild(m: &mut Menu) {
                 .chain((0..TOP).map(Row::Section))
                 .chain(TRACKED.load(Ordering::Relaxed).then_some(Row::Action(32)))
                 .chain((!crate::addons::root_pages().is_empty()).then_some(Row::AddonRoot))
+                .chain(std::iter::once(Row::AddonSettings))
                 .collect(),
         };
         return;
@@ -909,8 +1153,54 @@ fn rebuild(m: &mut Menu) {
         .collect();
 }
 
+fn landmark_rows() -> Vec<crate::locations::Location> {
+    let mut rows = crate::locations::all().to_vec();
+    rows.extend(crate::locations::parse(
+        &crate::addons::data_lines(3).join("\n"),
+    ));
+    rows.sort_by(|a, b| a.region.cmp(&b.region).then_with(|| a.name.cmp(&b.name)));
+    rows.dedup_by(|a, b| a.region == b.region && a.name == b.name);
+    rows
+}
+
+fn scenario_rows() -> Vec<ScenarioEntry> {
+    let mut rows: Vec<_> = crate::scenarios::all()
+        .iter()
+        .map(|scenario| ScenarioEntry {
+            hash: scenario.hash,
+            group: scenario.group,
+            name: scenario.name.to_owned(),
+            bundled: true,
+        })
+        .collect();
+    let mut hashes: std::collections::HashSet<_> = rows.iter().map(|row| row.hash).collect();
+    for line in crate::addons::data_lines(2) {
+        let Some((name, hash)) = line.split_once('|') else {
+            continue;
+        };
+        let hash = hash.trim().trim_start_matches("0x");
+        let Ok(hash) = u32::from_str_radix(hash, 16) else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || !hashes.insert(hash) {
+            continue;
+        }
+        rows.push(ScenarioEntry {
+            hash,
+            group: usize::MAX,
+            name: name.to_owned(),
+            bundled: false,
+        });
+    }
+    rows.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.name.cmp(&b.name)));
+    rows
+}
+
 fn row_label(m: &Menu, r: &Row) -> String {
     match r {
+        Row::Action(103) => crate::animals::label(),
+        Row::Action(i @ (104 | 107 | 108)) => tr(ROOT[*i]).into(),
         Row::Action(99) => format!(
             "{}: {}",
             tr(ROOT[99]),
@@ -932,6 +1222,15 @@ fn row_label(m: &Menu, r: &Row) -> String {
                     "off"
                 }
             )
+        ),
+        Row::Action(101) => format!(
+            "{}: {}",
+            tr(ROOT[101]),
+            tr(if crate::addons::clean_mode() {
+                "on"
+            } else {
+                "off"
+            })
         ),
         Row::Group(t, n) => format!("{}  \u{25b8}  ({n})", catalog_group_label(t)),
         Row::Leaf(i) => {
@@ -962,6 +1261,33 @@ fn row_label(m: &Menu, r: &Row) -> String {
             tr("Addons"),
             crate::addons::root_pages().len()
         ),
+        Row::AddonSettings => tr("Addon Settings").into(),
+        Row::AddonMaster(enabled) => format!(
+            "{}: {}",
+            tr("Addons enabled"),
+            tr(if *enabled {
+                "trainer.on"
+            } else {
+                "trainer.off"
+            })
+        ),
+        Row::AddonRescan => tr("Rescan addons").into(),
+        Row::AddonEntry(entry) => format!(
+            "{}: {} ({})",
+            entry.name,
+            tr(if entry.enabled {
+                "trainer.on"
+            } else {
+                "trainer.off"
+            }),
+            if entry.status == "active" {
+                tr("Active")
+            } else if entry.status == "off" {
+                tr("off")
+            } else {
+                tr("Failed")
+            }
+        ),
         Row::AddonPage(page) => format!("{}  \u{25b8}", page.label),
         Row::AddonItem(item) => {
             if item.right.is_empty() {
@@ -970,6 +1296,42 @@ fn row_label(m: &Menu, r: &Row) -> String {
                 format!("{}: {}", item.label, item.right)
             }
         }
+        Row::LandmarkRegion(region) => {
+            format!("{}  \u{25b8}", crate::locations::region_label(region))
+        }
+        Row::LandmarkLocation(index) => m
+            .landmarks
+            .as_ref()
+            .and_then(|locations| locations.get(*index))
+            .map_or_else(String::new, |location| location.name.clone()),
+        Row::ScenarioTarget => crate::scenarios::target_label(),
+        Row::ScenarioMethod => crate::scenarios::method_label(),
+        Row::ScenarioStop => tr("Stop scenarios").into(),
+        Row::ScenarioGroup(group) => {
+            let label = if *group == usize::MAX {
+                tr("Addons").to_owned()
+            } else {
+                crate::scenarios::group_label(*group)
+            };
+            let count = m.scenarios.as_ref().map_or(0, |rows| {
+                rows.iter().filter(|row| row.group == *group).count()
+            });
+            format!("{label}  \u{25b8}  ({count})")
+        }
+        Row::ScenarioItem(index) => m
+            .scenarios
+            .as_ref()
+            .and_then(|scenarios| scenarios.get(*index))
+            .map_or_else(String::new, |scenario| {
+                if scenario.bundled {
+                    crate::scenarios::all()
+                        .iter()
+                        .find(|entry| entry.hash == scenario.hash)
+                        .map_or_else(|| scenario.name.clone(), crate::scenarios::label)
+                } else {
+                    scenario.name.clone()
+                }
+            }),
         Row::Slot(k) => crate::positions::label(*k),
         Row::Saved(k) => crate::people::saved_label(*k),
         Row::Car(k) => m
@@ -1002,7 +1364,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
                 ),
             };
             if active {
-                format!("{name}: on")
+                format!("{name}: {}", tr("on"))
             } else {
                 name.into()
             }
@@ -1020,9 +1382,9 @@ fn row_label(m: &Menu, r: &Row) -> String {
                 "{}: {}",
                 tr(ROOT[25]),
                 if crate::wanted::NEVER.load(std::sync::atomic::Ordering::Relaxed) {
-                    "on"
+                    tr("on")
                 } else {
-                    "off"
+                    tr("off")
                 }
             ),
             26..=28 => {
@@ -1035,9 +1397,9 @@ fn row_label(m: &Menu, r: &Row) -> String {
                     "{}: {}",
                     tr(ROOT[*i]),
                     if f.load(std::sync::atomic::Ordering::Relaxed) {
-                        "on"
+                        tr("on")
                     } else {
-                        "off"
+                        tr("off")
                     }
                 )
             }
@@ -1047,9 +1409,9 @@ fn row_label(m: &Menu, r: &Row) -> String {
                 "{}: {}",
                 tr(crate::toggles::NAMES[k - TOGGLE]),
                 if crate::toggles::is_on(k - TOGGLE) {
-                    "on"
+                    tr("on")
                 } else {
-                    "off"
+                    tr("off")
                 }
             ),
             40 => if HERE.lock().unwrap().locked {
@@ -1131,6 +1493,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
                     .get(QUICK.load(Ordering::Relaxed).wrapping_sub(1))
                     .map_or(tr("none"), |q| q.0)
             ),
+            81 => format!("{}: {}", tr(ROOT[81]), crate::people::model_name()),
             45 => format!(
                 "{}: {}  \u{25b8}  ({})",
                 tr(ROOT[45]),
@@ -1145,15 +1508,19 @@ fn row_label(m: &Menu, r: &Row) -> String {
             60 => format!(
                 "{}: {}",
                 tr(ROOT[60]),
-                if crate::outfit::active() { "on" } else { "off" }
+                if crate::outfit::active() {
+                    tr("on")
+                } else {
+                    tr("off")
+                }
             ),
             61 => format!(
                 "{}: {}",
                 tr(ROOT[61]),
                 if crate::outfit::guards_bare() {
-                    "on"
+                    tr("on")
                 } else {
-                    "off"
+                    tr("off")
                 }
             ),
             56 => crate::esp::range_label(),
@@ -1174,7 +1541,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
     }
 }
 
-fn catalog_group_label(group: &str) -> String {
+pub(crate) fn catalog_group_label(group: &str) -> String {
     let source = match group {
         "Coupes & Sedans" => "Coupes & Sedans",
         "Emergency & Military" => "Emergency & Military",
@@ -1283,23 +1650,23 @@ pub(crate) fn spawn_unique(
         return if n > 0 {
             format!("{r}, {set}")
         } else {
-            format!("{r} ({set} not applied)")
+            fmt("{0} ({1} not applied)", &[&r, &set])
         };
     }
     let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
     if v != 0 && crate::spawn::install_item(g, v, item) {
         format!("{r}, {set}")
     } else {
-        format!("{r} ({set} not installed)")
+        fmt("{0} ({1} not installed)", &[&r, &set])
     }
 }
 
 pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32) -> String {
     let Some((_, p, f)) = me(g) else {
-        return "no player".into();
+        return tr("no player").into();
     };
     let Some(model) = crate::spawn::model_by_hash(g, hash) else {
-        return format!("{name}: not in this build");
+        return format!("{name}: {}", tr("not in this build"));
     };
     let ahead = match kind {
         Kind::Prop => 1.5 + size / 2.0,
@@ -1316,7 +1683,7 @@ pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32
         if let Some(v) = crate::spawn::spawn_vehicle_real(g, model, at, dir) {
             crate::nap(std::time::Duration::from_millis(1500));
             crate::spawn::vehicle_to_world(g, v, at, dir);
-            return format!("spawned {name} (drivable)");
+            return format!("{} {name} ({})", tr("spawned"), tr("drivable"));
         }
     }
     let dir = if kind == Kind::Vehicle {
@@ -1328,12 +1695,16 @@ pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32
         Some(o) => {
             crate::props::remember(o);
             if kind == Kind::Vehicle {
-                format!("spawned {name} (static: the real spawn failed)")
+                format!(
+                    "{} {name} ({})",
+                    tr("spawned"),
+                    tr("static: the real spawn failed")
+                )
             } else {
-                format!("spawned {name}")
+                format!("{} {name}", tr("spawned"))
             }
         }
-        None => format!("{name}: spawn failed (see log)"),
+        None => format!("{name}: {}", tr("spawn failed (see log)")),
     }
 }
 
@@ -1364,7 +1735,7 @@ fn bring_nearest_vehicle(g: &Game, ped: u64, p: [f32; 3], f: [f32; 2]) -> String
         }
     }
     let Some((d, v)) = best else {
-        return "no vehicle within 400 m".into();
+        return tr("no vehicle within 400 m").into();
     };
     let name = read::<u64>(ptr(v + 0x20) + 0x60).unwrap_or(0);
     let to = [p[0] + f[0] * 4.0, p[1] + f[1] * 4.0, p[2] + 0.3];
@@ -1372,9 +1743,12 @@ fn bring_nearest_vehicle(g: &Game, ped: u64, p: [f32; 3], f: [f32; 2]) -> String
     let _ = ped;
     log!("menu: brought vehicle {v:#x} (model {name:016x}) from {d:.0} m: {ok}");
     if ok {
-        format!("brought a vehicle from {d:.0} m (F to enter)")
+        fmt(
+            "brought a vehicle from {distance} m (F to enter)",
+            &[&format_args!("{d:.0}")],
+        )
     } else {
-        "teleport failed".into()
+        tr("teleport failed").into()
     }
 }
 
@@ -1400,8 +1774,38 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             tr(if enabled { "on" } else { "off" })
         );
     }
+    if i == 101 {
+        let enabled = crate::addons::set_clean_mode(!crate::addons::clean_mode());
+        crate::settings::save();
+        return format!(
+            "{}: {}",
+            tr(ROOT[101]),
+            tr(if enabled { "on" } else { "off" })
+        );
+    }
+    if i == 102 {
+        return crate::weapons::cycle_and_apply(g);
+    }
+    if i == 103 {
+        let enabled = crate::animals::toggle();
+        crate::settings::save();
+        return format!(
+            "{}: {}",
+            tr(ROOT[103]),
+            tr(if enabled { "on" } else { "off" })
+        );
+    }
+    if i == 104 {
+        return crate::animals::attack(g);
+    }
+    if i == 107 {
+        return crate::animals::jump(g);
+    }
+    if i == 108 {
+        return crate::animals::call(g);
+    }
     let Some((ped, p, f)) = me(g) else {
-        return "no player".into();
+        return tr("no player").into();
     };
     match i {
         t @ (105 | 106) => crate::toggles::cycle_level(t - 105),
@@ -1410,7 +1814,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             && !crate::toggles::is_on(crate::toggles::JETPACK)
             && crate::toggles::in_vehicle() =>
         {
-            "get out of the car first".into()
+            tr("get out of the car first").into()
         }
         k @ TOGGLE.. => format!(
             "{} {}",
@@ -1439,15 +1843,15 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                     Some(s) => {
                         HERE.lock().unwrap().locked = s > 1;
                         if s > 1 {
-                            format!("car locked ({s})")
+                            fmt("car locked", &[&s])
                         } else {
-                            format!("car unlocked ({s})")
+                            fmt("car unlocked", &[&s])
                         }
                     }
-                    None => "could not lock".into(),
+                    None => tr("could not lock").into(),
                 }
             }
-            None => "get in or next to a car first".into(),
+            None => tr("get in or next to a car first").into(),
         },
         41 => crate::toggles::next_weather(),
         43 => crate::toggles::cycle_fly(),
@@ -1468,17 +1872,17 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3))
             {
                 *ARMED.lock().unwrap() = Some(std::time::Instant::now());
-                return "Press again to empty the bank (the money is gone for good)".into();
+                return tr("Press again to empty the bank (the money is gone for good)").into();
             }
             crate::wallet::empty_bank(g)
         }
         87 => crate::wanted::max_out(g, ped),
         88 => crate::people::copy_nearest(g),
         91 => close_trainer_menu(),
-        92 => format!("open the menu: {}", key_name(next_key(&KEY_OPEN, &KEY_ACT))),
-        93 => format!(
-            "act on a prompt: {}",
-            key_name(next_key(&KEY_ACT, &KEY_OPEN))
+        92 => fmt("open the menu", &[&key_name(next_key(&KEY_OPEN, &KEY_ACT))]),
+        93 => fmt(
+            "act on a prompt",
+            &[&key_name(next_key(&KEY_ACT, &KEY_OPEN))],
         ),
         89 => (0..crate::people::SAVED_COUNT)
             .map(crate::people::saved_label)
@@ -1496,8 +1900,8 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         76 => crate::swap::switch_lead(),
         77 => crate::swap::play_nearest(g),
         78 => crate::swap::back_to_me(),
-        81 => crate::swap::play_as(g, QUICK_PICKS[1].1, "Vicki"),
-        82 => crate::swap::play_as(g, QUICK_PICKS[0].1, "Mandy"),
+        81 => play_as_selected(g),
+        82 => crate::swap::play_as(g, 0x9546_0bfd_b390_7738, "Mandy"),
         44 => crate::people::spawn(g),
         63 => crate::people::spawn_enemies(g),
         57 => crate::outfit::next_outfit(g),
@@ -1514,7 +1918,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         52 => crate::wanted::next_crime_tier(),
         53 => match crate::spawn::route_end(&crate::spawn::MISSION_GPS_SLOTS) {
             Some([x, y, _]) => teleport_xy(g, ped, x, y, "the mission objective"),
-            None => "no mission route on the GPS".into(),
+            None => tr("no mission route on the GPS").into(),
         },
         54 => crate::people::act_on_nearby(g),
         55 => crate::esp::cycle(),
@@ -1530,18 +1934,22 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         24 => {
             let n = crate::wanted::level(g, ped).unwrap_or(0) + 1;
             if !crate::wanted::set_level(g, ped, n) {
-                return "could not set the wanted level".into();
+                return tr("could not set the wanted level").into();
             }
             crate::nap(std::time::Duration::from_millis(500));
             match crate::wanted::level(g, ped).unwrap_or(0) {
-                0 => "wanted level stays 0 (never wanted or police ignore me is on)".into(),
-                now => format!("wanted level {now}"),
+                0 => tr("wanted level stays 0 (never wanted or police ignore me is on)").into(),
+                now => fmt("wanted level {level}", &[&now]),
             }
         }
         25 => {
             let on = !crate::wanted::NEVER.load(std::sync::atomic::Ordering::Relaxed);
             crate::wanted::set_never(g, ped, on);
-            format!("never wanted {}", if on { "on" } else { "off" })
+            format!(
+                "{} {}",
+                tr("Never wanted"),
+                tr(if on { "on" } else { "off" })
+            )
         }
         26..=28 => {
             let f = [
@@ -1555,35 +1963,35 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 27 => crate::player::set_ammo(g, ped, on),
                 _ => crate::player::set_stamina(g, ped, on),
             }
-            format!("{} {}", ROOT[i], if on { "on" } else { "off" })
+            format!("{} {}", tr(ROOT[i]), tr(if on { "on" } else { "off" }))
         }
         29 => {
             if crate::player::heal(g, ped) {
-                "healed".into()
+                tr("healed").into()
             } else {
-                "could not heal".into()
+                tr("could not heal").into()
             }
         }
         30 => match crate::spawn::nearest_vehicle(g, 3.0) {
-            Some(v) if crate::player::fix_car(g, v) => "car repaired".into(),
-            _ => "get in or next to a car first".into(),
+            Some(v) if crate::player::fix_car(g, v) => tr("car repaired").into(),
+            _ => tr("get in or next to a car first").into(),
         },
         31 => time_of_day(g, true),
         32 => match crate::spawn::nearest_vehicle(g, 3.0) {
             Some(v) => match crate::spawn::clear_slot(g, v, crate::spawn::TRACKER_SLOT) {
-                0 => "this car has no tracker".into(),
-                _ => "tracker removed".into(),
+                0 => tr("this car has no tracker").into(),
+                _ => tr("tracker removed").into(),
             },
-            None => "get in or next to a car first".into(),
+            None => tr("get in or next to a car first").into(),
         },
         22 => match crate::spawn::nearest_vehicle(g, 3.0) {
             Some(veh) => crate::garage::make_active(g, ped, veh)
-                .unwrap_or_else(|e| format!("not made yours: {e}")),
-            None => "get in a car first".into(),
+                .unwrap_or_else(|e| fmt("not made yours: {0}", &[&e])),
+            None => tr("get in a car first").into(),
         },
         4 => {
             crate::props::remove_last();
-            "removed last spawn".into()
+            tr("removed last spawn").into()
         }
         5 | 6 => {
             let (e, car) = carried(g, ped);
@@ -1598,7 +2006,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 [p[0], p[1], p[2] + 20.0]
             };
             if !crate::spawn::teleport(g, e, to) {
-                return "teleport failed".into();
+                return tr("teleport failed").into();
             }
             if car && i == 5 {
                 crate::scriptthread::entity_cmd(
@@ -1619,7 +2027,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
             if !armed {
                 *ARMED.lock().unwrap() = Some(std::time::Instant::now());
-                return "Press again to reset everything".into();
+                return tr("Press again to reset everything").into();
             }
             crate::settings::reset_all(g)
         }
@@ -1629,29 +2037,29 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             .join(" | "),
         9 => teleport_waypoint(g, ped),
         10 => match crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => "no vehicle spawned yet".into(),
-            v if crate::spawn::seat_driver(g, ped, v) => "in the driver's seat".into(),
-            _ => "could not seat the player".into(),
+            0 => tr("no vehicle spawned yet").into(),
+            v if crate::spawn::seat_driver(g, ped, v) => tr("in the driver's seat").into(),
+            _ => tr("could not seat the player").into(),
         },
-        11 => format!(
-            "removed {} spawned vehicles",
-            crate::spawn::delete_spawned_vehicles(g)
-        ),
+        11 => {
+            let count = crate::spawn::delete_spawned_vehicles(g);
+            crate::lang::fmt("removed {count} spawned vehicles", &[&count])
+        }
         12 => dirt_colour(g, true),
         13 => {
             let n = crate::wallet::fill_amount();
             if crate::spawn::give_cash(g, ped, n) {
-                format!("wallet: +${n}")
+                fmt("wallet: +${amount}", &[&n])
             } else {
-                "the wallet is already full".into()
+                tr("the wallet is already full").into()
             }
         }
         64 => quick_pick(true),
-        90 if !crate::outfit::active() => "you are dressed".into(),
+        90 if !crate::outfit::active() => tr("you are dressed").into(),
         90 => crate::outfit::toggle(g),
         36..=39 => {
             if !crate::toggles::in_vehicle() {
-                return "get in a car first".into();
+                return tr("get in a car first").into();
             }
             let before = if i == 38 {
                 crate::toggles::fuel()
@@ -1668,15 +2076,18 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             );
             if let Some(before) = before {
                 crate::nap(std::time::Duration::from_millis(300));
-                return crate::toggles::fuel().map_or("tank full".into(), |f| {
-                    format!("tank {} -> {f}", before.split(" /").next().unwrap_or(""))
+                return crate::toggles::fuel().map_or(tr("tank full").into(), |f| {
+                    fmt(
+                        "tank {before} -> {after}",
+                        &[&before.split(" /").next().unwrap_or(""), &f],
+                    )
                 });
             }
-            ["flipped", "boost!", "tank full", "as filthy as it gets"][i - 36].into()
+            tr(["flipped", "boost!", "tank full", "as filthy as it gets"][i - 36]).into()
         }
         35 => match crate::spawn::fill_bank(g, ped) {
-            Ok((a, b)) if b > a => format!("bank ${a} -> ${b}"),
-            Ok((a, _)) => format!("the bank is full (${a})"),
+            Ok((a, b)) if b > a => fmt("bank ${before} -> ${after}", &[&a, &b]),
+            Ok((a, _)) => fmt("the bank is full (${amount})", &[&a]),
             Err(e) => e,
         },
         14 => {
@@ -1684,20 +2095,21 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed)
             });
             if v == 0 {
-                return "no vehicle".into();
+                return tr("no vehicle").into();
             }
-            crate::spawn::set_paint(g, v, None)
-                .map_or("could not paint".into(), |h| format!("paint {h:#x}"))
+            crate::spawn::set_paint(g, v, None).map_or(tr("could not paint").into(), |h| {
+                fmt("paint {0}", &[&format_args!("{h:#x}")])
+            })
         }
         15 => {
             let v = crate::spawn::nearest_vehicle(g, 3.0).unwrap_or_else(|| {
                 crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed)
             });
             if v == 0 {
-                return "no vehicle".into();
+                return tr("no vehicle").into();
             }
-            crate::spawn::set_finish(g, v, None).map_or("could not change finish".into(), |h| {
-                format!("finish {h:#x}")
+            crate::spawn::set_finish(g, v, None).map_or(tr("could not change finish").into(), |h| {
+                fmt("finish {0}", &[&format_args!("{h:#x}")])
             })
         }
         16 => {
@@ -1707,11 +2119,11 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 .and_then(|mi| crate::mem::read::<u64>(mi + 0x60))
                 .filter(|_| v != 0)
             else {
-                return "no vehicle spawned yet".into();
+                return tr("no vehicle spawned yet").into();
             };
             let presets = crate::spawn::presets_of(g, hash);
             if presets.is_empty() {
-                return "this model has no variation presets".into();
+                return tr("this model has no variation presets").into();
             }
             let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % presets.len();
             crate::spawn::PRESET.store(presets[i], std::sync::atomic::Ordering::Relaxed);
@@ -1731,11 +2143,11 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 .and_then(|mi| crate::mem::read::<u64>(mi + 0x60))
                 .filter(|_| v != 0)
             else {
-                return "no vehicle spawned yet".into();
+                return tr("no vehicle spawned yet").into();
             };
             let parts = crate::spawn::parts_of(g, hash);
             if parts.is_empty() {
-                return "this model has no part presets".into();
+                return tr("this model has no part presets").into();
             }
             let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % parts.len();
             let whole = crate::spawn::LAST_PRESET.load(std::sync::atomic::Ordering::Relaxed);
@@ -1760,11 +2172,11 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 .and_then(|mi| crate::mem::read::<u64>(mi + 0x60))
                 .filter(|_| v != 0)
             else {
-                return "no vehicle spawned yet".into();
+                return tr("no vehicle spawned yet").into();
             };
             let list = crate::spawn::unique_variants(g, hash);
             if list.is_empty() {
-                return "no unique variants listed for this model".into();
+                return tr("no unique variants listed for this model").into();
             }
             let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % list.len();
             let (name, item, preset) = &list[i];
@@ -1779,12 +2191,12 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             if ok {
                 format!("{name} ({}/{}): {r}", i + 1, list.len())
             } else {
-                format!("{name}: could not install")
+                fmt("{0}: could not install", &[name])
             }
         }
         19 | 33 => match crate::spawn::nearest_vehicle(g, 6.0) {
             Some(v) => crate::spawn::randomize(g, v, i == 33),
-            None => "no vehicle within 6 m".into(),
+            None => tr("no vehicle within 6 m").into(),
         },
         _ => String::new(),
     }
@@ -1813,7 +2225,7 @@ fn time_of_day(g: &Game, fwd: bool) -> String {
     TIME.store(k, Ordering::Relaxed);
     let (h, name) = TIMES[k - 1];
     crate::player::set_time(g, h);
-    format!("time: {name} ({h}:00)")
+    fmt("time: {0} ({1}:00)", &[&name, &h])
 }
 
 const DIRTS: [(&str, [f32; 3]); 6] = [
@@ -1829,15 +2241,15 @@ static DIRT: AtomicUsize = AtomicUsize::new(0);
 fn dirt_colour(g: &Game, fwd: bool) -> String {
     let v = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
     if v == 0 {
-        return "no vehicle spawned yet".into();
+        return tr("no vehicle spawned yet").into();
     }
     let k = step1(DIRT.load(Ordering::Relaxed), DIRTS.len(), fwd);
     DIRT.store(k, Ordering::Relaxed);
     let (name, rgb) = DIRTS[k - 1];
     if crate::spawn::set_dirt_colour(g, v, rgb) {
-        format!("dirt colour {name}")
+        fmt("dirt colour {0}", &[&name])
     } else {
-        "could not recolour".into()
+        tr("could not recolour").into()
     }
 }
 
@@ -1846,6 +2258,22 @@ fn quick_pick(fwd: bool) -> String {
     QUICK.store(k, Ordering::Relaxed);
     let (name, key) = QUICK_PICKS[k - 1];
     crate::people::choose(key, name)
+}
+
+/// Become the Favorites / Browse people selection currently chosen for single-player.
+fn play_as_selected(g: &Game) -> String {
+    let (key, name) = match QUICK.load(Ordering::Relaxed) {
+        0 => crate::people::chosen_model(),
+        k => {
+            let (name, key) = QUICK_PICKS[(k - 1) % QUICK_PICKS.len()];
+            crate::people::choose(key, name);
+            (key, name.to_string())
+        }
+    };
+    if key == 0 {
+        return tr("pick a person first (Favorites, or Browse people)").into();
+    }
+    crate::swap::play_as(g, key, &name)
 }
 
 fn slider(i: usize) -> Option<(Option<usize>, usize)> {
@@ -1918,7 +2346,7 @@ fn slide_back(g: &Game, i: usize) -> String {
 
 pub(crate) fn teleport_waypoint(g: &Game, ped: u64) -> String {
     let Some([x, y]) = crate::spawn::waypoint(g) else {
-        return "no waypoint set on the map".into();
+        return tr("no waypoint set on the map").into();
     };
     teleport_xy(g, ped, x, y, "the waypoint")
 }
@@ -1927,7 +2355,7 @@ fn teleport_xy(g: &Game, ped: u64, x: f32, y: f32, what: &str) -> String {
     let z = crate::spawn::ground_z(g, x, y, 1000.0).unwrap_or(100.0);
     let (e, car) = carried(g, ped);
     if !crate::spawn::teleport(g, e, [x, y, z + 2.0]) {
-        return "teleport failed".into();
+        return larp_core::i18n::text("trainer.landmarks.failed").into();
     }
     let hold = |on: u64| crate::scriptthread::entity_cmd(g.base, e, 0x294E_68AB_8261_0485, &[on]);
     hold(1);
@@ -1945,10 +2373,11 @@ fn teleport_xy(g: &Game, ped: u64, x: f32, y: f32, what: &str) -> String {
         );
     }
     log!("menu: teleport to {what} {x:.0}, {y:.0} (ground {z:.1}, car {car})");
+    let destination = format!("{what} {x:.0}, {y:.0}");
     if car {
-        format!("at {what} {x:.0}, {y:.0}, with your car")
+        larp_core::i18n::format("trainer.landmarks.arrived_car", &[&destination])
     } else {
-        format!("at {what} {x:.0}, {y:.0}")
+        larp_core::i18n::format("trainer.landmarks.arrived", &[&destination])
     }
 }
 
@@ -1996,18 +2425,16 @@ static HERE: Mutex<Here> = Mutex::new(Here {
     route: false,
 });
 
-fn sense(g: &Game) -> Here {
+fn sense(g: &Game) -> Option<mpsc::Receiver<(Here, bool)>> {
     let near = crate::spawn::nearest_vehicle(g, 3.0);
-    TRACKED.store(
-        near.is_some_and(|v| crate::spawn::has_item(g, v, crate::spawn::ADVANCED_TRACKER)),
-        Ordering::Relaxed,
-    );
+    let tracked =
+        near.is_some_and(|v| crate::spawn::has_item(g, v, crate::spawn::ADVANCED_TRACKER));
     let base = g.base;
-    crate::scriptthread::call(move || {
+    crate::scriptthread::try_call_async(move || {
         use crate::scriptthread::{PLAYER_PED_ID, native};
         let lo = |r: Option<[u64; 4]>| r.map_or(0.0, |r| f32::from_bits(r[0] as u32));
         let Some(r) = native(PLAYER_PED_ID, &[]) else {
-            return Here::default();
+            return (Here::default(), tracked);
         };
         let p = [r[0], r[1]];
         let inside = native(0xE5D1_5782_9F6B_52FE, &[p[0], p[1], 0])
@@ -2017,31 +2444,33 @@ fn sense(g: &Game) -> Here {
         let int = |r: Option<[u64; 4]>| r.map_or(0, |r| r[0] as u32 as i32);
         let health = int(native(0x158C_3F08_7DC9_7878, &p));
         let max = int(native(0x17CD_B10C_B8FF_5BE9, &p));
-        Here {
-            car: car.is_some(),
-            damaged: car.is_some_and(|v| lo(native(0x81CC_3E91_BDEE_C47A, &v)) < 0.99),
-            flipped: car.is_some_and(|v| lo(native(0xAE9F_3C41_A9C6_7419, &v)) < 0.5),
-            wanted: int(native(0xF674_0262_543A_CD06, &p)) > 0 || crate::wanted::heat_left(p),
-            hurt: max > 0 && health < max,
-            locked: car.is_some_and(|v| {
-                native(0xB0DB_962C_3798_02EB, &v).is_some_and(|r| r[0] as u32 > 1)
-            }),
-            inside: inside.is_some(),
-            bond: crate::character::bond_label(),
-            partners: crate::character::partners(),
-            tempers: [
-                crate::character::temper_label(0),
-                crate::character::temper_label(1),
-            ],
-            crime: crate::wanted::crime_tier(p),
-            waypoint: native(crate::scriptthread::IS_WAYPOINT_ACTIVE, &[])
-                .is_some_and(|r| r[0] & 0xff != 0),
-            route: crate::spawn::MISSION_GPS_SLOTS
-                .iter()
-                .any(|&s| native(0xA622_71C0_366E_CBA9, &[s]).is_some_and(|r| r[0] & 0xff != 0)),
-        }
+        (
+            Here {
+                car: car.is_some(),
+                damaged: car.is_some_and(|v| lo(native(0x81CC_3E91_BDEE_C47A, &v)) < 0.99),
+                flipped: car.is_some_and(|v| lo(native(0xAE9F_3C41_A9C6_7419, &v)) < 0.5),
+                wanted: int(native(0xF674_0262_543A_CD06, &p)) > 0 || crate::wanted::heat_left(p),
+                hurt: max > 0 && health < max,
+                locked: car.is_some_and(|v| {
+                    native(0xB0DB_962C_3798_02EB, &v).is_some_and(|r| r[0] as u32 > 1)
+                }),
+                inside: inside.is_some(),
+                bond: crate::character::bond_label(),
+                partners: crate::character::partners(),
+                tempers: [
+                    crate::character::temper_label(0),
+                    crate::character::temper_label(1),
+                ],
+                crime: crate::wanted::crime_tier(p),
+                waypoint: native(crate::scriptthread::IS_WAYPOINT_ACTIVE, &[])
+                    .is_some_and(|r| r[0] & 0xff != 0),
+                route: crate::spawn::MISSION_GPS_SLOTS.iter().any(|&s| {
+                    native(0xA622_71C0_366E_CBA9, &[s]).is_some_and(|r| r[0] & 0xff != 0)
+                }),
+            },
+            tracked,
+        )
     })
-    .unwrap_or_default()
 }
 
 fn applies(i: usize, h: &Here) -> bool {
@@ -2063,20 +2492,27 @@ fn applies(i: usize, h: &Here) -> bool {
     }
 }
 
-fn refresh_here(g: &Game) {
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+fn apply_sense(h: Here, tracked: bool) {
+    let tracked_before = TRACKED.swap(tracked, Ordering::Relaxed);
+    let before = std::mem::replace(&mut *HERE.lock().unwrap(), h);
+    let changed = before != h;
     if !MENU.lock().unwrap().open {
+        let new = if tracked && !tracked_before {
+            Some(("Advanced tracker in this car", None, 32))
+        } else if h.car && h.flipped && !before.flipped {
+            Some(("Car on its side", Some(15), 36))
+        } else if h.wanted && !before.wanted {
+            Some(("Wanted: clear stars and heat", Some(6), 23))
+        } else if h.locked && !h.inside && !before.locked {
+            Some(("Locked car", Some(2), 40))
+        } else {
+            None
+        };
+        if let Some((text, section, action)) = new {
+            *PROMPT.lock().unwrap() = Some((text, section, action, std::time::Instant::now()));
+        }
         return;
     }
-    {
-        let mut last = LAST.lock().unwrap();
-        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)) {
-            return;
-        }
-        *last = Some(std::time::Instant::now());
-    }
-    let h = sense(g);
-    let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h;
     let mut m = MENU.lock().unwrap();
     if changed
         && m.at.is_none()
@@ -2098,42 +2534,67 @@ fn refresh_here(g: &Game) {
     }
 }
 
-static PROMPT: Mutex<Option<(&'static str, Option<usize>, usize, std::time::Instant)>> =
-    Mutex::new(None);
-static TOAST_CLOSED: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
-const PROMPT_FOR: std::time::Duration = std::time::Duration::from_secs(6);
+static SENSE_PENDING: Mutex<Option<mpsc::Receiver<(Here, bool)>>> = Mutex::new(None);
+static SENSE_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
-fn watch(g: &Game) {
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    if MENU.lock().unwrap().open {
-        return;
+fn update_sense(g: &Game) {
+    let pending = SENSE_PENDING.lock().unwrap().take();
+    if let Some(rx) = pending {
+        match rx.try_recv() {
+            Ok((h, tracked)) => {
+                apply_sense(h, tracked);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+            Err(mpsc::TryRecvError::Empty) => {
+                *SENSE_PENDING.lock().unwrap() = Some(rx);
+                return;
+            }
+        }
     }
+    let interval = if MENU.lock().unwrap().open {
+        std::time::Duration::from_secs(1)
+    } else {
+        std::time::Duration::from_secs(2)
+    };
     {
-        let mut last = LAST.lock().unwrap();
-        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
+        let mut last = SENSE_LAST.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < interval) {
             return;
         }
         *last = Some(std::time::Instant::now());
     }
-    let tracked_before = TRACKED.load(Ordering::Relaxed);
-    let h = sense(g);
-    let before = std::mem::replace(&mut *HERE.lock().unwrap(), h);
-    let tracked = TRACKED.load(Ordering::Relaxed);
-    let new = if tracked && !tracked_before {
-        Some(("Advanced tracker in this car", None, 32))
-    } else if h.car && h.flipped && !before.flipped {
-        Some(("Car on its side", Some(15), 36))
-    } else if h.wanted && !before.wanted {
-        Some(("Wanted: clear stars and heat", Some(6), 23))
-    } else if h.locked && !h.inside && !before.locked {
-        Some(("Locked car", Some(2), 40))
-    } else {
-        None
-    };
-    if let Some((text, section, action)) = new {
-        *PROMPT.lock().unwrap() = Some((text, section, action, std::time::Instant::now()));
+    if let Some(rx) = sense(g) {
+        *SENSE_PENDING.lock().unwrap() = Some(rx);
     }
 }
+
+static ACTION_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn queue_job(job: Box<dyn FnOnce() -> String + Send>) {
+    if ACTION_BUSY.swap(true, Ordering::AcqRel) {
+        MENU.lock().unwrap_or_else(|e| e.into_inner()).status =
+            tr("Trainer action is still running").into();
+        return;
+    }
+    MENU.lock().unwrap().status = tr("working...").into();
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+            .unwrap_or_else(|_| tr("Trainer action failed").into());
+        log!("menu: {result}");
+        MENU.lock().unwrap_or_else(|e| e.into_inner()).status = result.clone();
+        if !MENU.lock().unwrap_or_else(|e| e.into_inner()).open {
+            *TOAST_CLOSED.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((result, std::time::Instant::now()));
+        }
+        ACTION_BUSY.store(false, Ordering::Release);
+    });
+}
+
+#[allow(clippy::type_complexity)]
+static PROMPT: Mutex<Option<(&'static str, Option<usize>, usize, std::time::Instant)>> =
+    Mutex::new(None);
+static TOAST_CLOSED: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+const PROMPT_FOR: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn closed_banner() -> Option<(String, bool)> {
     if let Some((t, ..)) = prompt() {
@@ -2182,118 +2643,146 @@ pub(crate) fn close() {
     }
 }
 
+/// Toggle open/close on the host gameinput poll (same moment as F10). Catalog
+/// fill stays on the worker so the 8 ms poll never runs `load_all`.
+pub(crate) fn toggle_open_from_host() {
+    if crate::SETTINGS_OPEN.load(Ordering::Acquire) {
+        return;
+    }
+    let mut m = MENU.lock().unwrap_or_else(|e| e.into_inner());
+    m.open = !m.open;
+    OPEN.store(m.open, Ordering::Relaxed);
+    if m.open {
+        set_online_input_capture(false);
+        crate::reset_online_toggle();
+        crate::addons::emit(1, std::ptr::null(), 0);
+    } else {
+        crate::addons::emit(2, std::ptr::null(), 0);
+    }
+    end_search(&mut m);
+    m.addon_edit = None;
+    m.addons_open = false;
+    m.addon_page = None;
+    TYPING.store(false, Ordering::Relaxed);
+    KEYS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if m.open && m.rows.is_empty() {
+        m.sel = vec![0];
+        rebuild(&mut m);
+    }
+    if m.open
+        && let Some((_, section, action)) = prompt()
+    {
+        *PROMPT.lock().unwrap() = None;
+        go_to(&mut m, section, Row::Action(action));
+    }
+}
+
 pub fn tick(g: &Game) {
     if crate::SETTINGS_OPEN.load(Ordering::Acquire) {
         close();
         return;
     }
-    let now = [
-        crate::pressed(KEY_OPEN.load(Ordering::Relaxed)),
-        false,
-        false,
-        false,
-        false,
-        false,
-    ];
-    let press = KEYS.lock().unwrap().pop_front();
-    let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     crate::outfit::note_player(g);
-    refresh_here(g);
-    watch(g);
-    {
-        static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let down = crate::pressed(KEY_ACT.load(Ordering::Relaxed));
-        if down && !HELD.swap(true, Ordering::Relaxed) {
-            if let Some((_, _, action)) = prompt() {
-                *PROMPT.lock().unwrap() = None;
-                let s = run_action(g, action);
-                log!("menu: prompt: {s}");
-                MENU.lock().unwrap().status = s.clone();
-                *TOAST_CLOSED.lock().unwrap() = Some((s, std::time::Instant::now()));
-            }
-        } else if !down {
-            HELD.store(false, Ordering::Relaxed);
-        }
-    }
-    {
-        let mut m = MENU.lock().unwrap();
-        let mut edge: Vec<bool> = (0..6).map(|k| now[k] && !m.keys[k]).collect();
-        let back_key = press == Some(Key::Move(6));
-        if let Some(Key::Move(k)) = press
-            && k < 6
-        {
-            edge[k] = true;
-        }
-        m.keys = now;
-        if edge[0] {
-            m.open = !m.open;
-            OPEN.store(m.open, Ordering::Relaxed);
-            if m.open {
-                crate::addons::emit(1, std::ptr::null(), 0);
-            } else {
-                crate::addons::emit(2, std::ptr::null(), 0);
-            }
-            end_search(&mut m);
-            m.addon_edit = None;
-            m.addons_open = false;
-            m.addon_page = None;
-            TYPING.store(false, Ordering::Relaxed);
-            KEYS.lock().unwrap().clear();
-            if m.open && m.cats[0].is_empty() {
-                load_all(&mut m);
-            }
+    update_sense(g);
+
+    // Open/close is applied in `blocks_input` → `toggle_open_from_host` (F10-style).
+    // Finish catalog load here so the host poll stays light.
+    if OPEN.load(Ordering::Relaxed) {
+        let mut m = MENU.lock().unwrap_or_else(|e| e.into_inner());
+        if m.cats[0].is_empty() {
+            load_all(&mut m);
             if m.rows.is_empty() {
                 m.sel = vec![0];
                 rebuild(&mut m);
             }
-            if m.open
-                && let Some((_, section, action)) = prompt()
-            {
-                *PROMPT.lock().unwrap() = None;
-                go_to(&mut m, section, Row::Action(action));
-            }
         }
-        if !m.open {
-            return;
-        }
-        if let Some((item, mut text)) = m.addon_edit.take() {
-            match press {
-                Some(Key::Char(c)) if text.chars().count() < 128 => text.push(c),
-                Some(Key::Bksp) => {
-                    text.pop();
+    }
+
+    if crate::take_act_request()
+        && let Some((_, _, action)) = prompt()
+    {
+        *PROMPT.lock().unwrap() = None;
+        let g = *g;
+        queue_job(Box::new(move || run_action(&g, action)));
+    }
+
+    // Nav is pumped on the host poll (`pump_host_keys`). Drain any leftover
+    // here if the poll could not (e.g. before HOST_GAME is published).
+    if OPEN.load(Ordering::Relaxed) {
+        drain_host_keys(g);
+    }
+    if MONEY_DIRTY.swap(false, Ordering::Relaxed) {
+        crate::wallet::refresh(g);
+    }
+}
+
+#[allow(clippy::if_same_then_else)]
+fn drain_host_keys(g: &Game) {
+    let pending: Vec<Key> = {
+        let mut q = KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let mut job: Option<Box<dyn FnOnce() -> String + Send>> = None;
+    {
+        let mut m = MENU.lock().unwrap_or_else(|e| e.into_inner());
+        for press in pending {
+            if let Some((item, mut text)) = m.addon_edit.take() {
+                match press {
+                    Key::Char(c) if text.chars().count() < 128 => {
+                        text.push(c);
+                        m.addon_edit = Some((item, text));
+                    }
+                    Key::Bksp => {
+                        text.pop();
+                        m.addon_edit = Some((item, text));
+                    }
+                    Key::Esc | Key::Move(6) => {
+                        TYPING.store(false, Ordering::Relaxed);
+                        m.status = tr("Cancel").into();
+                    }
+                    Key::Move(4 | 5) => {
+                        TYPING.store(false, Ordering::Relaxed);
+                        let (addon, page, item_index) = (item.addon, item.page, item.item);
+                        job = Some(Box::new(move || {
+                            crate::addons::set_text(addon, page, item_index, &text)
+                        }));
+                    }
+                    _ => m.addon_edit = Some((item, text)),
                 }
-                Some(Key::Esc | Key::Move(6)) => {
+                if m.addon_edit.is_none() && job.is_none() && TYPING.load(Ordering::Relaxed) {
                     TYPING.store(false, Ordering::Relaxed);
-                    m.status = tr("Cancel").into();
                 }
-                Some(Key::Move(4 | 5)) => {
-                    TYPING.store(false, Ordering::Relaxed);
-                    let (addon, page, item_index) = (item.addon, item.page, item.item);
-                    job = Some(Box::new(move || {
-                        crate::addons::set_text(addon, page, item_index, &text)
-                    }));
+                continue;
+            }
+            if m.search.is_some() {
+                if let Some(j) = search_key(g, &mut m, Some(press)) {
+                    job = Some(j);
                 }
-                _ => m.addon_edit = Some((item, text)),
+                continue;
             }
-            if m.addon_edit.is_none() && job.is_none() && TYPING.load(Ordering::Relaxed) {
-                TYPING.store(false, Ordering::Relaxed);
-            }
-        } else if m.search.is_some() {
-            job = search_key(g, &mut m, press);
-        } else {
             let n = m.rows.len().max(1);
             let level = m.sel.len() - 1;
+            let mut edge = [false; 6];
+            let mut back_key = false;
+            match press {
+                Key::Move(1) => edge[1] = true,
+                Key::Move(2) => edge[2] = true,
+                Key::Move(3) => edge[3] = true,
+                Key::Move(4) => edge[4] = true,
+                Key::Move(5) => edge[5] = true,
+                Key::Move(6) => back_key = true,
+                Key::Jump(d) => m.sel[level] = jump(m.sel[level], n, d),
+                Key::Tab => start_search(&mut m),
+                _ => {}
+            }
             if edge[1] {
-                m.sel[level] = (m.sel[level] + n - 1) % n
+                m.sel[level] = (m.sel[level] + n - 1) % n;
             }
             if edge[2] {
-                m.sel[level] = (m.sel[level] + 1) % n
-            }
-            if let Some(Key::Jump(d)) = press {
-                m.sel[level] = jump(m.sel[level], n, d)
-            }
-            if press == Some(Key::Tab) {
-                start_search(&mut m)
+                m.sel[level] = (m.sel[level] + 1) % n;
             }
             let on_slider = match m.rows.get(m.sel[level]) {
                 Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some() => Some(i),
@@ -2328,9 +2817,17 @@ pub fn tick(g: &Game) {
                     m.addons_open = true;
                 } else if m.addons_open {
                     m.addons_open = false;
+                } else if m.section == Some(25) && m.landmark_region.take().is_some() {
+                } else if m.section == Some(26) && m.scenario_group.take().is_some() {
                 } else if m.var.take().is_none() && m.path.pop().is_none() && m.at.take().is_none()
                 {
                     m.section = m.section.and_then(parent);
+                    if m.section != Some(25) {
+                        m.landmarks = None;
+                    }
+                    if m.section != Some(26) {
+                        m.scenarios = None;
+                    }
                 }
                 rebuild(&mut m);
             }
@@ -2342,13 +2839,7 @@ pub fn tick(g: &Game) {
         }
     }
     if let Some(job) = job {
-        MENU.lock().unwrap().status = "working...".into();
-        let s = job();
-        log!("menu: {s}");
-        MENU.lock().unwrap().status = s;
-    }
-    if MONEY_DIRTY.swap(false, Ordering::Relaxed) {
-        crate::wallet::refresh(g);
+        queue_job(job);
     }
 }
 
@@ -2398,7 +2889,11 @@ fn go_to(m: &mut Menu, section: Option<usize>, row: Row) {
     select(m, &row);
 }
 
-fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOnce() -> String>> {
+fn search_key(
+    g: &Game,
+    m: &mut Menu,
+    press: Option<Key>,
+) -> Option<Box<dyn FnOnce() -> String + Send>> {
     let s = m.search.as_mut()?;
     let n = s.hits.len().max(1);
     match press? {
@@ -2438,14 +2933,62 @@ fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOn
     None
 }
 
-fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnOnce() -> String>> {
-    let mut job: Option<Box<dyn FnOnce() -> String>> = None;
+fn activate(
+    g: &Game,
+    m: &mut Menu,
+    row: Row,
+    right: bool,
+) -> Option<Box<dyn FnOnce() -> String + Send>> {
+    let mut job: Option<Box<dyn FnOnce() -> String + Send>> = None;
     match row {
         Row::Search => start_search(m),
         Row::AddonRoot => {
             m.addons_open = true;
+            m.addon_settings_open = false;
             m.addon_page = None;
             m.sel.push(0);
+            rebuild(m);
+        }
+        Row::AddonSettings => {
+            m.addons_open = false;
+            m.addon_settings_open = true;
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::AddonMaster(enabled) => {
+            let next = !enabled;
+            job = Some(Box::new(move || {
+                crate::addons::set_enabled(next);
+                crate::addons::rescan();
+                larp_core::i18n::text(if next {
+                    "trainer.addons_enabled_status"
+                } else {
+                    "trainer.addons_disabled_status"
+                })
+                .into()
+            }));
+            rebuild(m);
+        }
+        Row::AddonRescan => {
+            job = Some(Box::new(|| {
+                crate::addons::rescan();
+                larp_core::i18n::text("trainer.addons_rescanned").into()
+            }));
+            rebuild(m);
+        }
+        Row::AddonEntry(entry) => {
+            let (index, enabled, name) = (entry.index, !entry.enabled, entry.name.clone());
+            job = Some(Box::new(move || {
+                crate::addons::set_addon_enabled(index, enabled);
+                larp_core::i18n::format(
+                    if enabled {
+                        "trainer.addon_enabled_status"
+                    } else {
+                        "trainer.addon_disabled_status"
+                    },
+                    &[&name],
+                )
+            }));
             rebuild(m);
         }
         Row::AddonPage(page) => {
@@ -2484,8 +3027,56 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
         }
         Row::Section(k) => {
             m.section = Some(k);
+            if k == 25 {
+                m.landmarks = Some(landmark_rows());
+                m.landmark_region = None;
+            } else if k == 26 {
+                m.scenarios = Some(scenario_rows());
+                m.scenario_group = None;
+            }
             m.sel.push(0);
             rebuild(m);
+        }
+        Row::LandmarkRegion(region) => {
+            m.landmark_region = Some(region);
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::LandmarkLocation(index) => {
+            if let Some(location) = m.landmarks.as_ref().and_then(|rows| rows.get(index)) {
+                let (x, y, name) = (location.x, location.y, location.name.clone());
+                let g = *g;
+                job = Some(Box::new(move || {
+                    let Ok(ped) = crate::game::player_ped(&g) else {
+                        return larp_core::i18n::text("trainer.landmarks.no_player").into();
+                    };
+                    teleport_xy(&g, ped, x, y, &name)
+                }));
+            }
+        }
+        Row::ScenarioTarget => {
+            crate::scenarios::cycle_target();
+            rebuild(m);
+        }
+        Row::ScenarioMethod => {
+            crate::scenarios::cycle_method();
+            rebuild(m);
+        }
+        Row::ScenarioStop => {
+            let g = *g;
+            job = Some(Box::new(move || crate::scenarios::run(&g, None)));
+        }
+        Row::ScenarioGroup(group) => {
+            m.scenario_group = Some(group);
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::ScenarioItem(index) => {
+            if let Some(scenario) = m.scenarios.as_ref().and_then(|rows| rows.get(index)) {
+                let hash = scenario.hash;
+                let g = *g;
+                job = Some(Box::new(move || crate::scenarios::run(&g, Some(hash))));
+            }
         }
         Row::Group(t, _) => {
             m.path.push(t);
@@ -2497,21 +3088,32 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             let e = &m.cats[kind as usize][i];
             let (name, hash, size) = (e.name.clone(), e.hash, e.size);
             if kind == Kind::Person {
-                m.status = crate::people::choose(hash, &name);
-                return None;
-            }
-            let variants = if kind == Kind::Vehicle {
-                crate::spawn::unique_variants(g, hash)
-            } else {
-                vec![]
-            };
-            if variants.is_empty() {
+                // Right: select for spawn/bodyguards. Enter: become them (single-player model swap).
+                if right {
+                    QUICK.store(0, Ordering::Relaxed);
+                    m.status = crate::people::choose(hash, &name);
+                    return None;
+                }
                 let g = *g;
-                job = Some(Box::new(move || spawn_entry(&g, kind, &name, hash, size)));
+                job = Some(Box::new(move || {
+                    QUICK.store(0, Ordering::Relaxed);
+                    let _ = crate::people::choose(hash, &name);
+                    crate::swap::play_as(&g, hash, &name)
+                }));
             } else {
-                m.var = Some((i, variants));
-                m.sel.push(0);
-                rebuild(m);
+                let variants = if kind == Kind::Vehicle {
+                    crate::spawn::unique_variants(g, hash)
+                } else {
+                    vec![]
+                };
+                if variants.is_empty() {
+                    let g = *g;
+                    job = Some(Box::new(move || spawn_entry(&g, kind, &name, hash, size)));
+                } else {
+                    m.var = Some((i, variants));
+                    m.sel.push(0);
+                    rebuild(m);
+                }
             }
         }
         Row::VarGroup(g, _) => {
@@ -2583,18 +3185,18 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
                 let g = *g;
                 job = Some(Box::new(move || {
                     let Ok(ped) = crate::game::player_ped(&g) else {
-                        return "no player".into();
+                        return tr("no player").into();
                     };
                     match what {
                         21 => match crate::garage::remove_car(&g, ped, root) {
-                            Ok(n) => format!("removed {label} ({n} items)"),
-                            Err(e) => format!("remove failed: {e}"),
+                            Ok(n) => fmt("removed {0} ({1} items)", &[&label, &n]),
+                            Err(e) => fmt("remove failed: {0}", &[&e]),
                         },
                         34 => crate::garage::call_car(&g, ped, root)
-                            .unwrap_or_else(|e| format!("call failed: {e}")),
+                            .unwrap_or_else(|e| fmt("call failed: {0}", &[&e])),
                         _ => match crate::garage::copy_car(&g, ped, root) {
-                            Ok(s) => format!("{label}: {s}"),
-                            Err(e) => format!("copy failed: {e}"),
+                            Ok(s) => fmt("{0}: {1}", &[&label, &s]),
+                            Err(e) => fmt("copy failed: {0}", &[&e]),
                         },
                     }
                 }));
@@ -2655,13 +3257,19 @@ fn help(m: &Menu, r: &Row) -> &'static str {
 fn help_en(m: &Menu, r: &Row) -> &'static str {
     match r {
         Row::Section(k) => SECTIONS[*k].1,
-        Row::AddonRoot => "Third-party Kerosene addon pages",
+        Row::AddonRoot => "Addon pages",
         Row::AddonPage(_) => "Addon page",
         Row::AddonItem(item) if item.stepable => "Left / Right: change; Enter: activate",
         Row::AddonItem(item) if item.text_input.is_some() => "Type a value; Enter or Right saves, Escape cancels",
         Row::AddonItem(_) => "Enter: activate",
         Row::Action(i) => match *i {
             143 => "Left / Right: the game's own, off, or a black, red, pink, cyan or orange edge (saved)",
+            101 => "Hides the trainer overlay while recording or capturing game footage",
+            102 => "Cycles through Kerosene presets and saved loadouts; application runs asynchronously",
+            103 => "Turns Kerosene-compatible animal controls on or off (saved)",
+            104 => "Animal attack: charge the nearest person",
+            107 => "Animal jump, or take off when playing as a bird",
+            108 => "Animal call: bark, warn, or cry out",
             t @ TOGGLE.. => ["The clip never runs dry", "Never fall over", "Falls do not hurt", "Focus meter always full", "Explosions do not hurt you", "People walking around: Left / Right", "Moving cars: Left / Right; parked cars stay", "Nitrous never runs out", "Retired", "The police leave you alone", "Bullets explode", "The car you drive takes no damage", "Repairs the car you drive every second", "Keeps the car you drive spotless", "Everything moves in slow motion", "The clock stops", "Health comes back quickly", "Nobody reacts to you", "Hits, bumps and blasts do not knock you over", "Bullets do not hurt you", "Fire does not hurt you", "The tank of the car you drive stays full", "Clear sky, held", "Fly through anything: WASD, Space up, Ctrl down, Shift faster", "Weapons out where the game holsters them", "Retired: Reputation > Relationship status", "Keeps the suspect stars you have now", "Holds skip while a cutscene plays", "Presses Skip on the mission failed screen (offered from the third fail)", "First-person camera, on foot and in cars", "Cash on hand has no $20,000 cap", "Your speed in km/h and mph while you drive (menu closed)", "Sprint up to half again as fast", "You turn half see-through", "Drivers around you drive fast and hard", "Fly the camera: mouse turns, WASD, Space up, Ctrl down, Shift faster", "No HUD on screen", "Bullets set people on fire (the game's own cheat)", "Your punches and kicks send people flying", "Real flight: WASD along the camera, Space up, Ctrl down, Shift faster; no key hovers", "People within 40 m arm up and fight each other; off calms them", "Story characters around you can be killed (missions may break); off protects them again"].get(t - TOGGLE).copied().unwrap_or(""),
             2 => "Pick any vehicle by name",
             10 => "Sit in the vehicle you spawned last",
@@ -2709,12 +3317,13 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             76 => "Play the other lead; not in missions, cutscenes or a car",
             77 => "Take over the closest person (10 m); save only as yourself",
             78 => "Back into your own character",
-            81 | 82 => "Become her, dressed, beside you; Back to yourself returns and removes her",
+            81 => "Become the Favorites / Browse people selection in single-player. Health and supported weapons are restored; phone and full outfit are not guaranteed. Back to yourself restores the original ped.",
+            82 => "One-click Mandy handoff. Prefer Browse people or Favorites + Become selected person.",
             72 => "The car you are in drives you to the map waypoint; again to take over",
             44 => "Spawns Count of the chosen person around you",
             63 => "Count of the chosen person, armed, attack you from ~50 m (law models won't: a local is used)",
-            64 => "Left / Right: who spawns and bodyguards are (chosen at once)",
-            45 => "Pick who Spawn person and Bodyguards make",
+            64 => "Left / Right: favorite protagonists and online characters for spawn, bodyguards, or Become selected person",
+            45 => "Browse every protagonist, story character, and NPC by category: Right selects for spawn; Enter becomes them",
             46 => "How many Spawn person makes: Left / Right",
             66 => "How many bodyguards the Bodyguards row brings: Left / Right",
             47 => "Right: chosen person / Mandy & Vicki; Enter: the armed guards (count on the next row)",
@@ -2788,151 +3397,14 @@ fn row_view(l: String) -> (String, Tail) {
 
 static TOAST: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 
-static BANNER_BIN: &[u8] = include_bytes!("banner.bin");
-static BANNER: std::sync::OnceLock<Vec<(usize, usize, Vec<u32>)>> = std::sync::OnceLock::new();
-static BANNER_AT: Mutex<Option<(usize, usize, Vec<u32>)>> = Mutex::new(None);
-
-fn banner_levels() -> &'static [(usize, usize, Vec<u32>)] {
-    BANNER.get_or_init(|| unsafe {
-        use windows_sys::Win32::Storage::Compression::*;
-        let mut d = std::ptr::null_mut();
-        if CreateDecompressor(COMPRESS_ALGORITHM_LZMS, std::ptr::null(), &mut d) == 0 {
-            return Vec::new();
-        }
-        let mut n = 0usize;
-        Decompress(
-            d,
-            BANNER_BIN.as_ptr().cast(),
-            BANNER_BIN.len(),
-            std::ptr::null_mut(),
-            0,
-            &mut n,
-        );
-        let mut raw = vec![0u8; n];
-        let ok = Decompress(
-            d,
-            BANNER_BIN.as_ptr().cast(),
-            BANNER_BIN.len(),
-            raw.as_mut_ptr().cast(),
-            n,
-            &mut n,
-        ) != 0;
-        CloseDecompressor(d);
-        let u16_at = |i: usize| {
-            raw.get(i..i + 2)
-                .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize)
-        };
-        let count = if ok { u16_at(0) } else { 0 };
-        let mut at = 2 + count * 4;
-        let mut v = Vec::new();
-        for k in 0..count {
-            let (w, h) = (u16_at(2 + k * 4), u16_at(4 + k * 4));
-            let Some(b) = raw.get(at..at + w * h * 4) else {
-                break;
-            };
-            v.push((
-                w,
-                h,
-                b.chunks_exact(4)
-                    .map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
-                    .collect(),
-            ));
-            at += w * h * 4;
-        }
-        log!(
-            "menu: banner levels {:?}",
-            v.iter().map(|l| (l.0, l.1)).collect::<Vec<_>>()
-        );
-        v
-    })
-}
-
-fn banner_height(w: i32) -> Option<i32> {
-    banner_levels()
-        .first()
-        .map(|(bw, bh, _)| ((w as usize * bh + bw / 2) / bw) as i32)
-}
-
-fn resample(src: &[u32], sw: usize, sh: usize, w: usize, h: usize) -> Vec<u32> {
-    if (sw, sh) == (w, h) {
-        return src.to_vec();
-    }
-    let axis = |n_in: usize, n_out: usize| -> Vec<(usize, Vec<f32>)> {
-        let scale = n_in as f32 / n_out as f32;
-        let r = scale.max(1.0);
-        (0..n_out)
-            .map(|o| {
-                let c = (o as f32 + 0.5) * scale - 0.5;
-                let lo = (c - r).ceil().max(0.0) as usize;
-                let hi = ((c + r).floor().max(0.0) as usize).min(n_in - 1);
-                let mut wt: Vec<f32> = (lo..=hi)
-                    .map(|i| (1.0 - (i as f32 - c).abs() / r).max(0.0))
-                    .collect();
-                let sum = wt.iter().sum::<f32>().max(1e-6);
-                wt.iter_mut().for_each(|x| *x /= sum);
-                (lo, wt)
-            })
-            .collect()
-    };
-    let ch = |p: u32| [0, 8, 16, 24].map(|sh| ((p >> sh) & 0xff) as f32);
-    let mut tmp = vec![[0f32; 4]; w * sh];
-    let ax = axis(sw, w);
-    for y in 0..sh {
-        for (x, (lo, wt)) in ax.iter().enumerate() {
-            let acc = &mut tmp[y * w + x];
-            for (j, f) in wt.iter().enumerate() {
-                let c = ch(src[y * sw + lo + j]);
-                (0..4).for_each(|k| acc[k] += c[k] * f);
-            }
-        }
-    }
-    let mut out = vec![0u32; w * h];
-    for (y, (lo, wt)) in axis(sh, h).iter().enumerate() {
-        for x in 0..w {
-            let mut acc = [0f32; 4];
-            for (j, f) in wt.iter().enumerate() {
-                (0..4).for_each(|k| acc[k] += tmp[(lo + j) * w + x][k] * f);
-            }
-            out[y * w + x] = (0..4).fold(0, |p, k| {
-                p | ((acc[k].round().clamp(0.0, 255.0) as u32) << (k * 8))
-            });
-        }
-    }
-    out
-}
-
-fn draw_banner(px: &mut [u32], w: i32, under: u32) -> bool {
-    let Some(h) = banner_height(w) else {
-        return false;
-    };
-    let (w, h) = (w as usize, h as usize);
-    let mut at = BANNER_AT.lock().unwrap();
-    if at.as_ref().is_none_or(|a| (a.0, a.1) != (w, h)) {
-        let levels = banner_levels();
-        let (sw, sh, src) = levels.iter().rev().find(|l| l.0 >= w).unwrap_or(&levels[0]);
-        *at = Some((w, h, resample(src, *sw, *sh, w, h)));
-    }
-    let Some((_, _, b)) = at.as_ref() else {
-        return false;
-    };
-    for (d, &p) in px.iter_mut().zip(b) {
-        let a = p >> 24;
-        let c = |sh: u32| {
-            (((p >> sh) & 0xff) + ((under >> sh) & 0xff) * (255 - a) / 255).min(255) << sh
-        };
-        *d = c(16) | c(8) | c(0);
-    }
-    true
-}
-
-const CYAN: u32 = 0x40eeff;
-const MAGENTA: u32 = 0xff20d9;
-const HOT_PINK: u32 = 0xff2c76;
-const ORANGE: u32 = 0xff7406;
-const BAR: u32 = 0x150a1f;
-const ROW: u32 = 0x0c0612;
-const PANEL: u32 = 0x1a0f26;
-const DIM: u32 = 0xa898bc;
+const CYAN: u32 = 0x569cff;
+const MAGENTA: u32 = 0x569cff;
+const HOT_PINK: u32 = 0x78b4ff;
+const ORANGE: u32 = 0x78b4ff;
+const BAR: u32 = 0x1a202e;
+const ROW: u32 = 0x101218;
+const PANEL: u32 = 0x101218;
+const DIM: u32 = 0x8494a8;
 
 fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
     unsafe {
@@ -3082,15 +3554,8 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
-        let (head, bar, rh, foot, gap, toast_h) = (
-            banner_height(pw).unwrap_or(s(96)),
-            s(36),
-            s(38),
-            s(34),
-            s(10),
-            s(46),
-        );
-        let hint_h = if hint.is_empty() { 0 } else { s(34) };
+        let (head, bar, rh, foot, gap, toast_h) = (s(4), s(34), s(28), s(28), s(8), s(36));
+        let hint_h = if hint.is_empty() { 0 } else { s(30) };
         let rows_h = rh * (lines.len().max(1) as i32) + hint_h;
         let list_h = rows_h - hint_h;
         let panel_h = head + bar + rows_h + foot;
@@ -3136,11 +3601,11 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         };
 
         let rh_ = rect(0, 0, w, head);
-        let banner = draw_banner(px, w, BAR);
-        if !banner {
-            fill(px, &rh_, MAGENTA, ORANGE);
-        }
+        fill(px, &rh_, BAR, BAR);
         alpha.push((rh_, 255));
+        let accent = rect(0, 0, s(3), head);
+        fill(px, &accent, CYAN, CYAN);
+        alpha.push((accent, 255));
         let rb = rect(0, head, w, head + bar);
         fill(px, &rb, BAR, BAR);
         alpha.push((rb, 238));
@@ -3155,7 +3620,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                 fill(px, &r, MAGENTA, ORANGE);
                 alpha.push((r, 250));
             } else if *glow {
-                fill(px, &r, 0x7a0f3a, 0x7a0f3a);
+                fill(px, &r, 0x243656, 0x243656);
                 alpha.push((r, 225));
             }
             if let Tail::Slider(_, at, n) = tail {
@@ -3170,8 +3635,8 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     let c = match (cur, *is_sel) {
                         (true, true) => 0xffffff,
                         (true, false) => CYAN,
-                        (false, true) => 0x8a2a5e,
-                        (false, false) => 0x3a2a4c,
+                        (false, true) => 0x243656,
+                        (false, false) => 0x344052,
                     };
                     let nr = rect(x0, y + (rh - hgt) / 2, x1, y + (rh + hgt) / 2);
                     fill(px, &nr, c, c);
@@ -3183,7 +3648,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             let track = rect(w - s(4), head + bar, w, head + bar + list_h);
             let th = (list_h as usize * win / total).max(s(16) as usize) as i32;
             let ty = head + bar + ((list_h - th) as usize * first / (total - win).max(1)) as i32;
-            fill(px, &track, 0x2c2038, 0x2c2038);
+            fill(px, &track, 0x2e3646, 0x2e3646);
             let thumb = rect(w - s(4), ty, w, ty + th);
             fill(px, &thumb, CYAN, CYAN);
             alpha.push((track, 240));
@@ -3200,7 +3665,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         let accent = rect(0, head + bar + rows_h, w, head + bar + rows_h + s(2));
         fill(px, &accent, MAGENTA, ORANGE);
         alpha.push((accent, 255));
-        if let Some(_) = &toast {
+        if toast.is_some() {
             let rt = rect(0, panel_h + gap, w, hh);
             fill(px, &rt, PANEL, PANEL);
             alpha.push((rt, 232));
@@ -3233,13 +3698,11 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                 wide(face).as_ptr(),
             )
         };
-        let f_title = font(46, 900, true, "Segoe UI Black");
-        let f_bar = font(15, 700, false, "Segoe UI");
-        let f_row = font(19, 600, false, "Segoe UI");
-        let f_small = font(13, 700, false, "Segoe UI");
-        let f_foot = font(14, 500, false, "Segoe UI");
-        let f_arrow = font(28, 600, false, "Segoe UI");
-        let f_credit = font(15, 700, false, "Segoe UI");
+        let f_bar = font(14, 700, false, "Segoe UI");
+        let f_row = font(16, 500, false, "Segoe UI");
+        let f_small = font(12, 600, false, "Segoe UI");
+        let f_foot = font(12, 400, false, "Segoe UI");
+        let f_arrow = font(24, 600, false, "Segoe UI");
         SetBkMode(dc, TRANSPARENT as i32);
         let text = |s_: &str, mut r: RECT, col: u32, f: HFONT, fmt: u32| {
             let t = wide(s_);
@@ -3254,37 +3717,6 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             );
         };
         let pad = s(20);
-        if !banner {
-            text(
-                "WORLDSMITH",
-                rect(s(2), s(3), w + s(2), head + s(3)),
-                0x6a1040,
-                f_title,
-                DT_CENTER,
-            );
-            text(
-                "WORLDSMITH",
-                rect(0, 0, w, head),
-                0xffffff,
-                f_title,
-                DT_CENTER,
-            );
-        } else {
-            text(
-                "art by Cavs",
-                rect(0, head - s(19), w - s(5), head),
-                0x3a0a2a,
-                f_credit,
-                DT_RIGHT,
-            );
-            text(
-                "art by Cavs",
-                rect(0, head - s(20), w - s(6), head - s(1)),
-                0xffffff,
-                f_credit,
-                DT_RIGHT,
-            );
-        }
         text(
             &title.to_uppercase(),
             rect(pad, head, w - pad - s(70), head + bar),
@@ -3317,9 +3749,9 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     let (c, tc) = if *on {
                         (CYAN, 0x08202a)
                     } else if *is_sel {
-                        (0xf6e6f2, 0x6a1a4a)
+                        (0xf0f3f8, 0x1a202e)
                     } else {
-                        (0x30223e, DIM)
+                        (0x28303c, DIM)
                     };
                     let br = CreateSolidBrush(bgr(c));
                     let pen = CreatePen(PS_NULL, 0, 0);
@@ -3365,11 +3797,11 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                         w - s(10) - if total > win { s(4) } else { 0 },
                         y + rh - s(4),
                     );
-                    let brush = CreateSolidBrush(bgr(if active { 0x261836 } else { PANEL }));
+                    let brush = CreateSolidBrush(bgr(if active { 0x141820 } else { PANEL }));
                     let pen = CreatePen(
                         PS_SOLID,
                         if active { s(2) } else { 1 },
-                        bgr(if active { MAGENTA } else { 0x5a4670 }),
+                        bgr(if active { MAGENTA } else { 0x3a4a66 }),
                     );
                     let (ob, op) = (SelectObject(dc, brush), SelectObject(dc, pen));
                     RoundRect(dc, bl, bt, br_, bb, bb - bt, bb - bt);
@@ -3435,7 +3867,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             text(
                 hint,
                 rect(pad, head + bar + list_h, w - pad, head + bar + rows_h),
-                0xc4b8d4,
+                0xa8b2c0,
                 f_foot,
                 DT_LEFT,
             );
@@ -3483,7 +3915,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             );
         }
         GdiFlush();
-        for f in [f_title, f_bar, f_row, f_small, f_foot, f_arrow, f_credit] {
+        for f in [f_bar, f_row, f_small, f_foot, f_arrow] {
             DeleteObject(f);
         }
 
@@ -3848,6 +4280,9 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
 
 unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
     unsafe {
+        if crate::addons::clean_mode() {
+            return;
+        }
         let open = MENU.lock().unwrap().open;
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none())
@@ -3908,7 +4343,7 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
 
 pub fn snapshot(name: &str, client_h: i32) -> String {
     let Some((w, h, px)) = render(client_h) else {
-        return "render failed".into();
+        return tr("render failed").into();
     };
     let mut rgb = Vec::with_capacity(px.len() * 3);
     for p in px {
@@ -3917,7 +4352,7 @@ pub fn snapshot(name: &str, client_h: i32) -> String {
         rgb.extend([c(16), c(8), c(0)]);
     }
     let Some(out) = crate::log::beside(&format!("{name}.png")) else {
-        return "no log folder".into();
+        return tr("no log folder").into();
     };
     crate::shot::save(&out, w as usize, h as usize, &rgb);
     out.display().to_string()
@@ -3979,7 +4414,7 @@ pub fn remote(what: &str) -> String {
         }
         "prompt" => {
             *PROMPT.lock().unwrap() = Some(("Car on its side", Some(15), 36, std::time::Instant::now()));
-            return "prompt shown".into();
+            return tr("prompt shown").into();
         }
         "rows" => {
             let m = MENU.lock().unwrap();
@@ -4000,7 +4435,7 @@ pub fn remote(what: &str) -> String {
         "pgdn" => Key::Jump(10),
         "home" => Key::Jump(i32::MIN),
         "end" => Key::Jump(i32::MAX),
-        _ => return "menu open|close|up|down|left|right|back|enter|run|tab|esc|bksp|pgup|pgdn|home|end|rows|search <text>|shot [name] [height]".into(),
+        _ => return tr("menu open|close|up|down|left|right|back|enter|run|tab|esc|bksp|pgup|pgdn|home|end|rows|search <text>|shot [name] [height]").into(),
     };
     KEYS.lock().unwrap().push_back(key);
     what.into()
@@ -4014,9 +4449,10 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_TIMER => {
-                let open = (MENU.lock().unwrap().open
-                    || closed_banner().is_some()
-                    || crate::toggles::gauge().is_some())
+                let open = !crate::addons::clean_mode()
+                    && (MENU.lock().unwrap().open
+                        || closed_banner().is_some()
+                        || crate::toggles::gauge().is_some())
                     && crate::game_focused();
                 if open && let Some(gw) = crate::shot::game_window() {
                     let mut r: RECT = std::mem::zeroed();
@@ -4082,18 +4518,13 @@ pub fn install() {
         if h.is_null() {
             return log!("menu: overlay window not created");
         }
-        SetTimer(h, 1, 50, None);
+        // 16 ms while painting keeps nav feedback close to the 8 ms host poll;
+        // the worker also ticks faster while the menu is open.
+        SetTimer(h, 1, 16, None);
         HWND_.store(h as usize, Ordering::Relaxed);
-        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), inst, 0);
-        if hook.is_null() {
-            log!("menu: keyboard hook not set: menu keys also reach the game");
-        }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             DispatchMessageW(&msg);
-        }
-        if !hook.is_null() {
-            UnhookWindowsHookEx(hook);
         }
         OPEN.store(false, Ordering::Relaxed);
         TYPING.store(false, Ordering::Relaxed);
@@ -4101,7 +4532,8 @@ pub fn install() {
     });
     *THREAD.lock().unwrap() = Some(t);
     log!(
-        "menu: F8 opens the menu (arrows or numpad: up/down move, right/Enter/5 open or run (right/6 also: more on a slider), left/4 back or less on a slider, Backspace back, PgUp/PgDn 10 rows, Home/End, Tab search)"
+        "menu: {} opens the menu via host gameinput (arrows/numpad navigate; Enter runs; Backspace back; Tab search) — same path as F10",
+        key_name(KEY_OPEN.load(Ordering::Relaxed))
     );
 }
 
@@ -4118,32 +4550,6 @@ pub fn remove() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn banner_unpacks_and_resizes() {
-        let l = banner_levels();
-        assert_eq!(
-            l.iter().map(|x| x.0).collect::<Vec<_>>(),
-            [1000, 750, 562, 422, 316]
-        );
-        assert!(
-            l.iter()
-                .all(|(w, h, p)| p.len() == w * h && p.iter().all(|&c| c >> 24 == 255))
-        );
-        let flat = vec![0xff40_eeffu32; 20 * 4];
-        assert!(
-            resample(&flat, 20, 4, 13, 3)
-                .iter()
-                .chain(&resample(&flat, 20, 4, 31, 6))
-                .all(|&c| c == 0xff40_eeff)
-        );
-        let mut px = vec![0u32; 308 * 70];
-        assert!(
-            draw_banner(&mut px, 308, BAR)
-                && banner_height(308) == Some(62)
-                && banner_height(440) == Some(88)
-        );
-    }
 
     #[test]
     #[ignore]
@@ -4235,7 +4641,12 @@ mod tests {
         let (a, b) = (AtomicU16::new(0x87), AtomicU16::new(0x70));
         assert_eq!(super::next_key(&a, &b), 0x71);
         assert_eq!(super::next_key(&b, &a), 0x72);
-        assert_eq!(super::key_name(0x77), "F8");
+        // F5–F10 are host shortcuts: cycling from F4 jumps to F11.
+        let open = AtomicU16::new(crate::config::DEFAULT_OPEN);
+        let act = AtomicU16::new(crate::config::DEFAULT_ACT);
+        assert_eq!(super::next_key(&open, &act), 0x7a);
+        assert_eq!(super::key_name(crate::config::DEFAULT_OPEN), "F4");
+        assert_eq!(super::key_name(crate::config::DEFAULT_ACT), "F3");
     }
 
     #[test]
@@ -4332,30 +4743,32 @@ mod tests {
                     ]
                 })
                 .collect();
-            for (i, _) in src.match_indices("tr(\"") {
-                if src[..i]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
-                {
-                    continue;
-                }
-                let (mut s, mut it) = (String::new(), src[i + 4..].chars());
-                while let Some(c) = it.next() {
-                    match c {
-                        '"' => break,
-                        '\\' => s.extend(it.next()),
-                        c => s.push(c),
+            for call in ["tr(\"", "fmt(\""] {
+                for (i, _) in src.match_indices(call) {
+                    if src[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    {
+                        continue;
                     }
+                    let (mut s, mut it) = (String::new(), src[i + call.len()..].chars());
+                    while let Some(c) = it.next() {
+                        match c {
+                            '"' => break,
+                            '\\' => s.extend(it.next()),
+                            c => s.push(c),
+                        }
+                    }
+                    keys.insert(s);
                 }
-                keys.insert(s);
             }
         }
         keys
     }
 
     #[test]
-    fn en_toml() {
+    fn every_menu_string_uses_the_shared_translation_catalog() {
         let keys = english_keys();
         assert!(
             keys.len() > 300
@@ -4367,47 +4780,17 @@ mod tests {
             !keys.contains("Jason") && !keys.contains("Psycho") && !keys.contains("Mandy"),
             "game names are not ours to translate"
         );
-        let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-        let mut out = String::from(concat!(
-            "# worldsmith menu text: the English originals. Written from the mod's code: do not edit by hand.\n",
-            "#\n",
-            "# To translate: copy this file to <language code>.toml (zh-CN.toml, de.toml, pt-BR.toml, ...),\n",
-            "# set `language` to the language's own name, and translate the right-hand side of each line.\n",
-            "# Keep the left-hand side exactly as it is. A line left out or empty shows the English.\n",
-            "# Names from the game (people, vehicles, places) are not in here: they stay as the game has them.\n",
-            "# How to send it: CONTRIBUTING.md.\n",
-            "\n",
-            "language = \"English\"\n",
-            "# A Windows font for scripts Segoe UI lacks, e.g. \"Microsoft YaHei UI\" (Chinese), \"Yu Gothic UI\" (Japanese),\n",
-            "# \"Malgun Gothic\" (Korean). Leave it out for Latin, Cyrillic or Greek.\n",
-            "# font = \"\"\n",
-            "\n",
-            "[strings]\n",
-        ));
-        for k in &keys {
-            out += &format!("{} = {}\n", q(k), q(k));
-        }
-        let dir = std::env::var_os("WORLDSMITH_TRANSLATIONS")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-                [
-                    core.join("../translations"),
-                    core.join("../../worldsmith-public/translations"),
-                ]
-                .into_iter()
-                .find(|d| d.is_dir())
-                .unwrap_or_else(|| core.join("../translations"))
-            });
-        let path = dir.join("en.toml");
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(out.as_str()) {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(&path, &out).unwrap();
-            println!(
-                "{} written ({} strings): commit it",
-                path.display(),
-                keys.len()
-            );
-        }
+        let missing: Vec<_> = keys
+            .into_iter()
+            .filter_map(|source| match crate::lang::message_key(&source) {
+                Some(id) if larp_core::i18n::lookup(id).is_some() => None,
+                Some(id) => Some((source, Some(id))),
+                None => Some((source, None)),
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "shared trainer messages are missing: {missing:#?}"
+        );
     }
 }

@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
     DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM,
 };
 use windows::Win32::Graphics::Dxgi::{
@@ -127,8 +127,8 @@ fn asked_on(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        HDR_ASKED, MAX_NITS_RANGE, PAPER_WHITE_RANGE, ask_hdr, asked_bits, asked_nits, asked_on, env_max_nits, env_paper_white,
-        hdr_wanted, nits_wanted,
+        HDR_ASKED, MAX_NITS_RANGE, PAPER_WHITE_RANGE, ask_hdr, asked_bits, asked_nits, asked_on,
+        env_max_nits, env_paper_white, hdr_wanted, nits_wanted,
     };
     use std::sync::atomic::Ordering;
 
@@ -147,14 +147,26 @@ mod tests {
         assert_eq!(nits_wanted(Some(203.0), Some(150.0)), Some(203.0));
         assert_eq!(nits_wanted(None, Some(150.0)), Some(150.0));
         assert_eq!(nits_wanted(None, None), None);
-        for (asked, env) in [(Some(true), false), (Some(false), true), (None, true), (None, false)] {
+        for (asked, env) in [
+            (Some(true), false),
+            (Some(false), true),
+            (None, true),
+            (None, false),
+        ] {
             let code = match asked {
                 None => 0,
                 Some(false) => 1,
                 Some(true) => 2,
             };
-            let nits = nits_wanted(asked.map(|on| if on { 1.0 } else { 0.0 }), Some(if env { 1.0 } else { 0.0 }));
-            assert_eq!(hdr_wanted(code, env), nits == Some(1.0), "asked {asked:?}, variable {env}");
+            let nits = nits_wanted(
+                asked.map(|on| if on { 1.0 } else { 0.0 }),
+                Some(if env { 1.0 } else { 0.0 }),
+            );
+            assert_eq!(
+                hdr_wanted(code, env),
+                nits == Some(1.0),
+                "asked {asked:?}, variable {env}"
+            );
         }
     }
 
@@ -183,13 +195,34 @@ mod tests {
     #[test]
     fn a_value_asked_for_is_kept_within_its_range_and_none_is_none() {
         assert_eq!(asked_nits(asked_bits(None, PAPER_WHITE_RANGE)), None);
-        assert_eq!(asked_nits(asked_bits(Some(f32::NAN), PAPER_WHITE_RANGE)), None);
-        assert_eq!(asked_nits(asked_bits(Some(203.0), PAPER_WHITE_RANGE)), Some(203.0));
-        assert_eq!(asked_nits(asked_bits(Some(20.0), PAPER_WHITE_RANGE)), Some(80.0));
-        assert_eq!(asked_nits(asked_bits(Some(900.0), PAPER_WHITE_RANGE)), Some(500.0));
-        assert_eq!(asked_nits(asked_bits(Some(1500.0), MAX_NITS_RANGE)), Some(1500.0));
-        assert_eq!(asked_nits(asked_bits(Some(50.0), MAX_NITS_RANGE)), Some(200.0));
-        assert_eq!(asked_nits(asked_bits(Some(1e9), MAX_NITS_RANGE)), Some(10_000.0));
+        assert_eq!(
+            asked_nits(asked_bits(Some(f32::NAN), PAPER_WHITE_RANGE)),
+            None
+        );
+        assert_eq!(
+            asked_nits(asked_bits(Some(203.0), PAPER_WHITE_RANGE)),
+            Some(203.0)
+        );
+        assert_eq!(
+            asked_nits(asked_bits(Some(20.0), PAPER_WHITE_RANGE)),
+            Some(80.0)
+        );
+        assert_eq!(
+            asked_nits(asked_bits(Some(900.0), PAPER_WHITE_RANGE)),
+            Some(500.0)
+        );
+        assert_eq!(
+            asked_nits(asked_bits(Some(1500.0), MAX_NITS_RANGE)),
+            Some(1500.0)
+        );
+        assert_eq!(
+            asked_nits(asked_bits(Some(50.0), MAX_NITS_RANGE)),
+            Some(200.0)
+        );
+        assert_eq!(
+            asked_nits(asked_bits(Some(1e9), MAX_NITS_RANGE)),
+            Some(10_000.0)
+        );
     }
 
     #[test]
@@ -235,7 +268,9 @@ pub fn paper_white() -> f32 {
     static NITS: OnceLock<f32> = OnceLock::new();
     let env = || {
         *NITS.get_or_init(|| {
-            let value = std::env::var("LARP_HDR_PAPER_WHITE").or_else(|_| std::env::var("DARNER_HDR_PAPER_WHITE")).ok();
+            let value = std::env::var("LARP_HDR_PAPER_WHITE")
+                .or_else(|_| std::env::var("DARNER_HDR_PAPER_WHITE"))
+                .ok();
             env_paper_white(value.as_deref())
         })
     };
@@ -265,7 +300,11 @@ pub fn display_info() -> Option<[f32; 3]> {
             return None;
         };
         tracing::info!(
-            asked_by = if HDR_ASKED.load(Ordering::Relaxed) == 2 { "the settings (the hdr row, or LARP_HDR through it)" } else { "the variable" },
+            asked_by = if HDR_ASKED.load(Ordering::Relaxed) == 2 {
+                "the settings (the hdr row, or LARP_HDR through it)"
+            } else {
+                "the variable"
+            },
             color_space = d.ColorSpace.0,
             min_nits = d.MinLuminance,
             max_nits = d.MaxLuminance,
@@ -279,8 +318,13 @@ pub fn display_info() -> Option<[f32; 3]> {
             );
             return None;
         }
-        let env_max = std::env::var("LARP_HDR_MAX_NITS").or_else(|_| std::env::var("DARNER_HDR_MAX_NITS")).ok();
-        let override_max = nits_wanted(asked_nits(MAX_NITS_ASKED.load(Ordering::Relaxed)), env_max_nits(env_max.as_deref()));
+        let env_max = std::env::var("LARP_HDR_MAX_NITS")
+            .or_else(|_| std::env::var("DARNER_HDR_MAX_NITS"))
+            .ok();
+        let override_max = nits_wanted(
+            asked_nits(MAX_NITS_ASKED.load(Ordering::Relaxed)),
+            env_max_nits(env_max.as_deref()),
+        );
         let min = if d.MinLuminance > 0.0 && d.MinLuminance.is_finite() {
             d.MinLuminance
         } else {
@@ -291,7 +335,8 @@ pub fn display_info() -> Option<[f32; 3]> {
         } else {
             1000.0
         };
-        let mut max_full = if d.MaxFullFrameLuminance > 100.0 && d.MaxFullFrameLuminance.is_finite() {
+        let mut max_full = if d.MaxFullFrameLuminance > 100.0 && d.MaxFullFrameLuminance.is_finite()
+        {
             d.MaxFullFrameLuminance
         } else {
             max

@@ -3,7 +3,7 @@
 //! what a hook learns goes to the graphics side.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 static FENCE_WAIT_ORIG: AtomicUsize = AtomicUsize::new(0);
 static DEFAULT_COMPARE: AtomicUsize = AtomicUsize::new(0);
@@ -433,7 +433,7 @@ pub unsafe fn ultrawide_output(
         "unsupported build for native ultrawide output"
     );
     anyhow::ensure!(
-        matches!(output, (3440 | 5120, 1440)),
+        matches!(output, (3440 | 5120, 1440) | (3840, 1200)),
         "unsupported native ultrawide dimensions"
     );
     let pool_bytes = checked_ui_pool_bytes(legacy, output)
@@ -572,6 +572,15 @@ mod ui_pool_tests {
         assert_eq!(
             ui_pool_bytes_for_layout((3840, 2160), (5120, 1440)),
             124 << 20
+        );
+    }
+
+    #[test]
+    fn ui_pool_for_3840x1200_keeps_the_authored_and_virtual_hud_layouts() {
+        assert_eq!(ui_pool_bytes_for(3840, 1200), 102 << 20);
+        assert_eq!(
+            ui_pool_bytes_for_layout((6912, 2160), (3840, 1200)),
+            154 << 20
         );
     }
 }
@@ -2644,6 +2653,7 @@ fn view_on_this_thread(
 /// thread often has no draw flags, and the in-game host reads the pose from
 /// there. `None` until [`camera_source`] has run, or when the index is not a
 /// viewport record.
+#[cfg(test)]
 pub fn camera_matrix() -> Option<[[f32; 4]; 4]> {
     camera_view().map(|view| view.matrix)
 }
@@ -2705,6 +2715,13 @@ pub fn frame_reset_for_hud(base: usize, mode: &larp_game::hooks::UpscalerMode) -
 /// itself, which asks the upscaler's pick and render size, as does every
 /// callback of the reset after it.
 extern "system" fn reset_sizes() {
+    // Output size change remakes RTs/DLSS while Streamline FG still holds
+    // prior-size colour/depth/MV — stack those and commit/pagefile blow
+    // (play.log: DLSS+FG then 4K→1080p hang). Free FG before that remake;
+    // next Present re-arms if FG is still asked.
+    if larp_hle::settings::output_pending() {
+        larp_gpu::slfg::release_for_resolution_change();
+    }
     larp_hle::dlss::resetting();
     crate::resolution::resetting();
     crate::hud_virtual::resetting();
@@ -3320,6 +3337,142 @@ pub fn lod_scale(blake3_hex: &str, base: usize) {
     }
     tracing::info!("settings: the update's condition is not watched");
     tracing::warn!("settings: LOD hold unavailable without the live settings callback");
+}
+
+static ORIG_PED_DESIRED_SCALE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PED_SCENARIO_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_VEHICLE_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_VEHICLE_PARKED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+
+static HOOK_CROWD_CAP: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static HOOK_CROWD: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static HOOK_TRAFFIC: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+macro_rules! pop_density_hook {
+    ($name:ident, $orig:ident, $scale:ident) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "pushfq",
+                "sub rsp, 0x20",
+                "call qword ptr [rip + {orig}]",
+                "vmulss xmm0, xmm0, dword ptr [rip + {scale}]",
+                "add rsp, 0x20",
+                "popfq",
+                "ret",
+                orig = sym $orig,
+                scale = sym $scale,
+            )
+        }
+    };
+}
+
+pop_density_hook!(
+    ped_desired_scale_hook,
+    ORIG_PED_DESIRED_SCALE,
+    HOOK_CROWD_CAP
+);
+pop_density_hook!(ped_density_hook, ORIG_PED_DENSITY, HOOK_CROWD);
+pop_density_hook!(
+    ped_scenario_density_hook,
+    ORIG_PED_SCENARIO_DENSITY,
+    HOOK_CROWD
+);
+pop_density_hook!(vehicle_density_hook, ORIG_VEHICLE_DENSITY, HOOK_TRAFFIC);
+pop_density_hook!(
+    vehicle_parked_density_hook,
+    ORIG_VEHICLE_PARKED_DENSITY,
+    HOOK_TRAFFIC
+);
+
+fn install_population_group(
+    specs: &[(&str, &larp_game::hooks::Function, usize, &AtomicUsize)],
+    mut place: impl FnMut(&str, &larp_game::hooks::Function, usize, &AtomicUsize) -> bool,
+) -> usize {
+    specs
+        .iter()
+        .take_while(|&&(name, f, hook, slot)| place(name, f, hook, slot))
+        .count()
+}
+
+/// Detours the title's population density getters in the image at `base` so
+/// the crowd and traffic density sliders adjust ambient spawns live.
+pub fn population(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
+        tracing::warn!("hook: none for this build (population): crowd/traffic sliders do nothing");
+        larp_hle::population::mark_hooked(false, false);
+        return;
+    };
+    let mut place =
+        |name: &str, f: &larp_game::hooks::Function, hook: usize, slot: &AtomicUsize| -> bool {
+            // SAFETY: exact verified prologues in mapped image `base` before title execution starts.
+            match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, slot) }
+            {
+                Ok(()) => {
+                    tracing::debug!("hook: {name} at title+{:#x}", f.rva);
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!("hook: {name} at title+{:#x} not placed: {e}", f.rva);
+                    false
+                }
+            }
+        };
+    let crowd_specs = [
+        (
+            "ped desired scale",
+            &p.ped_desired_scale,
+            ped_desired_scale_hook as *const () as usize,
+            &ORIG_PED_DESIRED_SCALE,
+        ),
+        (
+            "ped density",
+            &p.ped_density,
+            ped_density_hook as *const () as usize,
+            &ORIG_PED_DENSITY,
+        ),
+        (
+            "ped scenario density",
+            &p.ped_scenario_density,
+            ped_scenario_density_hook as *const () as usize,
+            &ORIG_PED_SCENARIO_DENSITY,
+        ),
+    ];
+    let traffic_specs = [
+        (
+            "vehicle density",
+            &p.vehicle_density,
+            vehicle_density_hook as *const () as usize,
+            &ORIG_VEHICLE_DENSITY,
+        ),
+        (
+            "vehicle parked density",
+            &p.vehicle_parked_density,
+            vehicle_parked_density_hook as *const () as usize,
+            &ORIG_VEHICLE_PARKED_DENSITY,
+        ),
+    ];
+    let crowd_placed = install_population_group(&crowd_specs, &mut place);
+    let traffic_placed = install_population_group(&traffic_specs, &mut place);
+    let (crowd_ok, traffic_ok) = (
+        crowd_placed == crowd_specs.len(),
+        traffic_placed == traffic_specs.len(),
+    );
+    if !crowd_ok {
+        tracing::warn!(
+            "hook: crowd population hooks incomplete ({crowd_placed} of {} placed); crowd_density stays at 1.0",
+            crowd_specs.len()
+        );
+    }
+    if !traffic_ok {
+        tracing::warn!(
+            "hook: traffic population hooks incomplete ({traffic_placed} of {} placed); traffic_density stays at 1.0",
+            traffic_specs.len()
+        );
+    }
+    larp_hle::population::mark_hooked(crowd_ok, traffic_ok);
+    larp_hle::population::set_hook_targets(&HOOK_CROWD_CAP, &HOOK_CROWD, &HOOK_TRAFFIC);
 }
 
 #[cfg(test)]

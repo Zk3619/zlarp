@@ -253,6 +253,35 @@ impl MvecMode {
     }
 }
 
+/// Max sequential NGX Feature-18 evaluations per real frame.
+pub const MAX_PASSES: u32 = 3;
+
+/// Create-time / evaluate tuning for one NR pass (latched at CreateFeature on
+/// `nvngx_dlssnr.dll` 310.9.16).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerTune {
+    pub style: Style,
+    pub intensity: f32,
+    pub local_tone: f32,
+    pub local_structure: f32,
+    pub auto_mask: bool,
+    pub skin_structure: f32,
+}
+
+impl Default for LayerTune {
+    fn default() -> Self {
+        Self {
+            // Safe colour defaults: `natural`, no local tone mapping.
+            style: Style::Natural,
+            intensity: 1.0,
+            local_tone: 0.0,
+            local_structure: 0.8,
+            auto_mask: true,
+            skin_structure: 0.5,
+        }
+    }
+}
+
 /// Complete DLSS 5 Neural Rendering configuration snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -261,12 +290,10 @@ pub struct Config {
     pub dll_path: Option<PathBuf>,
     pub allow_unverified: bool,
     pub preset: Preset,
-    pub style: Style,
-    pub intensity: f32,
-    pub local_tone: f32,
-    pub local_structure: f32,
-    pub auto_mask: bool,
-    pub skin_structure: f32,
+    /// Which layer F10 appearance knobs edit (`0..MAX_PASSES-1`).
+    pub edit_layer: u32,
+    /// Per-pass model tuning; only the first [`Self::passes`] entries are used.
+    pub layers: [LayerTune; MAX_PASSES as usize],
     pub mask_blend: MaskBlend,
     pub passes: u32,
     pub color_format: ColorFormat,
@@ -278,11 +305,47 @@ pub struct Config {
     pub compare_split: f32,
     pub hud_delta_gain: f32,
     pub control_mask_rgb: Option<[f32; 3]>,
+    /// Under Upscaler `dlss-rr`, keep feeding **engine** MVs into NR.
+    /// Default off (Magpie-like): NR still runs on RR's picture, but binds zero
+    /// MVs — engine MVs are pre-RR and ghost lights. `on` forces engine MVs
+    /// (experimental; expect light trails with FG).
+    pub stack_with_rr: bool,
     /// HDR bridge (`LARP_DLSS_NR_HDR`, `hdr_bridge`): with an HDR10 picture, NR
     /// works on a tone-mapped SDR copy (#3190).
     pub hdr_bridge: bool,
     /// `LARP_DLSS_NR_HDR_CURVE`, `hdr_bridge_curve`: `channel` (default) or `maxrgb`.
     pub hdr_bridge_max_rgb: bool,
+}
+
+impl Config {
+    /// Layer F10 is editing (clamped).
+    pub fn edit(&self) -> &LayerTune {
+        &self.layers[self.edit_layer.min(MAX_PASSES - 1) as usize]
+    }
+
+    pub fn edit_mut(&mut self) -> &mut LayerTune {
+        let i = self.edit_layer.min(MAX_PASSES - 1) as usize;
+        &mut self.layers[i]
+    }
+
+    /// Tuning for evaluate/create pass `i` (clamped into the active set).
+    pub fn layer(&self, i: usize) -> &LayerTune {
+        let n = self.passes.clamp(1, MAX_PASSES) as usize;
+        &self.layers[i.min(n.saturating_sub(1)).min(MAX_PASSES as usize - 1)]
+    }
+
+    fn layer_for_ini_key(&mut self, key: &str) -> &mut LayerTune {
+        let idx = if let Some(rest) = key.strip_prefix("pass") {
+            rest.chars()
+                .next()
+                .and_then(|c| c.to_digit(10))
+                .map(|n| n as usize)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        &mut self.layers[idx.min(MAX_PASSES as usize - 1)]
+    }
 }
 
 impl Default for Config {
@@ -293,18 +356,12 @@ impl Default for Config {
             dll_path: None,
             allow_unverified: false,
             preset: Preset::B,
-            // Safe colour defaults: `natural`, no local tone mapping and a 60% mix
-            // keep the title's grade (the model's `default` style with local tone
-            // 0.5 shifted hues and crushed shadows in SDR on the 5090 runs).
-            style: Style::Natural,
-            intensity: 1.0,
-            local_tone: 0.0,
-            local_structure: 0.8,
-            auto_mask: true,
-            skin_structure: 0.5,
+            edit_layer: 0,
+            layers: std::array::from_fn(|_| LayerTune::default()),
             mask_blend: MaskBlend::Min,
             passes: 1,
             color_format: ColorFormat::Fp16,
+            // A 60% mix keeps the title's grade under Mix/Ratio resolve.
             blend_mode: BlendMode::Mix,
             mix_amount: 0.6,
             depth_mode: DepthMode::Engine,
@@ -313,6 +370,7 @@ impl Default for Config {
             compare_split: 0.0,
             hud_delta_gain: 64.0,
             control_mask_rgb: None,
+            stack_with_rr: false,
             hdr_bridge: false,
             hdr_bridge_max_rgb: false,
         }
@@ -326,14 +384,19 @@ impl Default for Config {
 /// `SkinStructureStrength`, `UseAutoMask`) at `CreateFeature(18)` time; values
 /// written only at `EvaluateFeature` are ignored by the `310.9.16` runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BuildKey {
-    pub preset: Preset,
+pub(crate) struct LayerBuild {
     pub style: Style,
     pub intensity_q: u16,
     pub local_tone_q: u16,
     pub local_structure_q: u16,
     pub auto_mask: bool,
     pub skin_structure_q: i16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BuildKey {
+    pub preset: Preset,
+    pub layers: [LayerBuild; MAX_PASSES as usize],
     pub passes: u32,
     pub color_format: ColorFormat,
 }
@@ -350,17 +413,23 @@ fn quantize_skin(v: f32) -> i16 {
     }
 }
 
+fn layer_build(layer: &LayerTune) -> LayerBuild {
+    LayerBuild {
+        style: layer.style,
+        intensity_q: quantize_u16(layer.intensity),
+        local_tone_q: quantize_u16(layer.local_tone),
+        local_structure_q: quantize_u16(layer.local_structure),
+        auto_mask: layer.auto_mask,
+        skin_structure_q: quantize_skin(layer.skin_structure),
+    }
+}
+
 impl Config {
     pub(crate) fn build_key(&self) -> BuildKey {
         BuildKey {
             preset: self.preset,
-            style: self.style,
-            intensity_q: quantize_u16(self.intensity),
-            local_tone_q: quantize_u16(self.local_tone),
-            local_structure_q: quantize_u16(self.local_structure),
-            auto_mask: self.auto_mask,
-            skin_structure_q: quantize_skin(self.skin_structure),
-            passes: self.passes.clamp(1, 2),
+            layers: std::array::from_fn(|i| layer_build(&self.layers[i])),
+            passes: self.passes.clamp(1, MAX_PASSES),
             color_format: self.color_format,
         }
     }
@@ -368,20 +437,42 @@ impl Config {
     /// True if any evaluate-time NGX input changed (meaning we should pulse
     /// `DLSSNR.Reset = 1` for one frame).
     pub(crate) fn eval_changed(&self, other: &Self) -> bool {
-        self.style != other.style
-            || (self.intensity - other.intensity).abs() > 1e-4
-            || (self.local_tone - other.local_tone).abs() > 1e-4
-            || (self.local_structure - other.local_structure).abs() > 1e-4
-            || self.auto_mask != other.auto_mask
-            || (self.skin_structure - other.skin_structure).abs() > 1e-4
+        self.layers != other.layers
+            || self.edit_layer != other.edit_layer
             || self.mask_blend != other.mask_blend
             || self.depth_mode != other.depth_mode
             || self.mvec_mode != other.mvec_mode
             || (self.mvec_scale_mul[0] - other.mvec_scale_mul[0]).abs() > 1e-4
             || (self.mvec_scale_mul[1] - other.mvec_scale_mul[1]).abs() > 1e-4
             || self.control_mask_rgb != other.control_mask_rgb
+            || self.stack_with_rr != other.stack_with_rr
             || self.hdr_bridge != other.hdr_bridge
             || self.hdr_bridge_max_rgb != other.hdr_bridge_max_rgb
+    }
+
+    /// True when evaluate needs real depth / MVs (not the 64×64 zero fallbacks).
+    ///
+    /// `rr_active`: Upscaler is Ray Reconstruction — unless [`Self::stack_with_rr`],
+    /// MVs are forced to zero (same-domain as Magpie without optical flow).
+    pub(crate) fn wants_engine_guides(&self, rr_active: bool) -> bool {
+        let depth = !matches!(self.depth_mode, DepthMode::Off);
+        let mvec = !matches!(
+            self.effective_mvec_mode(rr_active),
+            MvecMode::Off | MvecMode::Zero
+        );
+        depth || mvec
+    }
+
+    /// MVec mode after RR fusion (Magpie-like zero under RR unless `stack_with_rr`).
+    pub(crate) fn effective_mvec_mode(&self, rr_active: bool) -> MvecMode {
+        if rr_active && !self.stack_with_rr {
+            match self.mvec_mode {
+                MvecMode::Off => MvecMode::Off,
+                _ => MvecMode::Zero,
+            }
+        } else {
+            self.mvec_mode
+        }
     }
 
     pub(crate) fn apply_env(&mut self) {
@@ -461,34 +552,55 @@ impl Config {
                         self.preset = p;
                     }
                 }
-                "style" => {
+                "style" | "pass0_style" | "pass1_style" | "pass2_style" => {
                     if let Some(s) = Style::parse(val) {
-                        self.style = s;
+                        self.layer_for_ini_key(&key).style = s;
                     }
                 }
-                "intensity" => {
+                "intensity" | "pass0_intensity" | "pass1_intensity" | "pass2_intensity" => {
                     if let Some(f) = parse_strength(val) {
-                        self.intensity = f;
+                        self.layer_for_ini_key(&key).intensity = f;
                     }
                 }
-                "local_tone" => {
+                "local_tone" | "pass0_local_tone" | "pass1_local_tone" | "pass2_local_tone" => {
                     if let Some(f) = parse_strength(val) {
-                        self.local_tone = f;
+                        self.layer_for_ini_key(&key).local_tone = f;
                     }
                 }
-                "local_structure" => {
+                "local_structure"
+                | "pass0_local_structure"
+                | "pass1_local_structure"
+                | "pass2_local_structure" => {
                     if let Some(f) = parse_strength(val) {
-                        self.local_structure = f;
+                        self.layer_for_ini_key(&key).local_structure = f;
                     }
                 }
-                "auto_mask" => {
+                "auto_mask" | "pass0_auto_mask" | "pass1_auto_mask" | "pass2_auto_mask" => {
                     if let Some(b) = parse_bool(val) {
-                        self.auto_mask = b;
+                        self.layer_for_ini_key(&key).auto_mask = b;
                     }
                 }
-                "skin_structure" => {
+                "skin_structure"
+                | "pass0_skin_structure"
+                | "pass1_skin_structure"
+                | "pass2_skin_structure" => {
                     if let Some(f) = parse_skin(val) {
-                        self.skin_structure = f;
+                        self.layer_for_ini_key(&key).skin_structure = f;
+                    }
+                }
+                "edit_layer" | "layer" => {
+                    if let Some(n) = val
+                        .trim_start_matches("pass")
+                        .parse::<u32>()
+                        .ok()
+                        .or_else(|| val.parse().ok())
+                    {
+                        // F10 / ini: 1..3 display, or 0..2 index.
+                        self.edit_layer = if (1..=MAX_PASSES).contains(&n) {
+                            n - 1
+                        } else {
+                            n.min(MAX_PASSES - 1)
+                        };
                     }
                 }
                 "mask_blend" => {
@@ -498,7 +610,7 @@ impl Config {
                 }
                 "passes" => {
                     if let Some(n) = val.parse::<u32>().ok() {
-                        self.passes = n.clamp(1, 2);
+                        self.passes = n.clamp(1, MAX_PASSES);
                     }
                 }
                 "color_format" => {
@@ -561,6 +673,11 @@ impl Config {
                         self.control_mask_rgb = None;
                     } else if let Some(rgb) = parse_rgb(val) {
                         self.control_mask_rgb = Some(rgb);
+                    }
+                }
+                "stack_with_rr" | "allow_rr_stack" | "rr_stack" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.stack_with_rr = b;
                     }
                 }
                 "force_rebuild" => {
@@ -655,17 +772,26 @@ pub(crate) const INI_TEMPLATE: &str = "\
 
 # Model & Quality (create-time; debounced 250ms rebuild)
 # preset = B                 # B (fast 310.9.16 lightweight) | A (main) | default
-# passes = 1                 # 1 | 2
+# passes = 1                 # 1 | 2 | 3 (sequential Feature-18 evaluations)
 # color_format = fp16        # fp16 | rgba8
+# edit_layer = 1             # which layer F10 appearance knobs edit (1..3)
 
-# Appearance (live per-frame; pulses 1-frame reset on change)
+# Appearance — unprefixed keys set pass 0; pass1_* / pass2_* are independent
 # style = natural            # default | natural | cinematic
 # intensity = 1.00           # 0.00..1.00
 # local_tone = 0.00          # 0.00..1.00
 # local_structure = 0.80     # 0.00..1.00
 # auto_mask = on             # on | off (built-in character/skin mask)
 # skin_structure = 0.50      # follow (-1) | 0.00..1.00
-# mask_blend = min           # min | none | mean | max
+# pass1_intensity = 1.00
+# pass1_style = natural
+# pass1_local_tone = 0.00
+# pass1_local_structure = 0.80
+# pass1_auto_mask = on
+# pass1_skin_structure = 0.50
+# pass2_intensity = 1.00
+# pass2_style = natural
+# mask_blend = min           # min | none | mean | max (shared)
 # control_mask_rgb = off     # off | r,g,b (e.g. 1.0,1.0,1.0)
 
 # Composition & Guide Buffers (live testing switches)
@@ -675,6 +801,9 @@ pub(crate) const INI_TEMPLATE: &str = "\
 # mvec_mode = engine         # engine | invert | invert_x | invert_y | zero | off
 # mvec_scale_x = 1.0         # extra multiplier on engine MVecScaleX
 # mvec_scale_y = 1.0         # extra multiplier on engine MVecScaleY
+# stack_with_rr = off        # Magpie-like fusion under Upscaler dlss-rr:
+#                            # off (default): NR still runs; MVs forced to zero (pre-RR engine
+#                            # MVs ghost lights). on: keep engine MVs (experimental trails).
 # hud_delta_gain = 64.0      # single-plane HUD re-composite sensitivity (1..256)
 # compare_split = 0.0        # 0.0..1.0 (left = original, right = DLSS 5; Ctrl+F11 toggles 0.5)
 
@@ -759,6 +888,8 @@ impl Store {
             }
         }
         ENABLED_FAST.store(self.config.enabled, Ordering::Relaxed);
+        // Conservative: ignore RR for the atomic (RR forces zero MV at use sites).
+        WANTS_GUIDES_FAST.store(self.config.wants_engine_guides(false), Ordering::Relaxed);
         // Like Streamline FG's disable_now: drop already-queued FG pictures that
         // still carry the previous NR look, without waiting for the pacer.
         if enabled_edge {
@@ -838,8 +969,8 @@ impl Store {
                 path = %path.display(),
                 enabled = self.config.enabled,
                 preset = self.config.preset.short_name(),
-                style = self.config.style.short_name(),
-                intensity = self.config.intensity,
+                style = self.config.layers[0].style.short_name(),
+                intensity = self.config.layers[0].intensity,
                 split = self.config.compare_split,
                 allow_unverified = self.config.allow_unverified,
                 force_rebuild,
@@ -855,6 +986,8 @@ impl Store {
 
 /// Fast lock-free check used on hot paths (`dlssfg::dispatched`, `hudless::wanted`).
 static ENABLED_FAST: AtomicBool = AtomicBool::new(false);
+/// Fast lock-free: NR wants engine depth/MV copies ([`Config::wants_engine_guides`]).
+static WANTS_GUIDES_FAST: AtomicBool = AtomicBool::new(true);
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 
@@ -863,6 +996,7 @@ pub(crate) fn store() -> std::sync::MutexGuard<'static, Store> {
         .get_or_init(|| {
             let s = Store::new();
             ENABLED_FAST.store(s.config.enabled, Ordering::Relaxed);
+            WANTS_GUIDES_FAST.store(s.config.wants_engine_guides(false), Ordering::Relaxed);
             Mutex::new(s)
         })
         .lock()
@@ -878,6 +1012,14 @@ pub(crate) fn enabled_fast() -> bool {
     ENABLED_FAST.load(Ordering::Relaxed)
 }
 
+#[inline]
+pub(crate) fn wants_guides_fast() -> bool {
+    if STORE.get().is_none() {
+        drop(store());
+    }
+    WANTS_GUIDES_FAST.load(Ordering::Relaxed)
+}
+
 pub(crate) fn default_ini_path(settings_path: &Path) -> PathBuf {
     settings_path.with_file_name("dlss5.ini")
 }
@@ -891,11 +1033,11 @@ mod tests {
         let mut cfg = Config::default();
         assert!(!cfg.enabled);
         assert_eq!(cfg.preset, Preset::B);
-        assert_eq!(cfg.style, Style::Natural);
-        assert!(cfg.local_tone.abs() < 1e-6);
+        assert_eq!(cfg.layers[0].style, Style::Natural);
+        assert!(cfg.layers[0].local_tone.abs() < 1e-6);
         assert_eq!(cfg.blend_mode, BlendMode::Mix);
         assert!((cfg.mix_amount - 0.6).abs() < 1e-6);
-        assert!((cfg.local_structure - 0.8).abs() < 1e-6);
+        assert!((cfg.layers[0].local_structure - 0.8).abs() < 1e-6);
 
         // Switch, DLL path, and HDR bridge come from the environment; model
         // tuning names are ignored so dlss5.ini / F10 stay the place to tune.
@@ -910,7 +1052,7 @@ mod tests {
         assert!(cfg.enabled);
         assert_eq!(cfg.dll_path, Some(PathBuf::from(r"C:\nr\nvngx_dlssnr.dll")));
         assert_eq!(cfg.preset, Preset::B);
-        assert_eq!(cfg.style, Style::Natural);
+        assert_eq!(cfg.layers[0].style, Style::Natural);
         assert!(!cfg.allow_unverified);
         assert!(!cfg.hdr_bridge);
 
@@ -942,12 +1084,12 @@ mod tests {
         assert!(rebuild);
         assert!(reset);
         assert_eq!(cfg.preset, Preset::B);
-        assert_eq!(cfg.style, Style::Natural);
-        assert!((cfg.intensity - 0.65).abs() < 1e-6);
-        assert!((cfg.local_tone - 0.45).abs() < 1e-6);
-        assert!((cfg.local_structure - 0.85).abs() < 1e-6);
-        assert!(!cfg.auto_mask);
-        assert!((cfg.skin_structure - 0.4).abs() < 1e-6);
+        assert_eq!(cfg.layers[0].style, Style::Natural);
+        assert!((cfg.layers[0].intensity - 0.65).abs() < 1e-6);
+        assert!((cfg.layers[0].local_tone - 0.45).abs() < 1e-6);
+        assert!((cfg.layers[0].local_structure - 0.85).abs() < 1e-6);
+        assert!(!cfg.layers[0].auto_mask);
+        assert!((cfg.layers[0].skin_structure - 0.4).abs() < 1e-6);
         assert_eq!(cfg.mask_blend, MaskBlend::Max);
         assert_eq!(cfg.blend_mode, BlendMode::Ratio);
         assert!((cfg.mix_amount - 0.75).abs() < 1e-6);
@@ -976,7 +1118,7 @@ mod tests {
 
         s.update(t0 + Duration::from_millis(200), |c| {
             c.passes = 2;
-            c.intensity = 1.25;
+            c.layers[0].intensity = 1.25;
         });
         s.poll(t0 + Duration::from_millis(400));
         assert_eq!(s.rebuild_epoch, 0);
@@ -986,7 +1128,29 @@ mod tests {
         assert_eq!(s.rebuild_epoch, 1);
         assert_eq!(s.applied_build.preset, Preset::A);
         assert_eq!(s.applied_build.passes, 2);
-        assert_eq!(s.applied_build.intensity_q, 1250);
+        assert_eq!(s.applied_build.layers[0].intensity_q, 1250);
+    }
+
+    #[test]
+    fn passes_accept_three_and_per_layer_ini_keys() {
+        let mut cfg = Config::default();
+        let (_, _) = cfg.apply_ini_text(
+            "
+            passes = 3
+            intensity = 0.5
+            pass1_intensity = 0.75
+            pass2_style = cinematic
+            pass2_local_tone = 0.2
+            edit_layer = 2
+            ",
+        );
+        assert_eq!(cfg.passes, 3);
+        assert!((cfg.layers[0].intensity - 0.5).abs() < 1e-6);
+        assert!((cfg.layers[1].intensity - 0.75).abs() < 1e-6);
+        assert_eq!(cfg.layers[2].style, Style::Cinematic);
+        assert!((cfg.layers[2].local_tone - 0.2).abs() < 1e-6);
+        assert_eq!(cfg.edit_layer, 1);
+        assert_eq!(cfg.build_key().passes, 3);
     }
 
     #[test]
@@ -1018,5 +1182,41 @@ mod tests {
         cfg.apply_ini_text("[dlss5]\nhdr_bridge_curve = channel\n");
         assert!(!cfg.hdr_bridge_max_rgb);
         assert!(INI_TEMPLATE.contains("# hdr_bridge_curve = channel"));
+    }
+
+    #[test]
+    fn stack_with_rr_defaults_off_and_parses_from_ini() {
+        assert!(
+            !Config::default().stack_with_rr,
+            "default Magpie-like: zero MVs under RR, NR still runs"
+        );
+        let mut cfg = Config::default();
+        cfg.apply_ini_text("[dlss5]\nstack_with_rr = on\n");
+        assert!(cfg.stack_with_rr);
+        cfg.apply_ini_text("allow_rr_stack = off\n");
+        assert!(!cfg.stack_with_rr);
+        cfg.apply_ini_text("rr_stack = 1\n");
+        assert!(cfg.stack_with_rr);
+        assert!(INI_TEMPLATE.contains("# stack_with_rr = off"));
+    }
+
+    #[test]
+    fn wants_engine_guides_and_rr_forces_zero_mvec_like_magpie() {
+        let mut cfg = Config::default();
+        assert!(
+            cfg.wants_engine_guides(false),
+            "defaults use engine depth+MV"
+        );
+        assert_eq!(cfg.effective_mvec_mode(true), MvecMode::Zero);
+        assert!(
+            cfg.wants_engine_guides(true),
+            "RR zero-MV still needs depth copies by default"
+        );
+        cfg.apply_ini_text("depth_mode = off\nmvec_mode = zero\n");
+        assert!(!cfg.wants_engine_guides(false));
+        cfg.apply_ini_text("mvec_mode = engine\n");
+        assert!(cfg.wants_engine_guides(false));
+        cfg.stack_with_rr = true;
+        assert_eq!(cfg.effective_mvec_mode(true), MvecMode::Engine);
     }
 }

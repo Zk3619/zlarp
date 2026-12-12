@@ -33,6 +33,77 @@ const SET_CURRENT_PED_WEAPON: u64 = 0xAB68_83F3_5209_6D4D;
 const SET_PED_AMMO_BY_TYPE: u64 = 0xEE18_9281_A02E_1E0F;
 
 const SOLDIER: (u64, &str) = (0x3fdc_a8bf_d9f8_00ae, "soldier");
+/// Curated favorites for the trainer quick picker and the online panel's Favorites folder.
+/// Full protagonists / story / NPC browse uses [`model_catalog`] (and the trainer Person tree).
+pub const ONLINE_MODELS: [(&str, u64); 17] = [
+    ("Protagonist M (beu)", 0x682f_7549_0eda_43fb),
+    ("Protagonist F (beu)", 0xfaaf_cb17_db44_46fe),
+    ("Protagonist M 2 (beu)", 0x0439_4769_d393_0d70),
+    ("Protagonist M (tss)", 0x16b3_17af_c9c8_ef3e),
+    ("Protagonist F (tss)", 0x7993_ed5c_a897_8529),
+    ("Story player", 0x6b13_b6b4_3f95_9856),
+    ("Mandy", 0x9546_0bfd_b390_7738),
+    ("Vicki", 0x6307_3d1e_e4a0_783a),
+    ("Cal", 0x78b2_6fde_4636_0cd8),
+    ("Brian", 0xb691_2a80_ed6c_91a8),
+    ("Dre'Quan", 0x7bec_e054_2858_499b),
+    ("Stefanie", 0x8b25_fb11_bca9_0835),
+    ("Armored SWAT", 0xe309_3586_4a8f_db5a),
+    ("Bodyguard", 0x4c52_6f3b_ba2d_8444),
+    ("Legendary bear", 0x0a96_439a_0064_36d6),
+    ("Black panther", 0xc6e7_e492_66b1_ee9f),
+    ("Two-headed gator", 0x16ce_7804_4eed_2b21),
+];
+
+/// Top-level ped catalog folders, protagonists first.
+pub(crate) fn catalog_category_rank(category: &str) -> usize {
+    match category.split('/').next().unwrap_or("") {
+        "Player & Protagonists" => 0,
+        "Story Characters" => 1,
+        "Ambient Male" | "Ambient Female" => 2,
+        "Service & Workers" => 3,
+        "Police & Law" => 4,
+        "Gangs" => 5,
+        "Mission & Other" => 6,
+        "Animals" => 7,
+        _ => 8,
+    }
+}
+
+/// Every ped grouped by top-level category for trainer browse and the online character page.
+pub fn model_catalog() -> &'static [(String, Vec<(String, u64)>)] {
+    #[allow(clippy::type_complexity)]
+    static C: std::sync::OnceLock<Vec<(String, Vec<(String, u64)>)>> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let mut map: std::collections::BTreeMap<String, Vec<(String, u64)>> =
+            std::collections::BTreeMap::new();
+        for &(hash, ref model) in models() {
+            if model == "?" {
+                continue;
+            }
+            let (category, display) = catalog_details(hash)
+                .map(|(c, d)| (c.to_string(), d.to_string()))
+                .unwrap_or_else(|| ("Other".into(), model.clone()));
+            let top = category
+                .split('/')
+                .next()
+                .unwrap_or(category.as_str())
+                .to_string();
+            map.entry(top).or_default().push((display, hash));
+        }
+        for list in map.values_mut() {
+            list.sort_by(|a, b| a.0.cmp(&b.0));
+            list.dedup_by(|a, b| a.1 == b.1);
+        }
+        let mut groups: Vec<(String, Vec<(String, u64)>)> = map.into_iter().collect();
+        groups.sort_by(|a, b| {
+            catalog_category_rank(&a.0)
+                .cmp(&catalog_category_rank(&b.0))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        groups
+    })
+}
 static MODEL: Mutex<(u64, String)> = Mutex::new((0, String::new()));
 pub static LAST: Mutex<Option<[u64; 2]>> = Mutex::new(None);
 pub const COUNTS: [usize; 3] = [1, 10, 20];
@@ -152,6 +223,10 @@ fn chosen() -> (u64, String) {
         (0, _) => (SOLDIER.0, SOLDIER.1.into()),
         (k, n) => (*k, n.clone()),
     }
+}
+
+pub fn chosen_model() -> (u64, String) {
+    chosen()
 }
 
 pub fn model_name() -> String {
@@ -307,8 +382,8 @@ pub fn spawn_story(g: &Game, key: u64) -> Result<[u64; 2], String> {
     }
     let (xy, heading) = spot(p, 0);
     let z = crate::spawn::ground_z(g, xy[0], xy[1], p[2] + 3.0).map_or(p[2], |z| z + 1.0);
-    let (ped, _) =
-        create(g, key, [xy[0], xy[1], z], heading, |_, _| {}).ok_or("could not make her here")?;
+    let (ped, _) = create(g, key, [xy[0], xy[1], z], heading, |_, _| {})
+        .ok_or_else(|| tr("could not make her here").to_string())?;
     crate::outfit::dress_default(g, ped, key);
     Ok(ped)
 }
@@ -704,7 +779,7 @@ fn loadout(g: &Game, ped: [u64; 2], name: &str) {
 }
 
 fn draw_armed(ped: [u64; 2]) -> bool {
-    (0..20).any(|_| {
+    (0..10).any(|_| {
         crate::nap(std::time::Duration::from_millis(100));
         crate::scriptthread::call(move || {
             draw(ped);
@@ -832,7 +907,9 @@ pub fn spawn_enemies(g: &Game) -> String {
             },
         );
     }
-    for _ in 0..20 {
+    // One grouped draw pass per poll keeps NPC weapon updates together and
+    // bounds the wait to one second instead of repeatedly blocking for two.
+    for _ in 0..10 {
         crate::nap(std::time::Duration::from_millis(100));
         let list: Vec<[u64; 2]> = peds.iter().map(|x| x.0).collect();
         crate::scriptthread::call(move || list.iter().for_each(|&ped| draw(ped)));
@@ -1077,7 +1154,39 @@ pub fn give_weapons(g: &Game) -> String {
     format!("{owned}/{} weapons, ammo full", WEAPONS.len())
 }
 
-pub const NEAR_ACTIONS: [&str; 8] = [
+pub(crate) fn copy_supported_weapons(g: &Game, from: [u64; 2]) -> usize {
+    let Some((owned, selected)) = crate::scriptthread::call(move || {
+        let owned = WEAPONS
+            .iter()
+            .copied()
+            .filter(|&w| {
+                native(
+                    HAS_PED_GOT_WEAPON,
+                    &[from[0], from[1], u64::from(w), 0xffff_ffff, 0],
+                )
+                .is_some_and(|r| r[0] & 0xff != 0)
+            })
+            .collect::<Vec<_>>();
+        let selected = native(GET_BEST_PED_WEAPON, &[from[0], from[1], 0, 1]).map(|r| r[0] as u32);
+        Some((owned, selected))
+    })
+    .flatten() else {
+        return 0;
+    };
+
+    let mut copied = 0;
+    for weapon in owned {
+        if give_one(g, weapon, 0, 2 << 32).is_some_and(|result| result != 0) {
+            copied += 1;
+        }
+    }
+    if let Some(weapon) = selected.filter(|&weapon| weapon != 0) {
+        equip(weapon);
+    }
+    copied
+}
+
+pub const NEAR_ACTIONS: [&str; 10] = [
     "Freeze",
     "Invincible",
     "Flee",
@@ -1086,6 +1195,8 @@ pub const NEAR_ACTIONS: [&str; 8] = [
     "Release",
     "Take clothes off",
     "Put clothes back",
+    "Clone nearest",
+    "Arm nearby",
 ];
 pub static NEAR_ACT: AtomicUsize = AtomicUsize::new(0);
 const NEAR_RADIUS: f32 = 30.0;
@@ -1126,12 +1237,15 @@ pub fn act_on_nearby(g: &Game) -> String {
     let Some(p) = crate::game::world_position(me) else {
         return "no player".into();
     };
-    let peds = peds_near(g, me, p, NEAR_RADIUS);
     let (base, act) = (
         g.base,
         NEAR_ACT.load(Ordering::Relaxed) % NEAR_ACTIONS.len(),
     );
-    if act >= 6 {
+    if act == 8 {
+        return copy_nearest(g);
+    }
+    let peds = peds_near(g, me, p, NEAR_RADIUS);
+    if act == 6 || act == 7 {
         return clothes_nearby(g, peds, act == 6);
     }
     let n = crate::scriptthread::call(move || {
@@ -1178,6 +1292,7 @@ pub fn act_on_nearby(g: &Game) -> String {
                     c(TASK_COMBAT_PED, &[me[0], me[1], 0, 0, 0xffff_ffff, 0]);
                     c(SET_PED_KEEP_TASK, &[1]);
                 }
+                9 => armed(ped, "lo_mission_default_assault"),
                 _ => {
                     c(FREEZE_ENTITY_POSITION, &[0]);
                     c(SET_ENTITY_INVINCIBLE, &[0]);
@@ -1226,11 +1341,11 @@ fn clothes_nearby(g: &Game, peds: Vec<u64>, off: bool) -> String {
     }
     log!(
         "people: clothes {} {n} pieces, {who} people",
-        if off { "off" } else { "on" }
+        tr(if off { "off" } else { "on" })
     );
     format!(
         "{n} pieces {} on {who} people within {NEAR_RADIUS:.0} m",
-        if off { "off" } else { "back" }
+        tr(if off { "off" } else { "back" })
     )
 }
 
@@ -1712,7 +1827,7 @@ pub fn spawn_copy(g: &Game, model: u64, outfit: u32) -> String {
         let_go(ped);
     };
     let Some((ped, _)) = create(g, model, [x, y, z], heading, setup) else {
-        return format!("{name}: spawn failed");
+        return format!("{name}: {}", tr("spawn failed"));
     };
     *LAST.lock().unwrap() = Some(ped);
     let dressed = outfit != 0 && crate::outfit::wear_hash(g, ped, outfit);
@@ -1800,5 +1915,52 @@ mod tests {
         assert_eq!(super::parse_saved("0,1"), None);
         assert_eq!(super::parse_saved("zz,1"), None);
         assert_eq!(super::parse_saved("12"), None);
+    }
+
+    #[test]
+    fn model_catalog_lists_protagonists_first_then_story() {
+        let catalog = super::model_catalog();
+        assert!(
+            catalog.len() >= 2,
+            "expected multiple ped categories, got {}",
+            catalog.len()
+        );
+        assert_eq!(catalog[0].0, "Player & Protagonists");
+        assert_eq!(catalog[0].1.len(), 6);
+        assert_eq!(catalog[1].0, "Story Characters");
+        assert!(catalog[1].1.len() > 100);
+        let total: usize = catalog.iter().map(|(_, models)| models.len()).sum();
+        assert!(
+            total > 2000,
+            "catalog should cover the full ped list ({total})"
+        );
+        assert_eq!(super::ONLINE_MODELS.len(), 17);
+        assert_eq!(super::ONLINE_MODELS[0].0, "Protagonist M (beu)");
+        assert!(
+            super::ONLINE_MODELS
+                .iter()
+                .any(|(name, _)| *name == "Mandy")
+        );
+    }
+
+    #[test]
+    fn nearby_action_cycle_covers_clone_without_aliasing_clothes() {
+        super::NEAR_ACT.store(0, std::sync::atomic::Ordering::Relaxed);
+        for expected in 1..super::NEAR_ACTIONS.len() {
+            let _ = super::cycle_near();
+            assert_eq!(
+                super::NEAR_ACT.load(std::sync::atomic::Ordering::Relaxed),
+                expected
+            );
+        }
+        assert_eq!(super::NEAR_ACTIONS[6], "Take clothes off");
+        assert_eq!(super::NEAR_ACTIONS[7], "Put clothes back");
+        assert_eq!(super::NEAR_ACTIONS[8], "Clone nearest");
+        assert_eq!(super::NEAR_ACTIONS[9], "Arm nearby");
+        let _ = super::cycle_near();
+        assert_eq!(
+            super::NEAR_ACT.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
     }
 }

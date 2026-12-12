@@ -14,11 +14,14 @@ use std::sync::OnceLock;
 
 use larp_core::pad::{
     PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
-    fallback_key,
 };
+#[cfg(test)]
+use larp_core::pad::fallback_key;
 use larp_formats::gfx::{
-    self, Change, Contour, Depth, Edge, Movie, Placement, Point, ShapeBody, Sprite,
+    self, Change, Contour, Depth, Edge, Movie, Placement, Point, Sprite,
 };
+#[cfg(test)]
+use larp_formats::gfx::ShapeBody;
 
 pub mod context;
 #[cfg(windows)]
@@ -338,6 +341,7 @@ fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
 
 /// [`labels_for`] with the bound keys given: with them, a control shows
 /// the first of its keys that has a label; without, the stand-in pad's key.
+#[cfg(test)]
 fn labels_for(
     bound: Option<&[(PadControl, Vec<u8>)]>,
     controls: &[PadControl],
@@ -363,6 +367,7 @@ fn labels_for(
 /// (skipping unlabeled keys such as mouse-wheel codes). When a keyboard key is primary before
 /// a secondary mouse/Space binding (e.g. `[b'C', 0x05]`), returning `None` lets [`labels_for`]
 /// render the primary keyboard cap rather than overriding it with a secondary icon.
+#[cfg(test)]
 fn vector_icon_for(bound: Option<&[(PadControl, Vec<u8>)]>, controls: &[PadControl]) -> Option<u8> {
     let [control] = controls else {
         return None;
@@ -744,6 +749,7 @@ pub fn keycap_controls(number: u32) -> Option<&'static [PadControl]> {
     not(any(windows, test)),
     expect(dead_code, reason = "only the Windows hook draws key caps")
 )]
+#[cfg(test)]
 pub(crate) fn key_caps(
     movie: &[u8],
     glyph: &dyn Fn(char) -> Option<Glyph>,
@@ -872,6 +878,7 @@ pub(crate) fn key_caps_with_palette(
     not(any(windows, test)),
     expect(dead_code, reason = "only the Windows hook draws key caps")
 )]
+#[cfg(test)]
 fn key_caps_with_bound(
     movie: &[u8],
     glyph: &dyn Fn(char) -> Option<Glyph>,

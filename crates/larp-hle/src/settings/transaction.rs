@@ -57,9 +57,6 @@ fn manifest<const N: usize>(paths: &[PathBuf; N]) -> Result<Vec<u8>, String> {
     }
     Ok(format!("{ids:?}").into_bytes())
 }
-fn journal(settings: &Path) -> PathBuf {
-    settings.with_file_name(".zlarp-settings-import")
-}
 fn temporary(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".zlarp-import-new");

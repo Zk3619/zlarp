@@ -139,14 +139,18 @@ extern "system" fn space_info(_: This, out: *mut SpaceInfo) -> HRESULT {
 /// Tells our prompts apart from other calls on the same block.
 static PROMPT: u8 = 0;
 
-/// There is nobody to ask: granted when the quota has room, else declined.
+/// Without a user to free space, only bytes writable now can be granted.
 extern "system" fn prompt_for_space(_: This, bytes: u64, block: *mut AsyncBlock) -> HRESULT {
-    let hr = if bytes <= space().total_free {
+    xasync::finished(block, (&raw const PROMPT).cast(), answer(bytes, space()))
+}
+
+/// Grant only against writable capacity (`available_free`), not quota rest.
+fn answer(bytes: u64, info: SpaceInfo) -> HRESULT {
+    if bytes <= info.available_free {
         S_OK
     } else {
         E_ABORT
-    };
-    xasync::finished(block, (&raw const PROMPT).cast(), hr)
+    }
 }
 
 extern "system" fn prompt_result(_: This, block: *mut AsyncBlock) -> HRESULT {
@@ -164,3 +168,28 @@ static VTABLE: Methods<8> = Methods([
     prompt_for_space as *const (), // 0x30
     prompt_result as *const (),    // 0x38
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_space_prompt_requires_writable_bytes_even_when_quota_remains() {
+        let info = SpaceInfo {
+            available_free: 10,
+            total_free: 100,
+            used: 20,
+            total: 120,
+        };
+        assert_eq!(answer(10, info), S_OK);
+        assert_eq!(answer(11, info), E_ABORT);
+        assert_eq!(answer(100, info), E_ABORT);
+
+        let full = SpaceInfo {
+            available_free: 0,
+            ..info
+        };
+        assert_eq!(answer(0, full), S_OK);
+        assert_eq!(answer(1, full), E_ABORT);
+    }
+}

@@ -221,7 +221,7 @@ struct Mode {
 const _: () = assert!(size_of::<Mode>() == 32);
 
 /// The primary display's active refresh in Hz (60 if it cannot be read).
-fn host_refresh() -> u32 {
+pub(crate) fn host_refresh() -> u32 {
     use std::sync::OnceLock;
     use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
     use windows::core::PCWSTR;

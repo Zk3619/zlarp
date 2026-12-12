@@ -884,8 +884,8 @@ fn spawn_owned(g: &Game, ped: u64, item_hash: u32) -> Result<(String, u64), Stri
         p[2] - 1.0 - bottom + 0.05,
     ];
     let dir = [-f[1], f[0]];
-    let veh =
-        crate::spawn::spawn_vehicle_real(g, model, at, dir).ok_or("the car could not be made")?;
+    let veh = crate::spawn::spawn_vehicle_real(g, model, at, dir)
+        .ok_or_else(|| crate::lang::tr("the car could not be made").to_string())?;
     crate::nap(std::time::Duration::from_millis(1500));
     crate::spawn::vehicle_to_world(g, veh, at, dir);
     Ok((name, veh))

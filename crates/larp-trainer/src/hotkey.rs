@@ -58,7 +58,12 @@ fn xinput() -> Option<GetState> {
             }
             let proc = unsafe { GetProcAddress(lib, c"XInputGetState".as_ptr() as *const u8) };
             if let Some(p) = proc {
-                return Some(unsafe { std::mem::transmute::<_, GetState>(p) });
+                return Some(unsafe {
+                    std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(u32, *mut State) -> u32,
+                    >(p)
+                });
             }
         }
         None

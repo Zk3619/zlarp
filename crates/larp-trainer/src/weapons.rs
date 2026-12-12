@@ -6,7 +6,11 @@ use crate::{
 use larp_core::i18n;
 use std::{
     collections::HashSet,
-    sync::{Mutex, OnceLock},
+    fs,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -42,6 +46,200 @@ pub struct Weapon {
     pub hash: u32,
     pub name: &'static str,
     pub group: usize,
+}
+
+/// A named set of weapons, matching Kerosene's loadouts.txt contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loadout {
+    pub name: String,
+    pub weapons: Vec<u32>,
+}
+
+const PRESET_LOADOUTS: &[(&str, &[u32])] = &[
+    (
+        "Assault",
+        &[
+            0x5DD5E66D, 0x298D4E30, 0x5875B5DC, 0xA96D4140, 0x4969611C, 0xC24E18BF,
+        ],
+    ),
+    (
+        "Close Quarters",
+        &[0x2E40179C, 0x9B877501, 0x5875B5DC, 0xED6E6008, 0x517AB3F0],
+    ),
+    (
+        "Marksman",
+        &[
+            0xF6F083A9, 0xACBF3E81, 0x5875B5DC, 0xA96D4140, 0x6B992EEE, 0x82ACE2D4,
+        ],
+    ),
+    (
+        "Heavy",
+        &[
+            0xD1882243, 0x1FEF3CBD, 0x5875B5DC, 0x40C2BFB8, 0x027DF103, 0x25EAE03C,
+        ],
+    ),
+];
+
+static LOADOUT_APPLYING: AtomicBool = AtomicBool::new(false);
+static LOADOUT_NEXT: AtomicUsize = AtomicUsize::new(0);
+static LAST_LOADOUT_RESULT: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn presets() -> Vec<Loadout> {
+    PRESET_LOADOUTS
+        .iter()
+        .map(|(name, weapons)| Loadout {
+            name: (*name).to_owned(),
+            weapons: weapons.to_vec(),
+        })
+        .collect()
+}
+
+fn parse_loadouts(text: &str) -> Vec<Loadout> {
+    let mut result = Vec::new();
+    for line in text.lines().take(32) {
+        let Some((name, list)) = line.split_once('|') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || name.len() > 64 {
+            continue;
+        }
+        let mut weapons = Vec::new();
+        let mut valid = true;
+        for raw in list.split(',').take(9) {
+            let raw = raw.trim().trim_start_matches("0x");
+            let Ok(hash) = u32::from_str_radix(raw, 16) else {
+                valid = false;
+                break;
+            };
+            if hash == 0 || weapons.contains(&hash) {
+                valid = false;
+                break;
+            }
+            weapons.push(hash);
+        }
+        if valid && !weapons.is_empty() && weapons.len() <= 8 {
+            result.push(Loadout {
+                name: name.to_owned(),
+                weapons,
+            });
+        }
+    }
+    result
+}
+
+fn serialize_loadouts(loadouts: &[Loadout]) -> String {
+    loadouts
+        .iter()
+        .filter(|l| {
+            !l.name.is_empty()
+                && l.name.len() <= 64
+                && !l.weapons.is_empty()
+                && l.weapons.len() <= 8
+        })
+        .map(|l| {
+            let hashes = l
+                .weapons
+                .iter()
+                .map(|h| format!("{h:08X}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{}|{hashes}", l.name.replace(['|', '\r', '\n'], "_"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+pub fn saved_loadouts() -> Vec<Loadout> {
+    crate::log::beside("loadouts.txt")
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map_or_else(Vec::new, |s| parse_loadouts(&s))
+}
+
+pub fn save_loadouts(loadouts: &[Loadout]) -> bool {
+    let Some(path) = crate::log::beside("loadouts.txt") else {
+        return false;
+    };
+    let temp = path.with_extension("txt.tmp");
+    if fs::write(&temp, serialize_loadouts(loadouts)).is_err() {
+        return false;
+    }
+    if fs::rename(&temp, &path).is_ok() {
+        return true;
+    }
+    // Windows does not replace an existing destination during rename. Keep
+    // the temp file on the same volume, then retry after removing the old
+    // file so an existing configuration does not make saving fail outright.
+    let _ = fs::remove_file(&path);
+    fs::rename(&temp, path).is_ok()
+}
+
+pub fn available_loadouts() -> Vec<Loadout> {
+    let mut all = presets();
+    for saved in saved_loadouts() {
+        if all.len() >= 32 {
+            break;
+        }
+        if !all.iter().any(|l| l.name.eq_ignore_ascii_case(&saved.name)) {
+            all.push(saved);
+        }
+    }
+    all
+}
+
+fn display_loadout_name(name: &str) -> String {
+    match name {
+        "Assault" => i18n::text("trainer.weapon.loadout_assault").into(),
+        "Close Quarters" => i18n::text("trainer.weapon.loadout_close_quarters").into(),
+        "Marksman" => i18n::text("trainer.weapon.loadout_marksman").into(),
+        "Heavy" => i18n::text("trainer.weapon.loadout_heavy").into(),
+        _ => name.to_owned(),
+    }
+}
+
+pub fn apply_loadout(g: &Game, loadout: &Loadout) -> String {
+    if loadout.weapons.is_empty() {
+        return i18n::text("trainer.weapon.loadout_empty").into();
+    }
+    if LOADOUT_APPLYING.swap(true, Ordering::AcqRel) {
+        return i18n::text("trainer.weapon.loadout_busy").into();
+    }
+    let game = *g;
+    let name = loadout.name.clone();
+    let display_name = display_loadout_name(&name);
+    let queued_name = display_name.clone();
+    let hashes = loadout.weapons.clone();
+    std::thread::spawn(move || {
+        let mut applied = 0usize;
+        for hash in hashes {
+            if let Some(weapon) = all().iter().find(|w| w.hash == hash).cloned()
+                && give(&game, weapon).contains(i18n::text("trainer.weapon.given"))
+            {
+                applied += 1;
+            }
+        }
+        let result = if applied > 0 {
+            i18n::format("trainer.weapon.loadout_applied", &[&display_name, &applied])
+        } else {
+            i18n::format("trainer.weapon.loadout_failed", &[&display_name])
+        };
+        *LAST_LOADOUT_RESULT.lock().unwrap() = Some(result);
+        LOADOUT_APPLYING.store(false, Ordering::Release);
+    });
+    i18n::format("trainer.weapon.loadout_queued", &[&queued_name])
+}
+
+pub fn cycle_and_apply(g: &Game) -> String {
+    if let Some(result) = LAST_LOADOUT_RESULT.lock().unwrap().take() {
+        return result;
+    }
+    let loadouts = available_loadouts();
+    if loadouts.is_empty() {
+        return i18n::text("trainer.weapon.loadout_empty").into();
+    }
+    let index = LOADOUT_NEXT.fetch_add(1, Ordering::Relaxed) % loadouts.len();
+    apply_loadout(g, &loadouts[index])
 }
 static VALID: Mutex<Option<Vec<Weapon>>> = Mutex::new(None);
 
@@ -203,6 +401,56 @@ pub fn give(g: &Game, w: Weapon) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kerosene_presets_match_the_010_contract() {
+        let loadouts = presets();
+        assert_eq!(loadouts.len(), 4);
+        assert_eq!(loadouts[0].name, "Assault");
+        assert_eq!(
+            loadouts[0].weapons,
+            vec![
+                0x5DD5E66D, 0x298D4E30, 0x5875B5DC, 0xA96D4140, 0x4969611C, 0xC24E18BF,
+            ]
+        );
+        assert_eq!(loadouts[1].name, "Close Quarters");
+        assert_eq!(loadouts[2].name, "Marksman");
+        assert_eq!(loadouts[3].name, "Heavy");
+    }
+
+    #[test]
+    fn loadouts_parser_is_bounded_and_rejects_invalid_entries() {
+        let parsed = parse_loadouts(
+            "Saved|0x5DD5E66D,298D4E30\n\
+             Duplicate|5DD5E66D,5DD5E66D\n\
+             Empty|\n\
+             Bad|not-a-hash\n\
+             TooMany|1,2,3,4,5,6,7,8,9",
+        );
+        assert_eq!(
+            parsed,
+            vec![Loadout {
+                name: "Saved".to_owned(),
+                weapons: vec![0x5DD5E66D, 0x298D4E30],
+            }]
+        );
+    }
+
+    #[test]
+    fn loadouts_serialization_is_stable_and_sanitizes_names() {
+        let text = serialize_loadouts(&[
+            Loadout {
+                name: "My|Loadout".to_owned(),
+                weapons: vec![0x5DD5E66D, 0x298D4E30],
+            },
+            Loadout {
+                name: "invalid".to_owned(),
+                weapons: Vec::new(),
+            },
+        ]);
+        assert_eq!(text, "My_Loadout|5DD5E66D,298D4E30\n");
+    }
+
     #[test]
     fn inventory_transaction_cells_preserve_packed_halves() {
         assert_eq!(

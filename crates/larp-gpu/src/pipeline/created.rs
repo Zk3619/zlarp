@@ -855,10 +855,6 @@ pub(crate) fn quads() -> HashSet<String> {
     super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, QUADS_FILE))
 }
 
-fn read_quads(dir: &Path) -> HashSet<String> {
-    read_key_file(dir, QUADS_FILE)
-}
-
 fn read_key_file(dir: &Path, file: &str) -> HashSet<String> {
     try_read_key_file(dir, file).unwrap_or_default()
 }

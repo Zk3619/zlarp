@@ -21,6 +21,7 @@ pub mod perf;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 /// The colour of a span of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,10 +162,18 @@ enum Place {
     Top = 2,
     /// A full-frame picture under the other panels (nametags, chat, map marks).
     Frame = 3,
+    /// Speech text over the bottom of the game image.
+    Caption = 4,
 }
 
-/// Frame first, so a menu drawn afterwards stays on top of it.
-const PLACES: [Place; 4] = [Place::Frame, Place::Middle, Place::Corner, Place::Top];
+/// Frame first, then captions, so menus and diagnostics stay readable.
+const PLACES: [Place; 5] = [
+    Place::Frame,
+    Place::Caption,
+    Place::Middle,
+    Place::Corner,
+    Place::Top,
+];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -186,12 +195,12 @@ enum Content {
     Painted(Painter),
 }
 
-static SLOTS: [Slot; 4] = [const {
+static SLOTS: [Slot; 5] = [const {
     Slot {
         shown: AtomicBool::new(false),
         panel: Mutex::new(None),
     }
-}; 4];
+}; 5];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -239,6 +248,120 @@ pub fn show_painted(painter: Painter) {
 /// or nothing to leave the previous picture up.
 pub fn show_frame(painter: Painter) {
     put_content(Place::Frame, Content::Painted(painter));
+}
+
+/// Shows speech text over the lower center of the game image for a
+/// text-length-based interval. Expiry is tied to the caption number so an
+/// older timer cannot hide a newer utterance.
+pub fn show_narration_caption(text: impl Into<String>) {
+    let text = text.into();
+    if text.trim().is_empty() {
+        return;
+    }
+    let caption = text.clone();
+    let painter: Painter =
+        std::sync::Arc::new(move |width, height| caption_picture(&caption, width, height));
+    let number = put_content(Place::Caption, Content::Painted(painter));
+    let duration = caption_duration(text.chars().count());
+    std::thread::spawn(move || {
+        std::thread::sleep(duration);
+        hide_caption_if(number);
+    });
+}
+
+fn caption_duration(characters: usize) -> Duration {
+    Duration::from_millis((characters as u64).saturating_mul(75).clamp(2_500, 9_000))
+}
+
+fn hide_caption_if(number: u64) {
+    let current = SLOTS[Place::Caption as usize]
+        .panel
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|(current, _)| *current == number);
+    if current {
+        take_away(Place::Caption);
+    }
+}
+
+fn caption_picture(text: &str, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+    if width < 160 || height < 120 {
+        return None;
+    }
+
+    let font_px = (height as f32 / 34.0).clamp(20.0, 42.0);
+    let line_height = (font_px * 1.4).ceil() as u32;
+    let padding_x = (font_px * 0.65).ceil() as u32;
+    let padding_y = (font_px * 0.35).ceil() as u32;
+    let max_width = (width * 9 / 10).min(1_600);
+    let text_width = max_width.saturating_sub(padding_x * 2).max(1);
+    let max_lines = ((height / 5) / line_height).clamp(1, 4) as usize;
+
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut truncated = false;
+    for character in text.chars() {
+        if character == '\n' {
+            lines.push(std::mem::take(&mut line));
+            if lines.len() == max_lines {
+                truncated = true;
+                break;
+            }
+            continue;
+        }
+        line.push(character);
+        if line_coverage(&line, font_px).0 > text_width && line.chars().count() > 1 {
+            let last = line.pop().unwrap_or(character);
+            lines.push(line.trim_end().to_owned());
+            if lines.len() == max_lines {
+                truncated = true;
+                break;
+            }
+            line.clear();
+            if !last.is_whitespace() {
+                line.push(last);
+            }
+        }
+    }
+    if !truncated && !line.is_empty() {
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    if truncated {
+        if let Some(last) = lines.last_mut() {
+            last.push('…');
+        }
+    }
+
+    let masks: Vec<_> = lines
+        .iter()
+        .map(|line| line_coverage(line, font_px))
+        .collect();
+    let content_width = masks.iter().map(|(w, _, _)| *w).max().unwrap_or(0);
+    let picture_width = (content_width + padding_x * 2).min(width);
+    let picture_height = masks.len() as u32 * line_height + padding_y * 2;
+    if picture_width == 0 || picture_height > height {
+        return None;
+    }
+
+    let mut pixels = vec![[9, 13, 19, 220]; (picture_width * picture_height) as usize];
+    for (index, (mask_width, mask_height, coverage)) in masks.iter().enumerate() {
+        let x0 = (picture_width.saturating_sub(*mask_width)) / 2;
+        let y0 = padding_y + index as u32 * line_height;
+        for y in 0..*mask_height {
+            for x in 0..*mask_width {
+                let alpha = coverage[(y * mask_width + x) as usize];
+                if alpha != 0 {
+                    let at = ((y0 + y) * picture_width + x0 + x) as usize;
+                    pixels[at] = [255, 255, 255, alpha];
+                }
+            }
+        }
+    }
+    Some((picture_width, picture_height, pixels))
 }
 
 /// Shows no full-frame picture from the next present on.
@@ -801,7 +924,7 @@ fn picture(
                 pixels: rgb,
                 rgba: Some(pixels),
             };
-            let picture = if place == Place::Frame {
+            let picture = if matches!(place, Place::Frame | Place::Caption) {
                 picture
             } else {
                 squeeze(picture, squeeze_by.0, squeeze_by.1)
@@ -1237,7 +1360,7 @@ mod copy {
         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
         let draw = |panel: &Panel| {
             let (picture, inset) = match place {
-                Place::Frame => return None,
+                Place::Frame | Place::Caption => return None,
                 Place::Middle => {
                     let s = scale(panel, width, height);
                     (s > 0).then_some(())?;
@@ -1289,7 +1412,7 @@ mod copy {
             }
             // A full-frame picture is mostly transparent. Copying it would
             // replace the game image, so it is drawn only by the blend pass.
-            if place == Place::Frame {
+            if matches!(place, Place::Frame | Place::Caption) {
                 d.number = number;
                 d.blend = false;
                 d.buffer = None;
@@ -1333,6 +1456,10 @@ mod copy {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
             Place::Top => ((width - f.Width) / 2, inset),
+            Place::Caption => (
+                (width - f.Width) / 2,
+                height.saturating_sub(f.Height + inset),
+            ),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
@@ -1382,6 +1509,10 @@ mod copy {
             ),
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Top => ((width - f.Width) / 2, d.inset),
+            Place::Caption => (
+                (width - f.Width) / 2,
+                height.saturating_sub(f.Height + (height / 30).max(12)),
+            ),
         };
         super::blend::draw(
             host,
@@ -1400,7 +1531,28 @@ mod copy {
 
 #[cfg(test)]
 mod tests {
-    use super::{Band, Panel, Row, Span, Tone};
+    use super::{Band, Panel, Row, Span, Tone, caption_duration, caption_picture};
+
+    #[test]
+    fn narration_caption_fits_and_contains_translucent_pixels() {
+        let text =
+            "This is a long narration line that should wrap within the caption area. ".repeat(12);
+        let (width, height, pixels) = caption_picture(&text, 1920, 1080).unwrap();
+        assert!(width <= 1600);
+        assert!(height <= 1080 / 5);
+        assert_eq!(pixels.len(), (width * height) as usize);
+        assert!(pixels.iter().any(|pixel| pixel[3] == 220));
+        assert!(pixels.iter().any(|pixel| pixel[3] == 0 || pixel[3] == 255));
+    }
+
+    #[test]
+    fn narration_caption_duration_is_bounded() {
+        assert_eq!(caption_duration(0), std::time::Duration::from_millis(2_500));
+        assert_eq!(
+            caption_duration(usize::MAX),
+            std::time::Duration::from_millis(9_000)
+        );
+    }
 
     fn row(spans: &[(u16, &str)]) -> Row {
         Row {

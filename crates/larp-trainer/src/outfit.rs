@@ -1,4 +1,5 @@
 use crate::character::{APPLY_INVENTORY_ITEM_TO_PED, OUTFIT_TASK, RELEASE_OUTFIT};
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::mem::read;
 use crate::scriptthread::{PLAYER_PED_ID, native};
@@ -468,7 +469,7 @@ pub fn toggle_guards(g: &Game) -> String {
     }
     format!(
         "bodyguards: {n} pieces {}",
-        if bare { "off" } else { "back on" }
+        if bare { tr("off") } else { tr("back on") }
     )
 }
 
@@ -514,7 +515,7 @@ pub fn wear_near(g: &Game, kit: u32, var: u32, flags: u64) -> String {
             u64::from(t),
         ]
     });
-    format!("{} on (flags {flags})", u8::from(ok))
+    format!("{} {} (flags {flags})", u8::from(ok), tr("on"))
 }
 
 pub fn near(g: &Game, what: &str, kit: u32) -> String {
@@ -620,7 +621,7 @@ pub fn wear_at(g: &Game, e: u64, kit: u32, var: u32, flags: u64) -> String {
     }
     if flags == 0xff {
         take_off(ped, kit);
-        return "off".into();
+        return tr("off").into();
     }
     let ok = put_on(g, ped, REQUEST_OUTFIT_FOR_PED_FROM_KIT, flags, move |t| {
         vec![
@@ -632,7 +633,7 @@ pub fn wear_at(g: &Game, e: u64, kit: u32, var: u32, flags: u64) -> String {
             u64::from(t),
         ]
     });
-    format!("{} on", u8::from(ok))
+    format!("{} {}", u8::from(ok), tr("on"))
 }
 
 pub fn strip_at(g: &Game, e: u64, on: bool) -> String {

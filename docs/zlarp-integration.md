@@ -1,5 +1,21 @@
 # zlarp 整合说明
 
+## VODKA 负载旋钮 + 安全 CPU + GPU 评估（2026-12-11）
+
+对照本地 VODKA `8c65543`（v0.5.5），在 zlarp 工作树做选择性兼容，**未**整文件覆盖 GPU/shader，未提交或推送。画面安全：密度与合成视距默认 **100%**。
+
+- **负载旋钮**：接入 `crowd_density` / `traffic_density`（`larp_hle::population` + naked density detours）与合成 `draw_scale`（仅缩放未单独覆盖的 `object_detail_distance` / `grass_lod` / 反比 `small_cull_threshold`）。环境变量 `LARP_CROWD_DENSITY`、`LARP_TRAFFIC_DENSITY`、`LARP_DRAW_SCALE`；11 种语言文案已补。
+- **安全 CPU**：`pipeline/make.rs` 的 `DONE_WAITERS` 与 `wait_for_commit_headroom`（提交 + 物理 RAM）；`frame.rs` 的 `SPIN_MARGIN` 1.5 ms sleep+spin；`draw.rs` 适配 zlarp Lasts 模型的 `lasts_mask` / `dirty_mask`（非整搬 vodka Buffers/Textures 拆分）。
+- **GPU 评估**：完整 migrate/park/keep 矩阵见 [vodka-gpu-migration-matrix-2026-12-11.zh-CN.md](vodka-gpu-migration-matrix-2026-12-11.zh-CN.md)；heapfeed 分片与深 GPU 快路径本轮 park。
+
+验证：`larp-hle` population 2 项通过；GPU 定向单测（dirty_mask / spin split / compile slots）见本轮命令输出。未做实机城市 A/B。
+
+## 社区 larpcity/larp / v1.3.1-rc.4 兼容整合（2026-12-11）
+
+**完整度：未做 rc.4 全量评估。** 发布说明约 167 PR（锚定 `dd35cab6`）；先前对照 tip `13952d1` 已落后于当前 `larpcity/main`。诚实覆盖矩阵见 [rc.4 覆盖评估](community-rc4-coverage-2026-12-11.zh-CN.md)。
+
+对照本地基线 `E:\Sources\gta6\larp\larp`（`0d7bfe4`）做选择性兼容接线，未整文件覆盖本地性能与并行改动，未提交或推送。已接入：warm manifest 输入旋钮、Present 仅计 S_OK、LARP_LOG 规范化、分辨率/启动选项 env、DStorage/存档/xmem/files/xg、RPF/nv-profile/winmm；着色器 fog / bounded scalar / rounded points；本轮再补 **#1117 `3840x1200`**、**#3260 compact pixel exports**、**#3102 DualSense 95%**。仍缺 mesh/t252、legacy_mul 符号零、#5145、双摇杆 hotwire 等。细节见 [13952d1 报告](community-main-13952d1-2026-12-11.zh-CN.md) 与上引覆盖评估。
+
 ## v1.3.1-rc.3 累计功能组兼容整合（2026-12-10）
 
 本轮直接修改唯一权威本地主库 `E:\Sources\gta6\larp\zlarp`，以社区 `larpcity/larp` 的 `e142346`（v1.3.1-rc.3）为固定比较基线，继续处理上一轮遗漏的累计功能组。没有新建工作树、提交或推送。以下为**当前未提交工作树**的实现状态，不代表 zlarp 的 `79fab8a` 已包含这些功能，也不代表实机验收完成。详细取舍与验证见 [本轮报告](community-rc3-compat-2026-12-10.zh-CN.md)。

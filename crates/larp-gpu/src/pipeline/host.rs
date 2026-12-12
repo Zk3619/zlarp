@@ -435,6 +435,7 @@ pub(crate) struct TablePlan {
     pub(crate) used: Vec<larp_shader::UsedResource>,
     /// The kind the stage names entry k as (its first used-resource entry
     /// there), for k up to the highest entry it names.
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     pub(crate) named: Vec<Option<larp_shader::ResourceType>>,
     /// All statically read entries (named resources and numeric slot reads).
     /// The nonzero word indices let each bind skip holes in large tables.
@@ -709,12 +710,7 @@ impl HostPipeline {
         if compute.is_none()
             && shaders
                 .iter()
-                .any(|s| {
-                    !matches!(
-                        s.stage,
-                        "vertex" | "pixel" | "mesh" | "amplification"
-                    )
-                })
+                .any(|s| !matches!(s.stage, "vertex" | "pixel" | "mesh" | "amplification"))
         {
             return refuse(
                 "only vertex, mesh, pixel and compute stages are translated",
@@ -1503,10 +1499,7 @@ fn mesh_pipeline(
         host_blend(&g.blend, &g.targets),
     );
     let mask = Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask);
-    let raster = Sub(
-        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER,
-        g.rasterizer,
-    );
+    let raster = Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer);
     let targets = Sub(
         D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
         g.targets,
@@ -1562,10 +1555,7 @@ fn mesh_pipeline(
             stream_pipeline(device, &mut stream, name, "mesh")
         }
     } else {
-        let depth = Sub(
-            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL,
-            g.depth,
-        );
+        let depth = Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth);
         if let Some(as_shader) = as_shader {
             let mut stream = StreamAs {
                 root: root_sub,

@@ -189,25 +189,47 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &[
                     "dlss_nr",
                     "dlss_nr_preset",
-                    "dlss_nr_style",
                     "dlss_nr_passes",
                     "dlss_nr_split",
                 ],
             ),
             (
-                "look.section.dlss5_appearance",
+                "look.section.dlss5_layer1",
                 &[
+                    "dlss_nr_style",
                     "dlss_nr_intensity",
                     "dlss_nr_local_tone",
                     "dlss_nr_local_structure",
                     "dlss_nr_auto_mask",
                     "dlss_nr_skin_structure",
-                    "dlss_nr_mask_blend",
+                ],
+            ),
+            (
+                "look.section.dlss5_layer2",
+                &[
+                    "dlss_nr_l2_style",
+                    "dlss_nr_l2_intensity",
+                    "dlss_nr_l2_local_tone",
+                    "dlss_nr_l2_local_structure",
+                    "dlss_nr_l2_auto_mask",
+                    "dlss_nr_l2_skin_structure",
+                ],
+            ),
+            (
+                "look.section.dlss5_layer3",
+                &[
+                    "dlss_nr_l3_style",
+                    "dlss_nr_l3_intensity",
+                    "dlss_nr_l3_local_tone",
+                    "dlss_nr_l3_local_structure",
+                    "dlss_nr_l3_auto_mask",
+                    "dlss_nr_l3_skin_structure",
                 ],
             ),
             (
                 "look.section.dlss5_guides",
                 &[
+                    "dlss_nr_mask_blend",
                     "dlss_nr_blend",
                     "dlss_nr_mix",
                     "dlss_nr_depth",
@@ -262,8 +284,18 @@ fn untested_tab(key: &str) -> usize {
 }
 
 /// The tabs with the options there are, every option in one of them.
+fn nr_passes_shown(s: &State) -> u32 {
+    s.opts
+        .iter()
+        .find(|o| o.def.key == "dlss_nr_passes")
+        .and_then(|o| o.written())
+        .map(|v| v.round().clamp(1.0, 3.0) as u32)
+        .unwrap_or(1)
+}
+
 fn tabs(s: &State) -> Vec<Tab> {
     let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
+    let nr_passes = nr_passes_shown(s);
     let mut placed = vec![false; s.opts.len()];
     let mut tabs: Vec<Tab> = LAYOUT
         .iter()
@@ -271,9 +303,17 @@ fn tabs(s: &State) -> Vec<Tab> {
             name,
             sections: sections
                 .iter()
-                .map(|(title, keys)| Section {
-                    title,
-                    items: keys
+                .filter_map(|(title, keys)| {
+                    // Reveal layer N section only when passes ≥ N.
+                    let min_passes = match *title {
+                        "look.section.dlss5_layer2" => 2u32,
+                        "look.section.dlss5_layer3" => 3u32,
+                        _ => 1,
+                    };
+                    if nr_passes < min_passes {
+                        return None;
+                    }
+                    let items: Vec<Item> = keys
                         .iter()
                         .filter_map(|&k| {
                             if k == "*recommend" {
@@ -310,7 +350,8 @@ fn tabs(s: &State) -> Vec<Tab> {
                             placed[o] = true;
                             Some(Item::Opt(o))
                         })
-                        .collect(),
+                        .collect();
+                    (!items.is_empty()).then_some(Section { title, items })
                 })
                 .collect(),
         })

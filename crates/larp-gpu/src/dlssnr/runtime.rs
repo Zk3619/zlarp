@@ -454,6 +454,7 @@ unsafe impl Sync for DirectModule {}
 
 /// Active DLSS-NR backend (either official driver NGX or direct `openNR` compat DLL).
 pub(crate) enum Runtime {
+    /// Driver `_nvngx.dll` Feature 18 — evaluate must stay under [`crate::dlss::lock`].
     OfficialNgx,
     Direct(DirectModule),
 }
@@ -689,6 +690,16 @@ impl Runtime {
             Self::OfficialNgx => "official NGX (Feature 18)".to_owned(),
             Self::Direct(m) => format!("direct compat ({}, {})", m.build.label(), m.path.display()),
         }
+    }
+
+    /// Whether [`Self::evaluate_feature`] calls into NGX core (must hold [`crate::dlss::lock`]).
+    ///
+    /// Direct/`openNR` evaluates the NR DLL only: holding the NGX lock across that call
+    /// serialises with DLSS/RR on the title list while `late()` presents overlap → CPU hitch
+    /// independent of resolution. Parameter `Set*` still needs the NGX lock; release before
+    /// the Direct evaluate.
+    pub(crate) fn evaluate_needs_ngx_lock(&self) -> bool {
+        matches!(self, Self::OfficialNgx)
     }
 
     /// Allocates a dedicated NGX parameter map pre-populated with driver

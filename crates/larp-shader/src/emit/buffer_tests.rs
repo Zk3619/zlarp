@@ -1462,6 +1462,73 @@ mod gpu {
             }
         }
 
+        /// `v_mul_legacy_f32` gives +0 whenever a factor is ±0, whatever the sign of the
+        /// other, with every `LARP_HOST_FLOAT` bit: a plain product would give -0 for a
+        /// negative factor times +0 (or a positive one times -0).
+        #[test]
+        fn legacy_mul_of_zero_is_plus_zero_whatever_the_signs() {
+            let (p0, n0) = (0.0f32.to_bits(), (-0.0f32).to_bits());
+            let neg3 = (-3i32) as u32;
+            let finite_both = [
+                vop1(0x005, 3, 256 + 1),
+                vop1(0x005, 4, 256 + 2),
+                vop2(0x07, 0, 4, 256 + 3), // v_mul_legacy_f32 v0, v3, v4
+            ];
+            let finite_both_cases = [
+                [neg3, 0, 0, 0],
+                [3, 0, 0, 0],
+                [0, neg3, 0, 0],
+                [neg3, 2, 0, 0],
+            ];
+            let finite_both_want = [p0, p0, p0, (-6.0f32).to_bits()];
+            let finite_one = [
+                vop1(0x005, 3, 256 + 1),
+                vop2(0x07, 0, 2, 256 + 3), // v_mul_legacy_f32 v0, v3, v2
+            ];
+            let finite_one_cases = [
+                [neg3, p0, 0, 0],
+                [5, n0, 0, 0],
+                [neg3, n0, 0, 0],
+                [0, f32::NEG_INFINITY.to_bits(), 0, 0],
+                [5, 3.0f32.to_bits(), 0, 0],
+            ];
+            let finite_one_want = [p0, p0, p0, p0, 15.0f32.to_bits()];
+            let constant = [vop2(0x07, 0, 2, 245)]; // v_mul_legacy_f32 v0, -2.0, v2
+            let constant_cases = [[0, p0, 0, 0], [0, n0, 0, 0], [0, 3.0f32.to_bits(), 0, 0]];
+            let constant_want = [p0, p0, (-6.0f32).to_bits()];
+            for bits in [0, 2, 7] {
+                for (what, body, cases, want) in [
+                    (
+                        "finite * finite",
+                        &finite_both[..],
+                        &finite_both_cases[..],
+                        &finite_both_want[..],
+                    ),
+                    (
+                        "finite * any",
+                        &finite_one[..],
+                        &finite_one_cases[..],
+                        &finite_one_want[..],
+                    ),
+                    (
+                        "-2.0 * any",
+                        &constant[..],
+                        &constant_cases[..],
+                        &constant_want[..],
+                    ),
+                ] {
+                    for (backend, got) in eval_shader(bits, body, cases) {
+                        for ((case, &g), &w) in cases.iter().zip(&got).zip(want) {
+                            assert_eq!(
+                                g, w,
+                                "{backend} LARP_HOST_FLOAT={bits} {what} {case:x?}: got {g:#010x}, want {w:#010x}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         #[test]
         fn med3_bit2_matches_baseline_for_all_permutations_and_edge_cases() {
             let single_cases: Vec<[u32; 4]> = EDGE_F32.iter().map(|&a| [a, 0, 0, 0]).collect();

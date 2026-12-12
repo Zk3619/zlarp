@@ -198,6 +198,12 @@ pub(crate) fn presented_many(count: u64) {
     PRESENTS.fetch_add(count, Ordering::Relaxed);
 }
 
+/// The presents counted so far.
+#[cfg(test)]
+pub(crate) fn presents() -> u64 {
+    PRESENTS.load(Ordering::Relaxed)
+}
+
 /// The frame line's figures of its last second, as f32 bits (NaN before
 /// the first): the card's busy share in percent (NaN too while it is not
 /// known), and the megabytes of title memory a frame copied.
