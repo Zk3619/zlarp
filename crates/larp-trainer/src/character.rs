@@ -78,6 +78,7 @@ fn release_bond() {
 }
 
 pub fn pick_bond(k: usize) -> String {
+    crate::progress::release_relation();
     crate::scriptthread::call(move || {
         let was = BOND.swap(k, Ordering::Relaxed);
         if k != 0 && was == 0 {
@@ -181,6 +182,7 @@ pub fn pick_temper(k: usize) -> String {
 }
 
 pub fn pick_temper_for(c: usize, k: usize) -> String {
+    crate::progress::release_profile(c);
     let c = c.min(1);
     crate::scriptthread::call(move || {
         let ch = u64::from(LEADS[c]);

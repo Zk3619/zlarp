@@ -164,12 +164,25 @@ enum Place {
     Frame = 3,
     /// Speech text over the bottom of the game image.
     Caption = 4,
+    /// Landmark matched game dialogue, kept separate from narration: the
+    /// lower subtitle band.
+    Subtitle = 5,
+    /// The upper subtitle band (police traffic by default).
+    SubtitleTop = 6,
+    /// A vertically centred lyric list against the left edge.
+    LyricsLeft = 7,
+    /// A vertically centred lyric list against the right edge.
+    LyricsRight = 8,
 }
 
 /// Frame first, then captions, so menus and diagnostics stay readable.
-const PLACES: [Place; 5] = [
+const PLACES: [Place; 9] = [
     Place::Frame,
     Place::Caption,
+    Place::Subtitle,
+    Place::SubtitleTop,
+    Place::LyricsLeft,
+    Place::LyricsRight,
     Place::Middle,
     Place::Corner,
     Place::Top,
@@ -195,12 +208,12 @@ enum Content {
     Painted(Painter),
 }
 
-static SLOTS: [Slot; 5] = [const {
+static SLOTS: [Slot; 9] = [const {
     Slot {
         shown: AtomicBool::new(false),
         panel: Mutex::new(None),
     }
-}; 5];
+}; 9];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -231,6 +244,34 @@ fn take_away(place: Place) {
     );
 }
 
+/// Where the classic middle panel's rows landed in the framebuffer. The host
+/// uses this to hit-test mouse messages against the drawn F10 panel; it is a
+/// snapshot of the last painting, refreshed whenever the panel or the output
+/// changes and cleared when the middle panel goes away.
+#[derive(Clone, Debug, Default)]
+pub struct MiddleGeometry {
+    /// Back-buffer size the rectangles are measured in.
+    pub frame: (u32, u32),
+    /// The panel's `(left, top, right, bottom)` in framebuffer pixels.
+    pub rect: (i32, i32, i32, i32),
+    /// Each drawn row's `(top, bottom)`, in the panel's row order.
+    pub rows: Vec<(i32, i32)>,
+}
+
+static MIDDLE_GEOMETRY: Mutex<Option<MiddleGeometry>> = Mutex::new(None);
+
+/// The last painted classic middle panel's geometry, if one is showing.
+pub fn middle_geometry() -> Option<MiddleGeometry> {
+    MIDDLE_GEOMETRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn set_middle_geometry(geometry: Option<MiddleGeometry>) {
+    *MIDDLE_GEOMETRY.lock().unwrap_or_else(|e| e.into_inner()) = geometry;
+}
+
 /// Shows `panel` in the middle from the next present on, in place of the
 /// one shown there.
 pub fn show(panel: Panel) {
@@ -241,6 +282,8 @@ pub fn show(panel: Panel) {
 /// paints for the output (called again on each show and output change).
 pub fn show_painted(painter: Painter) {
     put_content(Place::Middle, Content::Painted(painter));
+    // A painted panel supplies its own hit geometry (the new settings look).
+    set_middle_geometry(None);
 }
 
 /// Shows a full-frame picture under the menus, blended by each pixel's alpha.
@@ -267,6 +310,427 @@ pub fn show_narration_caption(text: impl Into<String>) {
         std::thread::sleep(duration);
         hide_caption_if(number);
     });
+}
+
+/// Sets the active localization subtitle independently of game narration.
+/// The caller updates this only when the active cue changes.
+pub fn set_game_subtitle(text: Option<String>) {
+    match text.filter(|text| !text.trim().is_empty()) {
+        Some(text) => {
+            set_game_subtitle_zone(SubtitleZone::Bottom, vec![SubtitleBlock::plain(text)]);
+        }
+        None => clear_game_subtitle_zone(SubtitleZone::Bottom),
+    }
+}
+
+/// Which single line a cue shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleText {
+    /// The translation the resource pack was opened with.
+    Translation,
+    /// The untranslated original.
+    Original,
+}
+
+/// Where a subtitle band or lyric list is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SubtitleZone {
+    #[default]
+    Bottom,
+    Top,
+    LyricsLeft,
+    LyricsRight,
+}
+
+/// Text alignment inside a band.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// How song lyrics are presented. The list is a side band; the duo and
+/// single forms occupy one of the two horizontal subtitle bands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LyricsStyle {
+    Scroll,
+    DuoSplit,
+    DuoCenter,
+    Single,
+}
+
+/// Veyra's source-label palette. A speaker label takes one of these, so the
+/// colour of a "路人A：" or "电台：" prefix is the one the game subtitles
+/// already use in Veyra.
+pub mod speaker_color {
+    pub const PASSERBY: [u8; 3] = [0xF7, 0xE6, 0xA5];
+    pub const RADIO: [u8; 3] = [0xF3, 0x8D, 0xBD];
+    pub const MUSIC: [u8; 3] = [0xC6, 0xA7, 0xEB];
+    pub const DISPATCHER: [u8; 3] = [0xE9, 0xE0, 0xC6];
+    pub const OFFICER: [u8; 3] = [0x91, 0xB6, 0xDF];
+    pub const SWAT: [u8; 3] = [0xAF, 0xC4, 0x9B];
+    pub const AIR: [u8; 3] = [0x7F, 0xC7, 0xD0];
+    pub const AIR_UNIT: [u8; 3] = [0x96, 0xCE, 0xDB];
+    /// The order a randomly labelled passer-by picks from.
+    pub const PASSERBY_PALETTE: [[u8; 3]; 8] = [
+        PASSERBY,
+        RADIO,
+        OFFICER,
+        DISPATCHER,
+        AIR,
+        SWAT,
+        AIR_UNIT,
+        MUSIC,
+    ];
+}
+
+/// One bit per speaker category whose label may be drawn.
+pub const SPEAKER_PASSERBY: u16 = 1 << 0;
+pub const SPEAKER_POLICE: u16 = 1 << 1;
+pub const SPEAKER_SWAT: u16 = 1 << 2;
+pub const SPEAKER_AIR: u16 = 1 << 3;
+pub const SPEAKER_RADIO: u16 = 1 << 4;
+pub const SPEAKER_MUSIC: u16 = 1 << 5;
+pub const SPEAKER_ALL: u16 = (1 << 6) - 1;
+
+/// How game subtitles are drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameSubtitleLook {
+    /// Which line a cue shows on its own.
+    pub single: SubtitleText,
+    /// Show the untranslated original below that line too.
+    pub bilingual: bool,
+    /// A dark plate behind the lines; off draws the text alone.
+    pub background: bool,
+    /// The plate's opacity, 0 to 1.
+    pub background_opacity: f32,
+    /// Categories that get a coloured speaker label.
+    pub speakers: u16,
+    /// Draw the upper subtitle band at all.
+    pub top_zone: bool,
+    /// The upper band carries police traffic only.
+    pub top_police_only: bool,
+    /// Band margins, as fractions of screen height (sides: screen width).
+    pub top_margin: f32,
+    pub bottom_margin: f32,
+    /// Band heights, as fractions of screen height.
+    pub top_height: f32,
+    pub bottom_height: f32,
+    /// A side lyric list: its edge, or off.
+    pub lyrics_side: Option<SubtitleZone>,
+    pub lyrics_style: LyricsStyle,
+    pub lyrics_align: TextAlign,
+    /// Which horizontal band the duo/single lyric forms use.
+    pub lyrics_fixed: SubtitleZone,
+    /// Fill the current lyric line as its cue plays.
+    pub karaoke: bool,
+}
+
+impl Default for GameSubtitleLook {
+    fn default() -> Self {
+        Self {
+            single: SubtitleText::Translation,
+            bilingual: false,
+            background: true,
+            // The plate the subtitles have always used: 220 of 255.
+            background_opacity: 220.0 / 255.0,
+            speakers: SPEAKER_ALL,
+            top_zone: false,
+            top_police_only: true,
+            top_margin: 0.04,
+            bottom_margin: 0.04,
+            top_height: 0.18,
+            bottom_height: 0.18,
+            lyrics_side: None,
+            lyrics_style: LyricsStyle::Scroll,
+            lyrics_align: TextAlign::Center,
+            lyrics_fixed: SubtitleZone::Bottom,
+            karaoke: true,
+        }
+    }
+}
+
+static SUBTITLE_LOOK: Mutex<GameSubtitleLook> = Mutex::new(GameSubtitleLook {
+    single: SubtitleText::Translation,
+    bilingual: false,
+    background: true,
+    background_opacity: 220.0 / 255.0,
+    speakers: SPEAKER_ALL,
+    top_zone: false,
+    top_police_only: true,
+    top_margin: 0.04,
+    bottom_margin: 0.04,
+    top_height: 0.18,
+    bottom_height: 0.18,
+    lyrics_side: None,
+    lyrics_style: LyricsStyle::Scroll,
+    lyrics_align: TextAlign::Center,
+    lyrics_fixed: SubtitleZone::Bottom,
+    karaoke: true,
+});
+
+/// One coloured run of a subtitle line. A speaker label is its own run so
+/// it keeps Veyra's label colour while the line stays white.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SubtitleSpan {
+    pub text: String,
+    /// RGB of the run; white by default when left at zero.
+    pub color: [u8; 3],
+}
+
+impl SubtitleSpan {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            color: [255, 255, 255],
+        }
+    }
+}
+
+/// One line of a subtitle band. `scale` grows the current lyric line, and
+/// `progress` (0 to 1, negative for no fill) drives the karaoke sweep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubtitleBlock {
+    pub spans: Vec<SubtitleSpan>,
+    pub align: Option<TextAlign>,
+    pub scale: f32,
+    pub progress: f32,
+}
+
+impl Default for SubtitleBlock {
+    fn default() -> Self {
+        Self {
+            spans: Vec::new(),
+            align: None,
+            scale: 1.0,
+            progress: -1.0,
+        }
+    }
+}
+
+impl SubtitleBlock {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            spans: vec![SubtitleSpan::plain(text)],
+            ..Self::default()
+        }
+    }
+}
+
+/// The last content of each band, so an F10 look change repaints what is up
+/// instead of waiting for the next cue.
+static LAST_ZONES: Mutex<[Vec<SubtitleBlock>; 4]> =
+    Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
+
+fn zone_index(zone: SubtitleZone) -> usize {
+    match zone {
+        SubtitleZone::Bottom => 0,
+        SubtitleZone::Top => 1,
+        SubtitleZone::LyricsLeft => 2,
+        SubtitleZone::LyricsRight => 3,
+    }
+}
+
+fn zone_place(zone: SubtitleZone) -> Place {
+    match zone {
+        SubtitleZone::Bottom => Place::Subtitle,
+        SubtitleZone::Top => Place::SubtitleTop,
+        SubtitleZone::LyricsLeft => Place::LyricsLeft,
+        SubtitleZone::LyricsRight => Place::LyricsRight,
+    }
+}
+
+/// How game subtitles are drawn now.
+pub fn game_subtitle_look() -> GameSubtitleLook {
+    *SUBTITLE_LOOK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+/// Changes how game subtitles are drawn and repaints what is showing.
+pub fn set_game_subtitle_look(look: GameSubtitleLook) {
+    let look = GameSubtitleLook {
+        background_opacity: if look.background_opacity.is_finite() {
+            look.background_opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        },
+        top_margin: look.top_margin.clamp(0.0, 0.2),
+        bottom_margin: look.bottom_margin.clamp(0.0, 0.2),
+        top_height: look.top_height.clamp(0.05, 0.35),
+        bottom_height: look.bottom_height.clamp(0.05, 0.35),
+        ..look
+    };
+    let mut held = SUBTITLE_LOOK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if *held == look {
+        return;
+    }
+    *held = look;
+    drop(held);
+    let zones = LAST_ZONES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    for (index, blocks) in zones.iter().enumerate() {
+        let zone = match index {
+            0 => SubtitleZone::Bottom,
+            1 => SubtitleZone::Top,
+            2 => SubtitleZone::LyricsLeft,
+            _ => SubtitleZone::LyricsRight,
+        };
+        repaint_zone(zone, blocks);
+    }
+}
+
+/// Draws `blocks` into `zone`. An empty list clears the band.
+pub fn set_game_subtitle_zone(zone: SubtitleZone, blocks: Vec<SubtitleBlock>) {
+    {
+        let mut held = LAST_ZONES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        held[zone_index(zone)] = blocks.clone();
+    }
+    repaint_zone(zone, &blocks);
+}
+
+/// Clears one band without touching the others.
+pub fn clear_game_subtitle_zone(zone: SubtitleZone) {
+    set_game_subtitle_zone(zone, Vec::new());
+}
+
+fn repaint_zone(zone: SubtitleZone, blocks: &[SubtitleBlock]) {
+    if blocks.is_empty() {
+        take_away(zone_place(zone));
+        return;
+    }
+    let blocks = blocks.to_vec();
+    let painter: Painter = std::sync::Arc::new(move |width, height| {
+        blocks_picture(&blocks, width, height, zone)
+    });
+    put_content(zone_place(zone), Content::Painted(painter));
+}
+
+/// Which single line a cue shows.
+pub fn set_game_subtitle_single(single: SubtitleText) {
+    set_game_subtitle_look(GameSubtitleLook {
+        single,
+        ..game_subtitle_look()
+    });
+}
+
+/// Whether the untranslated original is shown above the chosen line.
+pub fn set_game_subtitle_bilingual(on: bool) {
+    set_game_subtitle_look(GameSubtitleLook {
+        bilingual: on,
+        ..game_subtitle_look()
+    });
+}
+
+/// Whether a dark plate is drawn behind game subtitles.
+pub fn set_game_subtitle_background(on: bool) {
+    set_game_subtitle_look(GameSubtitleLook {
+        background: on,
+        ..game_subtitle_look()
+    });
+}
+
+/// The plate's opacity, 0 to 1.
+pub fn set_game_subtitle_background_opacity(opacity: f32) {
+    set_game_subtitle_look(GameSubtitleLook {
+        background_opacity: opacity,
+        ..game_subtitle_look()
+    });
+}
+
+/// Enables or disables one speaker-label category.
+pub fn set_game_subtitle_speaker(category: u16, on: bool) {
+    let mut speakers = game_subtitle_look().speakers;
+    if on {
+        speakers |= category;
+    } else {
+        speakers &= !category;
+    }
+    set_game_subtitle_look(GameSubtitleLook {
+        speakers,
+        ..game_subtitle_look()
+    });
+}
+
+/// Whether the upper subtitle band is drawn.
+pub fn set_game_subtitle_top_zone(on: bool) {
+    set_game_subtitle_look(GameSubtitleLook {
+        top_zone: on,
+        ..game_subtitle_look()
+    });
+    if !on {
+        clear_game_subtitle_zone(SubtitleZone::Top);
+    }
+}
+
+/// Whether the upper band filters to police traffic only.
+pub fn set_game_subtitle_top_police_only(on: bool) {
+    set_game_subtitle_look(GameSubtitleLook {
+        top_police_only: on,
+        ..game_subtitle_look()
+    });
+}
+
+/// Sets all four band margins and heights at once, already clamped so the
+/// two horizontal bands cannot overlap and the middle of the screen stays
+/// clear: at least 28% of the height between them.
+pub fn set_game_subtitle_geometry(
+    top_margin: f32,
+    bottom_margin: f32,
+    top_height: f32,
+    bottom_height: f32,
+) {
+    set_game_subtitle_look(GameSubtitleLook {
+        top_margin,
+        bottom_margin,
+        top_height,
+        bottom_height,
+        ..game_subtitle_look()
+    });
+}
+
+/// Effective height of a band in pixels, with the overlap guard applied.
+/// The upper and lower bands together may use at most 64% of the height,
+/// leaving at least 28% of the picture clear between them.
+pub fn subtitle_band_height(zone: SubtitleZone, screen_height: u32) -> u32 {
+    let look = game_subtitle_look();
+    let total = screen_height as f32;
+    let wanted_top = (look.top_height * total).round().max(1.0);
+    let wanted_bottom = (look.bottom_height * total).round().max(1.0);
+    let room = (total - (look.top_margin + look.bottom_margin) * total - total * 0.28).max(0.0);
+    let scale = if wanted_top + wanted_bottom > room {
+        room / (wanted_top + wanted_bottom)
+    } else {
+        1.0
+    };
+    let height = match zone {
+        SubtitleZone::Top => wanted_top * scale,
+        SubtitleZone::Bottom => wanted_bottom * scale,
+        SubtitleZone::LyricsLeft | SubtitleZone::LyricsRight => {
+            (total * 0.45).min(total * 0.5)
+        }
+    };
+    height.round().max(1.0) as u32
+}
+
+/// Side offset of a band in pixels.
+pub fn subtitle_band_inset(zone: SubtitleZone, screen_width: u32, screen_height: u32) -> u32 {
+    let look = game_subtitle_look();
+    let (inset, of) = match zone {
+        SubtitleZone::Top | SubtitleZone::Bottom => (
+            look.top_margin.max(look.bottom_margin),
+            screen_height,
+        ),
+        SubtitleZone::LyricsLeft | SubtitleZone::LyricsRight => (0.02, screen_width),
+    };
+    (inset * of as f32).round() as u32
 }
 
 fn caption_duration(characters: usize) -> Duration {
@@ -296,36 +760,28 @@ fn caption_picture(text: &str, width: u32, height: u32) -> Option<(u32, u32, Vec
     let padding_y = (font_px * 0.35).ceil() as u32;
     let max_width = (width * 9 / 10).min(1_600);
     let text_width = max_width.saturating_sub(padding_x * 2).max(1);
-    let max_lines = ((height / 5) / line_height).clamp(1, 4) as usize;
+    // A cue is usually one line of source and one of translation; both may wrap,
+    // so keep room for the pair before falling back to an ellipsis.
+    let max_lines = ((height / 5) / line_height).clamp(1, 6) as usize;
 
     let mut lines = Vec::new();
-    let mut line = String::new();
     let mut truncated = false;
-    for character in text.chars() {
-        if character == '\n' {
-            lines.push(std::mem::take(&mut line));
-            if lines.len() == max_lines {
-                truncated = true;
-                break;
-            }
-            continue;
+    for paragraph in text.split('\n') {
+        if lines.len() >= max_lines {
+            truncated = true;
+            break;
         }
-        line.push(character);
-        if line_coverage(&line, font_px).0 > text_width && line.chars().count() > 1 {
-            let last = line.pop().unwrap_or(character);
-            lines.push(line.trim_end().to_owned());
-            if lines.len() == max_lines {
-                truncated = true;
-                break;
-            }
-            line.clear();
-            if !last.is_whitespace() {
-                line.push(last);
-            }
+        wrap_paragraph(
+            paragraph,
+            font_px,
+            text_width,
+            max_lines - lines.len(),
+            &mut lines,
+            &mut truncated,
+        );
+        if truncated {
+            break;
         }
-    }
-    if !truncated && !line.is_empty() {
-        lines.push(line);
     }
     if lines.is_empty() {
         return None;
@@ -347,21 +803,318 @@ fn caption_picture(text: &str, width: u32, height: u32) -> Option<(u32, u32, Vec
         return None;
     }
 
-    let mut pixels = vec![[9, 13, 19, 220]; (picture_width * picture_height) as usize];
+    let look = game_subtitle_look();
+    let plate = if look.background {
+        (look.background_opacity.clamp(0.0, 1.0) * 255.0).round() as u8
+    } else {
+        0
+    };
+    let mut pixels = vec![[9, 13, 19, plate]; (picture_width * picture_height) as usize];
     for (index, (mask_width, mask_height, coverage)) in masks.iter().enumerate() {
         let x0 = (picture_width.saturating_sub(*mask_width)) / 2;
         let y0 = padding_y + index as u32 * line_height;
         for y in 0..*mask_height {
+            let row = y0 + y;
+            if row >= picture_height {
+                break;
+            }
             for x in 0..*mask_width {
+                let column = x0 + x;
+                if column >= picture_width {
+                    break;
+                }
                 let alpha = coverage[(y * mask_width + x) as usize];
                 if alpha != 0 {
-                    let at = ((y0 + y) * picture_width + x0 + x) as usize;
+                    let at = (row * picture_width + column) as usize;
                     pixels[at] = [255, 255, 255, alpha];
                 }
             }
         }
     }
     Some((picture_width, picture_height, pixels))
+}
+
+/// Paints one band's blocks: coloured speaker runs, per-line alignment and
+/// scale, and an optional karaoke sweep on the current lyric line.
+fn blocks_picture(
+    blocks: &[SubtitleBlock],
+    width: u32,
+    height: u32,
+    zone: SubtitleZone,
+) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+    if width < 160 || height < 120 || blocks.is_empty() {
+        return None;
+    }
+    let look = game_subtitle_look();
+    let side = matches!(zone, SubtitleZone::LyricsLeft | SubtitleZone::LyricsRight);
+    let inset = subtitle_band_inset(zone, width, height);
+    let band_h = subtitle_band_height(zone, height);
+    let band_w = if side {
+        (width * 24 / 100).min(width.saturating_sub(inset * 2)).max(96)
+    } else {
+        (width * 88 / 100).min(width)
+    };
+    let base_font = (if side {
+        height as f32 / 42.0
+    } else {
+        band_h as f32 / 5.0
+    })
+    .clamp(15.0, 40.0);
+    let padding_x = (base_font * 0.6).ceil() as u32;
+    let padding_y = (base_font * 0.28).ceil() as u32;
+
+    // Break spans at newlines so bilingual cues and old callers still work.
+    let mut rows: Vec<(Vec<(u32, u32, Vec<u8>, [u8; 3])>, f32, TextAlign)> = Vec::new();
+    for block in blocks {
+        let mut lines: Vec<Vec<SubtitleSpan>> = vec![Vec::new()];
+        for span in &block.spans {
+            for (index, part) in span.text.split('\n').enumerate() {
+                if index > 0 {
+                    lines.push(Vec::new());
+                }
+                if !part.is_empty() {
+                    lines
+                        .last_mut()
+                        .expect("a line")
+                        .push(SubtitleSpan {
+                            text: part.to_owned(),
+                            color: span.color,
+                        });
+                }
+            }
+        }
+        let font = (base_font * block.scale.clamp(0.6, 1.8)).clamp(12.0, 60.0);
+        let align = if side {
+            block.align.unwrap_or(look.lyrics_align)
+        } else {
+            block.align.unwrap_or(TextAlign::Center)
+        };
+        let sweeping = look.karaoke && (0.0..1.0).contains(&block.progress);
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            let mut pieces = Vec::new();
+            if sweeping {
+                // Per-character masks give an even sweep across CJK and Latin.
+                let mut chars = Vec::new();
+                for span in &line {
+                    for c in span.text.chars() {
+                        let (w, h, mask) = line_coverage(&c.to_string(), font);
+                        chars.push((w, h, mask, span.color));
+                    }
+                }
+                let total: u32 = chars.iter().map(|c| c.0).sum();
+                let cut = (total as f32 * block.progress).round() as u32;
+                let mut at = 0u32;
+                for (w, h, mask, color) in chars {
+                    let painted = if at + w / 2 < cut {
+                        speaker_color::PASSERBY
+                    } else if color == [0, 0, 0] {
+                        [255, 255, 255]
+                    } else {
+                        color
+                    };
+                    pieces.push((w, h, mask, painted));
+                    at += w;
+                }
+            } else {
+                for span in &line {
+                    let (w, h, mask) = line_coverage(&span.text, font);
+                    let color = if span.color == [0, 0, 0] {
+                        [255, 255, 255]
+                    } else {
+                        span.color
+                    };
+                    pieces.push((w, h, mask, color));
+                }
+            }
+            if !pieces.is_empty() {
+                rows.push((pieces, font, align));
+            }
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+
+    let line_height = (base_font * 1.32).ceil() as u32;
+    let max_rows = (band_h / line_height.max(1)).clamp(1, 10) as usize;
+    let truncated = rows.len() > max_rows;
+    rows.truncate(max_rows);
+    if truncated && !rows.is_empty() {
+        let font = rows.last().expect("a row").1;
+        let (w, h, mask) = line_coverage("…", font);
+        *rows.last_mut().expect("a row") =
+            (vec![(w, h, mask, [255, 255, 255])], font, TextAlign::Center);
+    }
+    let cell_width = rows
+        .iter()
+        .map(|(pieces, _, _)| pieces.iter().map(|p| p.0).sum::<u32>())
+        .max()
+        .unwrap_or(0);
+
+    let picture_width = if side {
+        band_w
+    } else {
+        (cell_width + padding_x * 2).min(band_w).max(1)
+    };
+    let picture_height = (rows.len() as u32 * line_height + padding_y * 2).min(band_h);
+    if picture_height == 0 {
+        return None;
+    }
+
+    let plate = if look.background {
+        (look.background_opacity.clamp(0.0, 1.0) * 255.0).round() as u8
+    } else {
+        0
+    };
+    let mut pixels = vec![[9, 13, 19, plate]; (picture_width * picture_height) as usize];
+    for (index, (pieces, _, align)) in rows.iter().enumerate() {
+        let width: u32 = pieces.iter().map(|p| p.0).sum();
+        let x0 = match align {
+            TextAlign::Left => 0,
+            TextAlign::Center => picture_width.saturating_sub(width) / 2,
+            TextAlign::Right => picture_width.saturating_sub(width),
+        };
+        let mut x = x0;
+        let row_top = padding_y + index as u32 * line_height;
+        for (piece_width, piece_height, mask, color) in pieces {
+            for y in 0..*piece_height {
+                let row = row_top + y;
+                if row >= picture_height {
+                    break;
+                }
+                for col in 0..*piece_width {
+                    let at_x = x + col;
+                    if at_x >= picture_width {
+                        break;
+                    }
+                    let alpha = mask[(y * piece_width + col) as usize];
+                    if alpha != 0 {
+                        pixels[(row * picture_width + at_x) as usize] =
+                            [color[0], color[1], color[2], alpha];
+                    }
+                }
+            }
+            x = x.saturating_add(*piece_width);
+        }
+    }
+    Some((picture_width, picture_height, pixels))
+}
+
+/// Appends `paragraph` broken to fit `width`, into at most `room` lines. Latin
+/// text breaks between words; CJK breaks between characters but never before
+/// closing punctuation. Sets `truncated` when the paragraph does not fit.
+fn wrap_paragraph(
+    paragraph: &str,
+    font_px: f32,
+    width: u32,
+    room: usize,
+    out: &mut Vec<String>,
+    truncated: &mut bool,
+) {
+    let paragraph = paragraph.trim_end();
+    if paragraph.trim().is_empty() {
+        out.push(String::new());
+        return;
+    }
+    if room == 0 {
+        *truncated = true;
+        return;
+    }
+    let characters = paragraph.chars().collect::<Vec<_>>();
+    let fits = |text: &str| line_coverage(text, font_px).0 <= width;
+    if fits(paragraph) {
+        out.push(paragraph.to_owned());
+        return;
+    }
+    let mut start = 0usize;
+    let mut used = 0usize;
+    while start < characters.len() {
+        if used >= room {
+            *truncated = true;
+            return;
+        }
+        // Largest prefix of the remainder that still fits.
+        let mut low = start + 1;
+        let mut high = characters.len();
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            let candidate = characters[start..middle].iter().collect::<String>();
+            if fits(&candidate) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        let mut end = low;
+        if end < characters.len() {
+            // Prefer the last space inside the line so words are not split.
+            if let Some(space) = characters[start..end]
+                .iter()
+                .rposition(|character| character.is_whitespace())
+            {
+                if space > 0 {
+                    end = start + space + 1;
+                }
+            } else if let Some(space) = characters[end..]
+                .iter()
+                .position(|character| character.is_whitespace())
+            {
+                // Let a single long word finish when it only overhangs a little.
+                let candidate = characters[start..end + space + 1].iter().collect::<String>();
+                if line_coverage(&candidate, font_px).0 <= width + width / 16 {
+                    end += space + 1;
+                }
+            }
+            // Never leave closing punctuation alone at the start of the next line.
+            while end > start + 1 && starts_with_closing(&characters[end]) {
+                end -= 1;
+            }
+        }
+        let line = characters[start..end]
+            .iter()
+            .collect::<String>()
+            .trim_end()
+            .to_owned();
+        if !line.is_empty() {
+            out.push(line);
+            used += 1;
+        }
+        start = end;
+        while start < characters.len() && characters[start].is_whitespace() {
+            start += 1;
+        }
+    }
+}
+
+/// Punctuation that must not open a line.
+fn starts_with_closing(character: &char) -> bool {
+    matches!(
+        character,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '？'
+            | '！'
+            | '）'
+            | '】'
+            | '》'
+            | '」'
+            | '』'
+            | '…'
+            | '·'
+            | ','
+            | '.'
+            | ';'
+            | ':'
+            | '?'
+            | '!'
+            | ')'
+            | ']'
+    )
 }
 
 /// Shows no full-frame picture from the next present on.
@@ -439,6 +1192,7 @@ pub fn glyph_coverage(c: char, height: u32) -> (u32, u32, Vec<u8>) {
 /// Shows no panel in the middle from the next present on.
 pub fn hide() {
     take_away(Place::Middle);
+    set_middle_geometry(None);
 }
 
 /// Shows in the corner, from the next present on, the picture `painter` paints.
@@ -602,6 +1356,48 @@ fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
         s -= 1;
     }
     s
+}
+
+/// Where the middle panel's rows sit in the framebuffer, after the panel's
+/// own scale and the squeeze that cancels a non-16:9 window's stretch. The
+/// maths mirrors `raster` and `squeeze` so the recorded boxes match the pixels
+/// the present actually copies.
+fn report_middle(
+    panel: &Panel,
+    s: u32,
+    sq: (u32, u32),
+    picture: &Picture,
+    frame: (u32, u32),
+) {
+    let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
+    let squeezed = |v: u32, f: f32| {
+        ((v as f32 * f).round() as usize)
+            .clamp(1, v.max(1) as usize) as u32
+    };
+    let (w, h) = (squeezed(picture.width, fx), squeezed(picture.height, fy));
+    if frame.0 < w || frame.1 < h {
+        set_middle_geometry(None);
+        return;
+    }
+    let (ox, oy) = (((frame.0 - w) / 2) as i32, ((frame.1 - h) / 2) as i32);
+    let look = Look::menu(s);
+    let mut y = top(panel, &look);
+    let rows = panel
+        .rows
+        .iter()
+        .map(|row| {
+            let rh = row_height(&row.band, &look);
+            let y0 = oy + (((look.px(y) as f32) * fy).round() as i32).min(h as i32);
+            y += rh;
+            let y1 = oy + (((look.px(y) as f32) * fy).round() as i32).min(h as i32);
+            (y0, y1)
+        })
+        .collect();
+    set_middle_geometry(Some(MiddleGeometry {
+        frame,
+        rect: (ox, oy, ox + w as i32, oy + h as i32),
+        rows,
+    }));
 }
 
 /// A panel drawn: `width` x `height` pixels, RGB, rows top to bottom.
@@ -924,7 +1720,7 @@ fn picture(
                 pixels: rgb,
                 rgba: Some(pixels),
             };
-            let picture = if matches!(place, Place::Frame | Place::Caption) {
+            let picture = if matches!(place, Place::Frame | Place::Caption | Place::Subtitle | Place::SubtitleTop | Place::LyricsLeft | Place::LyricsRight) {
                 picture
             } else {
                 squeeze(picture, squeeze_by.0, squeeze_by.1)
@@ -1025,6 +1821,14 @@ fn squeeze_of(width: u32, height: u32) -> (u32, u32) {
         ),
         _ => (4096, 4096),
     }
+}
+
+/// How a picture painted at `frame`'s size is scaled into the back buffer so
+/// the window's stretch cannot distort it. A painted overlay uses this to
+/// report mouse hit boxes in framebuffer pixels.
+pub fn frame_squeeze(frame: (u32, u32)) -> (f32, f32) {
+    let (x, y) = squeeze_of(frame.0, frame.1);
+    (x as f32 / 4096.0, y as f32 / 4096.0)
 }
 
 pub(crate) use copy::record;
@@ -1253,8 +2057,8 @@ mod copy {
     use windows::Win32::Graphics::Dxgi::Common::*;
 
     use super::{
-        Look, PLACES, Panel, Place, SLOTS, Texel, encode, picture, raster, scale, size, squeeze,
-        squeeze_of,
+        Look, PLACES, Panel, Place, SLOTS, Texel, encode, game_subtitle_look, picture, raster,
+        report_middle, scale, size, squeeze, squeeze_of,
     };
 
     /// A place's drawn panel: an upload buffer laid out as a texture of the
@@ -1292,7 +2096,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
+    static DRAWN: [Mutex<Option<Drawn>>; 6] = [const { Mutex::new(None) }; 6];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -1360,11 +2164,13 @@ mod copy {
         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
         let draw = |panel: &Panel| {
             let (picture, inset) = match place {
-                Place::Frame | Place::Caption => return None,
+                Place::Frame | Place::Caption | Place::Subtitle | Place::SubtitleTop | Place::LyricsLeft | Place::LyricsRight => return None,
                 Place::Middle => {
                     let s = scale(panel, width, height);
                     (s > 0).then_some(())?;
-                    (raster(panel, Look::menu(s)), 0)
+                    let picture = raster(panel, Look::menu(s));
+                    report_middle(panel, s, sq, &picture, (width, height));
+                    (picture, 0)
                 }
                 Place::Corner | Place::Top => {
                     let look = Look::corner(corner_scale(height));
@@ -1412,7 +2218,7 @@ mod copy {
             }
             // A full-frame picture is mostly transparent. Copying it would
             // replace the game image, so it is drawn only by the blend pass.
-            if matches!(place, Place::Frame | Place::Caption) {
+            if matches!(place, Place::Frame | Place::Caption | Place::Subtitle | Place::SubtitleTop | Place::LyricsLeft | Place::LyricsRight) {
                 d.number = number;
                 d.blend = false;
                 d.buffer = None;
@@ -1459,6 +2265,25 @@ mod copy {
             Place::Caption => (
                 (width - f.Width) / 2,
                 height.saturating_sub(f.Height + inset),
+            ),
+            Place::Subtitle => (
+                (width - f.Width) / 2,
+                height.saturating_sub(
+                    f.Height
+                        + (height as f32 * game_subtitle_look().bottom_margin).round() as u32,
+                ),
+            ),
+            Place::SubtitleTop => (
+                (width - f.Width) / 2,
+                (height as f32 * game_subtitle_look().top_margin).round() as u32,
+            ),
+            Place::LyricsLeft => (
+                (width as f32 * 0.02).round() as u32,
+                (height - f.Height) / 2,
+            ),
+            Place::LyricsRight => (
+                width.saturating_sub(f.Width + (width as f32 * 0.02).round() as u32),
+                (height - f.Height) / 2,
             ),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -1512,6 +2337,25 @@ mod copy {
             Place::Caption => (
                 (width - f.Width) / 2,
                 height.saturating_sub(f.Height + (height / 30).max(12)),
+            ),
+            Place::Subtitle => (
+                (width - f.Width) / 2,
+                height.saturating_sub(
+                    f.Height
+                        + (height as f32 * game_subtitle_look().bottom_margin).round() as u32,
+                ),
+            ),
+            Place::SubtitleTop => (
+                (width - f.Width) / 2,
+                (height as f32 * game_subtitle_look().top_margin).round() as u32,
+            ),
+            Place::LyricsLeft => (
+                (width as f32 * 0.02).round() as u32,
+                (height - f.Height) / 2,
+            ),
+            Place::LyricsRight => (
+                width.saturating_sub(f.Width + (width as f32 * 0.02).round() as u32),
+                (height - f.Height) / 2,
             ),
         };
         super::blend::draw(

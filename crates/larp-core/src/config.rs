@@ -155,6 +155,26 @@ fn env_path_value(v: &OsStr) -> Option<PathBuf> {
     }
 }
 
+/// Parses a non-negative decimal integer, saturating at `u128::MAX` so
+/// callers can clamp oversized values instead of treating them as invalid.
+/// Empty, negative, and non-decimal input returns `None`.
+pub fn parse_saturating_u128(raw: &str) -> Option<u128> {
+    let value = raw.trim().strip_prefix('+').unwrap_or(raw.trim());
+    if value.is_empty() {
+        return None;
+    }
+    let mut result = 0u128;
+    for byte in value.bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        result = result
+            .saturating_mul(10)
+            .saturating_add(u128::from(byte - b'0'));
+    }
+    Some(result)
+}
+
 /// Returns `dir` as an absolute path, creating it, after checking that it is
 /// outside the source tree: a cache folder kept elsewhere than under the
 /// cache's root.
@@ -196,6 +216,23 @@ mod tests {
 
     fn env(v: &str) -> Option<&OsStr> {
         Some(OsStr::new(v))
+    }
+
+    #[test]
+    fn saturating_decimal_parse_keeps_overflow_as_a_large_value() {
+        assert_eq!(parse_saturating_u128("0"), Some(0));
+        assert_eq!(parse_saturating_u128("  +42 "), Some(42));
+        assert_eq!(
+            parse_saturating_u128("18446744073709551616"),
+            Some(18446744073709551616)
+        );
+        let max = "340282366920938463463374607431768211455";
+        let over = "340282366920938463463374607431768211456";
+        assert_eq!(parse_saturating_u128(max), Some(u128::MAX));
+        assert_eq!(parse_saturating_u128(over), Some(u128::MAX));
+        for bad in ["", " ", "+", "-1", "1.5", "12x", "x12"] {
+            assert_eq!(parse_saturating_u128(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

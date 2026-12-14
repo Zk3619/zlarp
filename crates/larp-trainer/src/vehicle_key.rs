@@ -57,6 +57,14 @@ pub(crate) fn toggle() -> bool {
     enabled
 }
 
+/// The two calls that take the immobilizer off a car that wants its key: unlocking the doors alone left it unable to
+/// start, which is what the "needs the key" prompt is about.
+pub(crate) fn clear_immobilizer(handle: [u64; 2]) {
+    for id in [CLEAR_IMMOBILIZER_A, CLEAR_IMMOBILIZER_B] {
+        native(id, &[handle[0], handle[1], 0]);
+    }
+}
+
 pub(crate) fn tick() {
     let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
     if !ENABLED.load(Ordering::Relaxed) {

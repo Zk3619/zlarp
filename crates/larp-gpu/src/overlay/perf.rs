@@ -162,14 +162,8 @@ pub(super) fn generation() -> (u32, &'static str, bool, bool) {
         if n > 1 {
             return (n, "DLSS", false, true);
         }
-        // FG armed but last present reported 1x (menu / untagged): keep the
-        // asked multiplier so the panel does not drop FG FPS after ESC.
-        let asked = crate::dlssfg::streamline_requested_count();
-        return if asked != 0 {
-            (asked + 1, "DLSS", false, true)
-        } else {
-            (0, "", false, true)
-        };
+        // A requested multiplier is not evidence of generated frames.
+        return (0, "", false, true);
     }
     match crate::dlssfg::running() {
         Some(g) => (

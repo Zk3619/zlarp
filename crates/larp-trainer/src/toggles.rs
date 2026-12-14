@@ -111,7 +111,6 @@ pub const DEV_VIGNETTE: u32 = 16384;
 pub fn dev_off(bit: u32) -> bool {
     DEV_OFF.load(Ordering::Relaxed) & bit != 0
 }
-const GET_ENTITY_SPEED: u64 = 0x5ACC_207E_0494_5AEF;
 const SET_ENTITY_ALPHA: u64 = 0xE261_8458_F208_96D4;
 const RESET_ENTITY_ALPHA: u64 = 0xB886_2654_8BB4_610B;
 const SEE_THROUGH_ALPHA: u64 = 110;
@@ -142,7 +141,6 @@ const SET_PED_INFINITE_AMMO_CLIP: u64 = 0x4943_58BE_0455_E1F9;
 const SET_PED_CAN_RAGDOLL: u64 = 0xA95A_B1D5_4ED7_C88F;
 const SET_PLAYER_DEFENSE_TYPE_MODIFIER: u64 = 0x1AC0_32FA_6C0B_6635;
 const SET_PED_FALL_DAMAGE_SCALE: u64 = 0x904A_2993_EA9F_3327;
-const SET_SPECIAL_ABILITY_METER: u64 = 0x74C5_D2DA_F356_C98E;
 const SET_ENTITY_PROOFS: u64 = 0x9076_F447_0511_F663;
 const EXPLOSION_PROOF: u64 = 4;
 const BULLET_PROOF: u64 = 1;
@@ -158,9 +156,9 @@ const TRAFFIC_DENSITY: [u64; 3] = [
     0x48E2_4B32_73B0_167D,
 ];
 const SET_RANDOM_TRAINS: u64 = 0x817D_5675_EEA9_3911;
-const HAS_NITROUS: u64 = 0xCAC4_3A3D_F623_52DD;
-const FIT_NITROUS: u64 = 0xF8D9_720A_B963_3C40;
-const SET_NITROUS_LEVEL: u64 = 0xF860_8BD9_6BB7_A1E7;
+
+
+
 const SET_FIRE_AMMO: u64 = 0x080F_FE81_EDA3_499E;
 const ABSOLVE_PED_BY_FACTION: u64 = 0xF617_1953_0675_1EC8;
 const SET_WANTED_ACTION_INHIBITED: u64 = 0xC6E0_04E4_798B_2EC7;
@@ -176,6 +174,10 @@ const RESET_ALL_VEHICLE_DIRT: u64 = 0x64F3_F111_0638_A77E;
 const REMOVE_DECALS_FROM_VEHICLE: u64 = 0x28D1_EA2E_EAD3_4512;
 const SET_VEHICLE_STRONG: u64 = 0x3607_7FC2_54CE_AAEA;
 const SET_VEHICLE_TYRES_CAN_BURST: u64 = 0xCAEF_901A_142F_5B16;
+const GET_VEHICLE_ENGINE_HEALTH: u64 = 0xBC4D_DF7E_6F24_0053;
+const GET_VEHICLE_BODY_HEALTH: u64 = 0x81CC_3E91_BDEE_C47A;
+const GET_VEHICLE_PETROL_TANK_HEALTH: u64 = 0x92AF_6741_E1A5_64CA;
+const IS_VEHICLE_TYRE_BURST: u64 = 0x0522_993D_5719_2214;
 const SET_TIME_SCALE: u64 = 0xAF7A_B7A9_697D_509F;
 const PAUSE_CLOCK: u64 = 0x6D40_C881_B2E5_A6F3;
 const SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER: u64 = 0x1430_8F21_7766_3DBB;
@@ -210,11 +212,10 @@ const SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT: u64 = 0x16F5_45DA_2066_C11A;
 const ALL_RAGDOLL_BLOCKS: u64 = 0x2_F7F7;
 const SET_EXPLOSIVE_AMMO: u64 = 0xFC2F_B742_A0E6_A6F3;
 
-const NITROUS_KIT: u64 = 0x587B_20F4;
+
 const FALL_DAMAGE_TYPE: u64 = 10;
 const FALL_SCALE_DEFAULT: f32 = 15.0;
 const SLOWMO_SCALE: f32 = 0.4;
-const REGEN_MULT: f32 = 8.0;
 
 pub const FLIP: u32 = 1;
 pub const BOOST: u32 = 2;
@@ -261,6 +262,22 @@ fn ent(id: u64, h: [u64; 2], rest: &[u64]) {
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Kerosene 0.11.1 (issue #130): repairing an undamaged car every half second put a rotated turret back to the front
+/// and undid what a preset had fitted to it. Auto Repair now only repairs a car with damage: engine, body or tank below
+/// full, or a burst tyre.
+fn damaged(v: &[u64; 2]) -> bool {
+    let health = |id: u64| native(id, v).map_or(1000.0, |r| f32::from_bits(r[0] as u32));
+    if health(GET_VEHICLE_ENGINE_HEALTH) < 999.0
+        || health(GET_VEHICLE_BODY_HEALTH) < 999.0
+        || health(GET_VEHICLE_PETROL_TANK_HEALTH) < 999.0
+    {
+        return true;
+    }
+    (0..8).any(|t| {
+        native(IS_VEHICLE_TYRE_BURST, &[v[0], v[1], t, 0]).is_some_and(|r| r[0] & 0xff != 0)
+    })
 }
 
 fn slow_due() -> bool {
@@ -346,42 +363,32 @@ pub fn prev_weather() -> String {
 }
 
 pub fn set_weather(i: usize) -> String {
-    let (name, ty) = WEATHERS[i % WEATHERS.len()];
-    crate::scriptthread::call(move || {
-        if ty.is_empty() {
-            native(SET_WEATHER_TYPE_FROZEN, &[0]);
-            native(CLEAR_WEATHER_TYPE_PERSIST, &[]);
-            native(CLEAR_OVERRIDE_WEATHER, &[]);
-        } else {
-            native(
-                SET_WEATHER_TYPE,
-                &[u64::from(crate::garage::joaat(ty)), 1, 1, 0, f(0.0), 0, 1],
-            );
-            native(SET_WEATHER_TYPE_FROZEN, &[1]);
+    let i = i % WEATHERS.len();
+    let (_, ty) = WEATHERS[i];
+    let result = if ty.is_empty() {
+        crate::weather::edit(crate::weather::Edit::Reset)
+    } else if let Some(k) = crate::weather::types().iter().position(|t| t.id == ty) {
+        let result = crate::weather::edit(crate::weather::Edit::Type(k));
+        if !crate::weather::snapshot().keep {
+            crate::weather::edit(crate::weather::Edit::Keep);
         }
-        let now = native(0x09D5_557C_AEFD_E2C9, &[]).map_or(0, |r| r[0] as u32);
-        if ty.is_empty()
-            || now == crate::garage::joaat(ty)
-            || (ty == "thunderstorm" && now == 0xfa4d_667f)
-        {
-            format!("weather: {name}")
-        } else {
-            format!("weather: {name} did not take ({now:#x})")
-        }
-    })
-    .unwrap_or_else(|| "script thread not ready".into())
+        result
+    } else {
+        tr("Trainer action failed").into()
+    };
+    WEATHER.store(i as u32, Ordering::Relaxed);
+    result
 }
 
 /// Explicit user weather must not be mistaken for an orphaned title lock.
 pub(crate) fn owns_weather() -> bool {
-    WEATHER.load(Ordering::Relaxed) != 0 || is_on(NO_RAIN)
+    WEATHER.load(Ordering::Relaxed) != 0 || is_on(NO_RAIN) || crate::weather::owns_weather()
 }
 
 pub fn gauge() -> Option<(f32, f32)> {
     let s = f32::from_bits(SPEED.load(Ordering::Relaxed));
     let top = f32::from_bits(TOP_SPEED.load(Ordering::Relaxed)) * 3.6;
-    let fp = FIRST_PERSON_ON.load(Ordering::Relaxed) || GAME_FIRST_PERSON.load(Ordering::Relaxed);
-    (is_on(SPEEDO) && s.is_finite() && !fp).then(|| (s * 3.6, dial_top(top.max(s * 3.6))))
+    (is_on(SPEEDO) && s.is_finite()).then(|| (s * 3.6, dial_top(top.max(s * 3.6))))
 }
 
 fn dial_top(kmh: f32) -> f32 {
@@ -474,7 +481,7 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
                 FIRST_PERSON_ON.store(true, Ordering::Relaxed);
             }
         }
-        FOCUS => ent(SET_SPECIAL_ABILITY_METER, c.ped, &[0, f(1.0)]),
+        FOCUS => {}, // abilities::tick owns the capacity-aware Focus controller.
         PROOFS | BULLET | FIRE if sticky => ent(SET_ENTITY_PROOFS, c.ped, &[c.proofs, 0]),
         FUEL if slow => c
             .veh
@@ -499,14 +506,7 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
                 native(SET_RANDOM_TRAINS, &[u64::from(level(1) > 0.0)]);
             }
         }
-        NITROUS => {
-            if let Some(v) = c.veh {
-                if native(HAS_NITROUS, &v).is_none_or(|r| r[0] & 0xff == 0) {
-                    ent(FIT_NITROUS, v, &[NITROUS_KIT]);
-                }
-                ent(SET_NITROUS_LEVEL, v, &[f(1.0)]);
-            }
-        }
+        NITROUS => {}, // vehicle_custom owns fitting, capacity and cleanup.
         FIRE_AMMO if sticky => {
             native(SET_FIRE_AMMO, &[c.player, 1]);
         }
@@ -520,6 +520,7 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
         CAR_GOD if sticky => c.veh.into_iter().for_each(|v| {
             ent(SET_ENTITY_INVINCIBLE, v, &[1]);
             ent(SET_VEHICLE_STRONG, v, &[1]);
+            ent(0x17eeabe3b407ece5, v, &[0]);
             ent(SET_VEHICLE_TYRES_CAN_BURST, v, &[0]);
         }),
         SLOWMO => {
@@ -528,12 +529,8 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
         FREEZE if first => {
             native(PAUSE_CLOCK, &[1, 0]);
         }
-        REGEN if sticky => {
-            native(
-                SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER,
-                &[c.player, f(REGEN_MULT)],
-            );
-        }
+        REGEN => {}, // Timed healing is owned by abilities::tick.
+
         IGNORED if sticky => ent(SET_EVERYONE_IGNORE_PLAYER, c.ped, &[1]),
         STAGGER if sticky => {
             ent(SET_RAGDOLL_BLOCKING_FLAGS, c.ped, &[ALL_RAGDOLL_BLOCKS]);
@@ -541,12 +538,7 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
         }
         SPEEDO => {
             let car = c.veh.filter(|_| !dev_off(DEV_SPEEDO));
-            let v = car.and_then(|v| native(GET_ENTITY_SPEED, &v));
-            SPEED.store(
-                v.map_or(f32::NAN, |r| f32::from_bits(r[0] as u32))
-                    .to_bits(),
-                Ordering::Relaxed,
-            );
+            SPEED.store(crate::speedometer::tick(car).to_bits(),Ordering::Relaxed);
             if let Some(car) = car {
                 if sticky {
                     TOP_SPEED.store(
@@ -574,6 +566,7 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
         VIGNETTE_BIT => vignette(!dev_off(DEV_VIGNETTE)),
         CAR_FIX if slow => c
             .veh
+            .filter(|v| damaged(v))
             .into_iter()
             .for_each(|v| ent(SET_VEHICLE_FIXED, v, &[])),
         CAR_CLEAN if sticky => c.veh.into_iter().for_each(|v| {
@@ -788,7 +781,9 @@ fn restore(i: usize, c: &Ctx) {
         }
         PROOFS | BULLET | FIRE => ent(SET_ENTITY_PROOFS, c.ped, &[c.proofs, 0]),
         NO_RAIN => {
-            native(SET_WEATHER_TYPE_FROZEN, &[0]);
+            if !crate::weather::owns_weather() {
+                native(SET_WEATHER_TYPE_FROZEN, &[0]);
+            }
         }
         TRAFFIC => {
             native(SET_RANDOM_TRAINS, &[1]);
@@ -806,6 +801,7 @@ fn restore(i: usize, c: &Ctx) {
         CAR_GOD => c.veh.into_iter().for_each(|v| {
             ent(SET_ENTITY_INVINCIBLE, v, &[0]);
             ent(SET_VEHICLE_STRONG, v, &[0]);
+            ent(0x17eeabe3b407ece5, v, &[1]);
             ent(SET_VEHICLE_TYRES_CAN_BURST, v, &[1]);
         }),
         SLOWMO => {
@@ -1171,75 +1167,14 @@ fn land(ped: [u64; 2]) {
     }
 }
 
-const PED_COMPONENT_51: u64 = 0x04DA_6540;
-const PED_COMPONENT_51_CODE: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
-const RUN_MULTIPLIER: u64 = 0x1C0;
-const FAST_RUN_MULT: f32 = 1.5;
-static RUN_HELD: std::sync::Mutex<Option<(u64, f32)>> = std::sync::Mutex::new(None);
-static RUN_NEXT: AtomicU64 = AtomicU64::new(0);
-static RUN_GAME: std::sync::Mutex<Option<crate::locate::Game>> = std::sync::Mutex::new(None);
-
-fn run_slot(g: &crate::locate::Game) -> Option<u64> {
-    let ped = crate::game::player_ped(g).ok()?;
-    let id = crate::mem::read::<u32>(ped + 0x9c)?;
-    let f = g.base + PED_COMPONENT_51;
-    if crate::mem::read::<[u8; 8]>(f) != Some(PED_COMPONENT_51_CODE) {
-        static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Ordering::Relaxed) {
-            crate::log!("toggles: fast run off, unexpected code at {f:#x}");
-        }
-        return None;
-    }
-    let comp = crate::gamethread::call(move || unsafe {
-        std::mem::transmute::<u64, unsafe extern "system" fn(u32) -> u64>(f)(id)
-    })?;
-    crate::mem::ptr_ok(comp).then_some(comp + RUN_MULTIPLIER)
-}
-
-fn put_run(at: u64, v: f32) {
-    crate::gamethread::call(move || unsafe { (at as *mut f32).write_unaligned(v) });
-}
-
-pub fn run_tick(g: &crate::locate::Game) {
-    let now = now_ms();
-    if now < RUN_NEXT.load(Ordering::Relaxed) {
-        return;
-    }
-    RUN_NEXT.store(now + 1000, Ordering::Relaxed);
-    *RUN_GAME.lock().unwrap() = Some(*g);
-    if !is_on(FAST_RUN) {
-        restore_run(g);
-        return;
-    }
-    let Some(at) = run_slot(g) else { return };
-    let Some(cur) = crate::mem::read::<f32>(at) else {
-        return;
-    };
-    let mut held = RUN_HELD.lock().unwrap();
-    if held.is_none_or(|(a, _)| a != at) {
-        *held = Some((at, cur));
-    }
-    if cur != FAST_RUN_MULT {
-        put_run(at, FAST_RUN_MULT);
-    }
-}
-
-pub fn restore_run(g: &crate::locate::Game) {
-    let Some((at, old)) = *RUN_HELD.lock().unwrap() else {
-        return;
-    };
-    if run_slot(g) == Some(at) {
-        put_run(at, old.clamp(0.0, 2.0));
-    }
-    *RUN_HELD.lock().unwrap() = None;
-}
-
 pub fn shutdown() {
-    let g = *RUN_GAME.lock().unwrap();
-    if let Some(g) = g {
-        restore_run(&g);
-    }
-    if CAM.load(Ordering::Relaxed) != 0 {
+    let _ = crate::scriptthread::call(crate::vehicle_custom::shutdown);
+    crate::abilities::shutdown();
+    crate::heat::shutdown();
+    crate::world_controls::shutdown();
+    crate::autodrive::shutdown();
+    crate::esp::shutdown();
+    if crate::director::active() {
         crate::scriptthread::call(cam_off);
     }
     if is_on(SEE_THROUGH) {
@@ -1347,99 +1282,8 @@ fn jet_off(ped: [u64; 2]) {
 }
 
 const PHOTO_MODE_THIS_FRAME: u64 = 0x21A3_A404_2A77_F3DC;
-const CREATE_CAMERA: u64 = 0x15B9_93B9_A832_0786;
-const DEFAULT_SCRIPTED_CAMERA: u64 = 0x0192_86A9;
-const SET_CAM_ACTIVE: u64 = 0x9EC7_FF37_78D6_A435;
-const RENDER_SCRIPT_CAMS: u64 = 0x1B6B_D1B0_CCD7_EE98;
-const SET_CAM_COORD: u64 = 0x611B_6219_0611_82BE;
-const SET_CAM_ROT: u64 = 0xF528_78E6_9C20_597E;
-const DESTROY_CAM: u64 = 0x2802_AEBA_B198_1F49;
-const SET_FOCUS_POS_AND_VEL: u64 = 0x99BA_BF1D_DA09_1077;
-const CLEAR_FOCUS: u64 = 0x1B6C_1041_7933_5083;
-const GET_GAMEPLAY_CAM_COORD: u64 = 0xF467_A691_A6AC_DFDF;
-static CAM: AtomicU64 = AtomicU64::new(0);
-static CAM_AT: std::sync::Mutex<([f32; 3], Option<[u64; 2]>)> =
-    std::sync::Mutex::new(([0.0; 3], None));
-
-fn free_cam(c: &Ctx, first: bool) {
-    if dev_off(DEV_CAM) {
-        return;
-    }
-    let mut cam = CAM.load(Ordering::Relaxed);
-    if first || cam == 0 {
-        let Some(at) = native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| vec_of(&r)) else {
-            return;
-        };
-        cam =
-            native(CREATE_CAMERA, &[DEFAULT_SCRIPTED_CAMERA, 0]).map_or(0, |r| r[0] & 0xffff_ffff);
-        if cam == 0 || cam == 0xffff_ffff {
-            ON.fetch_and(!(1 << FREECAM), Ordering::Relaxed);
-            return crate::log!("toggles: free camera not created, turned off");
-        }
-        CAM.store(cam, Ordering::Relaxed);
-        let e = c.veh.unwrap_or(c.ped);
-        ent(FREEZE_ENTITY_POSITION, e, &[1]);
-        *CAM_AT.lock().unwrap() = (at, Some(e));
-        let v = crate::scriptthread::v3(at);
-        native(SET_CAM_COORD, &[cam, v[0], v[1], 0]);
-        native(SET_CAM_ACTIVE, &[cam, 1]);
-        native(RENDER_SCRIPT_CAMS, &[1, 0, 3000, 1, 0, 0]);
-        crate::log!("toggles: free camera {cam:#x} at {at:?}");
-    }
-    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    let now = Instant::now();
-    let dt = LAST
-        .lock()
-        .unwrap()
-        .replace(now)
-        .map_or(0.0, |t| (now - t).as_secs_f32())
-        .min(0.1);
-    let Some(r) = native(GET_GAMEPLAY_CAM_ROT, &[2]) else {
-        return;
-    };
-    let rot = vec_of(&r);
-    let rv = crate::scriptthread::v3(rot);
-    native(SET_CAM_ROT, &[cam, rv[0], rv[1], 2, 0]);
-    let mut at = CAM_AT.lock().unwrap();
-    if !crate::menu::is_open() {
-        let [pitch, _, yaw] = rot.map(f32::to_radians);
-        let k = |vk: u16| if crate::pressed(vk) { 1.0 } else { 0.0 };
-        let (fwd, right, up) = (k(0x57) - k(0x53), k(0x44) - k(0x41), k(0x20) - k(0x11));
-        let step = FLY[FLY_SPEED.load(Ordering::Relaxed) as usize % FLY.len()].1
-            * CAM_SPEED
-            * dt
-            * if crate::pressed(0x10) { 3.0 } else { 1.0 };
-        let (f3, r3) = (
-            [
-                yaw.sin() * pitch.cos(),
-                yaw.cos() * pitch.cos(),
-                pitch.sin(),
-            ],
-            [yaw.cos(), -yaw.sin(), 0.0],
-        );
-        for i in 0..3 {
-            at.0[i] += step * (f3[i] * fwd + r3[i] * right + if i == 2 { up } else { 0.0 });
-        }
-    }
-    let v = crate::scriptthread::v3(at.0);
-    native(SET_CAM_COORD, &[cam, v[0], v[1], 0]);
-    native(SET_FOCUS_POS_AND_VEL, &[v[0], v[1], 0, 0]);
-}
-
-const CAM_SPEED: f32 = 0.33;
-
-fn cam_off() {
-    let cam = CAM.swap(0, Ordering::Relaxed);
-    if cam != 0 {
-        native(RENDER_SCRIPT_CAMS, &[0, 0, 3000, 1, 0, 0]);
-        native(SET_CAM_ACTIVE, &[cam, 0]);
-        native(DESTROY_CAM, &[cam, 0]);
-        native(CLEAR_FOCUS, &[]);
-    }
-    if let Some(e) = CAM_AT.lock().unwrap().1.take() {
-        ent(FREEZE_ENTITY_POSITION, e, &[0]);
-    }
-}
+fn free_cam(c: &Ctx, _first: bool) { if !dev_off(DEV_CAM) {crate::director::tick(c.ped,c.veh);} }
+fn cam_off() { crate::director::stop(); }
 
 #[cfg(test)]
 mod tests {
@@ -1469,3 +1313,6 @@ mod tests {
         assert!(c.len() <= 0x1000);
     }
 }
+
+pub fn camera_position() -> Option<[f32;3]> {crate::director::position()}
+pub fn set_enabled(i:usize,on:bool){if i<NAMES.len(){if on{ON.fetch_or(1<<i,Ordering::Relaxed);}else{ON.fetch_and(!(1<<i),Ordering::Relaxed);}}}

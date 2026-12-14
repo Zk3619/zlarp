@@ -1184,6 +1184,9 @@ pub(crate) struct InputCopies {
 #[derive(Clone)]
 pub(crate) struct Inputs {
     pub(crate) copies: Arc<InputCopies>,
+    /// Reflex identity of the rendered frame these inputs belong to.
+    /// Zero means the title submission was outside an active Reflex frame.
+    reflex_frame: u64,
     /// The exact host-list recording that produced ANR's copies.
     anr_recording: Option<u64>,
     pub(crate) render: [u32; 2],
@@ -1200,14 +1203,27 @@ pub(crate) struct Inputs {
     camera: Option<Camera>,
 }
 
-/// Most recently submitted upscaler inputs for DLSS 5 NR. With Streamline FG
-/// live, clone (leave for `for_streamline`); else take.
-pub(crate) fn submitted_inputs_for_nr(streamline: bool) -> Option<Inputs> {
+/// The newest submitted upscaler inputs for DLSS 5 NR. With Streamline FG
+/// live, clone the inputs belonging to this Present; otherwise consume the
+/// newest frame for NR.
+pub(crate) fn submitted_inputs_for_nr(streamline: bool, reflex_frame: u64) -> Option<Inputs> {
     let mut slot = held(&SUBMITTED);
     if streamline {
-        slot.clone()
+        // Streamline consumes this Reflex frame later in the same Present.
+        // Queue submissions can interleave, so FIFO position is not identity.
+        if reflex_frame != 0 {
+            slot.iter()
+                .find(|inputs| inputs.reflex_frame == reflex_frame)
+                .cloned()
+        } else {
+            slot.back().cloned()
+        }
     } else {
-        slot.take()
+        // Without Streamline, NR needs the newest submitted frame, and older
+        // queued copies can never match a future Present.
+        let newest = slot.pop_back();
+        slot.clear();
+        newest
     }
 }
 
@@ -1241,15 +1257,21 @@ fn normalized_motion_scale(scale: [f32; 2], extent: [u32; 2]) -> [f32; 2] {
     })
 }
 
-static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
+// A recording, its GPU flight and the generator each hold their reservation.
+// Merely keeping the texture alive is not enough: another frame must not write
+// it until every reader has completed. Idle slots alone belong to this pool.
+static COPIES: Mutex<Vec<Arc<InputCopies>>> = Mutex::new(Vec::new());
+const INPUT_COPY_SLOTS: usize = 12;
 
 /// Inputs by the title list their dispatch was recorded into, until that
 /// list is submitted; and whether there are any.
 static PENDING: Mutex<Vec<(usize, Inputs)>> = Mutex::new(Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
-/// The inputs of the dispatch last submitted, until a present takes them.
-static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
+/// Submitted frame inputs, in GPU submission order, until their Presents
+/// consume them.
+static SUBMITTED: Mutex<std::collections::VecDeque<Inputs>> =
+    Mutex::new(std::collections::VecDeque::new());
 
 // Since the last report.
 /// By generator ([`Generator::index`]).
@@ -1413,7 +1435,7 @@ fn copy_extent(
 }
 
 /// Our copies for a depth and a motion vector texture of the title: the
-/// ones there are if they fit, else new ones.
+/// an idle matching pair, else a new pair within the bounded pool.
 fn input_copies(
     depth: &ID3D12Resource,
     vectors: &ID3D12Resource,
@@ -1423,10 +1445,20 @@ fn input_copies(
     let (vectors_desc, vectors_key) = describe(vectors);
     let mut slot = held(&COPIES);
     if let Some(copies) = slot
-        .as_ref()
-        .filter(|c| c.anr == anr && c.made_for == [depth_key, vectors_key])
+        .iter()
+        .find(|c| {
+            Arc::strong_count(c) == 1 && c.anr == anr && c.made_for == [depth_key, vectors_key]
+        })
     {
         return Some(copies.clone());
+    }
+    // Retire idle allocations of an obsolete size/backend. Busy ones keep
+    // their reservation until their GPU/SDK reader finishes.
+    slot.retain(|c| {
+        Arc::strong_count(c) != 1 || (c.anr == anr && c.made_for == [depth_key, vectors_key])
+    });
+    if slot.len() >= INPUT_COPY_SLOTS {
+        return None;
     }
     // As the title's, less what only its own use needs: a copy is written
     // by copies and read by the feature.
@@ -1460,7 +1492,7 @@ fn input_copies(
         ),
         "frame generation: copies of the frame's depth and motion vectors made"
     );
-    *slot = Some(made.clone());
+    slot.push(made.clone());
     Some(made)
 }
 
@@ -1534,6 +1566,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     COPIED.fetch_add(1, Relaxed);
     let inputs = Inputs {
         copies,
+        reflex_frame: 0,
         anr_recording: anr.then(|| list.mark_anr_inputs()),
         render: d.render,
         vectors_size,
@@ -1592,18 +1625,39 @@ pub(crate) fn discard_recording(list: This) {
 
 /// The title submits `lists`, in this order, on the thread that presents:
 /// on the card's queue now, or held by their queue and run by the next
-/// present at the latest (`crate::queue::release_held`).
+/// present at the latest (`crate::queue::release_held`). Keep the last input
+/// found in this submission batch; preserve earlier reset flags within the
+/// batch, while separate submissions remain paired with separate presents.
 pub(crate) fn submitted(lists: &[This]) {
     if !PENDING_ANY.load(Relaxed) {
         return;
     }
     let mut pending = held(&PENDING);
+    let mut submitted = held(&SUBMITTED);
+    let mut frame = None;
     for &list in lists {
         if let Some(mut inputs) = take_pending(&mut pending, list as usize) {
-            let mut submitted = held(&SUBMITTED);
-            // A dispatch no present took: its reset still counts.
-            inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
-            *submitted = Some(inputs);
+            // Multiple upscaler lists can participate in one frame; do not
+            // lose a reset when the last dispatch replaces an earlier one.
+            inputs.reset |= frame.as_ref().is_some_and(|earlier: &Inputs| earlier.reset);
+            frame = Some(inputs);
+        }
+    }
+    if let Some(inputs) = frame {
+        let mut inputs = inputs;
+        inputs.reflex_frame = crate::reflex::submission_frame().unwrap_or(0);
+        if inputs.reflex_frame != 0
+            && let Some(existing) = submitted
+                .iter_mut()
+                .find(|queued| queued.reflex_frame == inputs.reflex_frame)
+        {
+            // Separate queue submissions can carry multiple dispatches for
+            // one rendered frame. Keep that frame's newest input and retain
+            // any reset requested by its earlier dispatches.
+            inputs.reset |= existing.reset;
+            *existing = inputs;
+        } else {
+            submitted.push_back(inputs);
         }
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
@@ -1811,7 +1865,7 @@ pub(crate) fn tag_xefg(
     plain: bool,
     hudless: Option<XefgHudless<'_>>,
 ) {
-    let inputs = held(&SUBMITTED).take();
+    let inputs = held(&SUBMITTED).pop_front();
     let view = inputs.as_ref().filter(|_| asked() > 0 && !plain).and_then(|input| {
         if !input.depth_inverted || input.vectors_jittered || input.vectors_size != input.render
             || input.vectors_at_output
@@ -2767,13 +2821,13 @@ impl Presenting {
         )
     }
 
-    /// On the present queue: of what waits of the frames before `before`,
-    /// the generated pictures are let go and the title's own are shown now,
-    /// in order.
+    /// On the present queue: of what waits through `before`, generated
+    /// pictures whose presentation slot was missed are dropped, and the
+    /// title's own picture is shown now, in order.
     fn let_go(&mut self, host: &Host, before: u64) {
         loop {
             let Some(w) = self.on_queue.as_mut().and_then(|side| {
-                if side.waiting.front().is_some_and(|w| w.frame < before) {
+                if side.waiting.front().is_some_and(|w| w.frame <= before) {
                     side.waiting.pop_front()
                 } else {
                     None
@@ -3815,15 +3869,32 @@ fn forget_inputs() {
         pending.clear();
         PENDING_ANY.store(false, Relaxed);
     }
-    *held(&SUBMITTED) = None;
-    *held(&COPIES) = None;
+    held(&SUBMITTED).clear();
+    held(&COPIES).clear();
 }
 
 /// Free FG input copies / queued presents before a Streamline swap-chain
 /// remake so native-chain colour/depth/MV are not still resident when the
 /// proxy allocates (4K peak → OOM). Safe no-op when nothing is held.
 pub(crate) fn release_for_swapchain_rebuild() {
-    before_resize();
+    // A resize keeps the presenting object; a chain replacement must drop it.
+    // Otherwise its swap_chain COM reference, feature and picture sets keep
+    // the old chain/resources alive while the replacement is being created.
+    let mut presenting = held(&PRESENTING);
+    if let Some(mut p) = presenting.take() {
+        DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+        p.waiting.clear();
+        if let Some(side) = p.on_queue.as_mut() {
+            DROPPED.fetch_add(side.waiting.len() as u64, Relaxed);
+            side.waiting.clear();
+        }
+        p.anchor = None;
+        p.wait();
+        p.land();
+    }
+    GENERATED_EACH.store(0, Relaxed);
+    RUNNING.store(0, Relaxed);
+    drop(presenting);
     forget_inputs();
 }
 
@@ -3972,7 +4043,7 @@ pub(crate) fn present(
         let step = clamp_step(p.step);
         p.interval = (p.interval + step) / 2;
     }
-    let inputs = held(&SUBMITTED).take();
+    let inputs = held(&SUBMITTED).pop_front();
     // Why this frame is presented as it is, if it is.
     let aside = |p: &mut Presenting, counter: &AtomicU64| {
         // The caller presents this frame now: all of ours before it.
@@ -4683,7 +4754,7 @@ fn streamline_count(generator: u32, asked: u32) -> u32 {
 }
 
 pub(crate) fn discard_streamline_inputs() {
-    *held(&SUBMITTED) = None;
+    held(&SUBMITTED).clear();
 }
 
 #[cfg(test)]
@@ -4712,7 +4783,7 @@ pub(crate) struct ForStreamline {
     pub vectors_size: [u32; 2],
     projection: StreamlineProjection,
     /// The title's camera of this frame and the frame before it. `None` in
-    /// the default identity-axis mode, and when the viewport record is not
+    /// explicit identity-axis mode, and when the viewport record is not
     /// the dispatch's camera (#3838).
     camera: Option<StreamlineCamera>,
     jitter: [f32; 2],
@@ -4746,13 +4817,13 @@ struct StreamlineCamera {
 /// before had no usable frame, `Some(None)` when its frame had no camera.
 static SL_EARLIER: Mutex<Option<Option<View>>> = Mutex::new(None);
 
-/// Whether Streamline frame generation keeps identity camera axes.
+/// Whether Streamline frame generation withholds the title's camera axes.
 ///
-/// Unset, the axes stay the identity (the local default: real axes made fast
-/// pans hitch). `LARP_SLFG_NO_CAMERA` is the community switch and wins when
-/// it is set: `1` is identity, `0` is the title's camera. Otherwise
-/// `LARP_SLFG_CAMERA=real` (or `title`) asks for the title's camera, and
-/// `identity` (or `unit`) keeps the default.
+/// When available, the title's camera is sent by default so Streamline can
+/// reproject across camera motion instead of relying on motion vectors alone.
+/// `LARP_SLFG_NO_CAMERA` wins when set: `1` withholds the camera, `0` sends it.
+/// Otherwise `LARP_SLFG_CAMERA=identity` (or `unit`) opts into identity axes;
+/// `real` (or `title`) explicitly sends the title camera.
 fn identity_camera_axes() -> bool {
     static IDENTITY: OnceLock<bool> = OnceLock::new();
     *IDENTITY.get_or_init(|| {
@@ -4781,12 +4852,12 @@ pub(crate) fn identity_camera_axes_from(no_camera: Option<&str>, camera: Option<
         Some(value)
             if matches!(
                 value.as_str(),
-                "real" | "title" | "1" | "on" | "true" | "yes"
+                "identity" | "unit" | "0" | "off" | "false" | "no"
             ) =>
         {
-            false
+            true
         }
-        _ => true,
+        _ => false,
     }
 }
 
@@ -5000,10 +5071,10 @@ fn streamline_projection_rejects_invalid_inputs() {
     assert!(StreamlineProjection::new([1.0, 20.0], 1.0, [0, 720], true).is_none());
 }
 
-/// The inputs of the frame last submitted, taken (each frame's once), for
-/// Streamline's frame generation. Consume the frame even with generation off.
-pub(crate) fn for_streamline(enabled: bool) -> Option<ForStreamline> {
-    let frame = streamline_frame(enabled);
+/// The inputs for this Reflex frame, taken once for Streamline's frame
+/// generation. Consume the frame even with generation off.
+pub(crate) fn for_streamline(enabled: bool, reflex_frame: u64) -> Option<ForStreamline> {
+    let frame = streamline_frame(enabled, reflex_frame);
     if frame.is_none() && !identity_camera_axes() {
         // No frame given: the next real-axis frame has no earlier camera.
         *held(&SL_EARLIER) = None;
@@ -5011,8 +5082,22 @@ pub(crate) fn for_streamline(enabled: bool) -> Option<ForStreamline> {
     frame
 }
 
-fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
-    let inputs = held(&SUBMITTED).take()?;
+fn streamline_frame(enabled: bool, reflex_frame: u64) -> Option<ForStreamline> {
+    let inputs = {
+        let mut submitted = held(&SUBMITTED);
+        if reflex_frame != 0 {
+            // Queue callbacks can interleave across D3D12 queues, so retire
+            // by frame identity rather than assuming submission order.
+            // Unknown and already-presented inputs cannot be paired safely.
+            submitted.retain(|queued| queued.reflex_frame >= reflex_frame);
+            let index = submitted
+                .iter()
+                .position(|queued| queued.reflex_frame == reflex_frame)?;
+            submitted.remove(index)?
+        } else {
+            submitted.pop_front()?
+        }
+    };
     if !enabled {
         return None;
     }
@@ -5095,17 +5180,15 @@ fn streamline_pose(camera: &Camera) -> Option<StreamlinePose> {
 }
 
 impl ForStreamline {
-    /// Whether this frame's constants carry the title's camera. Identity
-    /// axes (the default, and `LARP_SLFG_NO_CAMERA=1`) are `false`.
+    /// Whether this frame's constants carry the title's camera. Explicit
+    /// identity axes (including `LARP_SLFG_NO_CAMERA=1`) are `false`.
     pub(crate) fn has_camera(&self) -> bool {
         self.camera.is_some()
     }
 
-    /// Leave camera motion to the title's vectors, as in Darner, unless the
-    /// real-axis mode is on. Identity camera axes keep Streamline ASCD inert —
-    /// feeding real axes made fast pans hitch and cost native FPS while only
-    /// partly helping mesh flicker. `real` uses the title's camera and the
-    /// clip-to-clip transforms of #3838.
+    /// Real axes and clip-to-clip transforms let Streamline account for camera
+    /// motion. Identity mode remains an explicit opt-out for systems where its
+    /// lower fast-pan cost matters more than camera reprojection.
     pub(crate) fn constants(&self, reset_history: bool) -> crate::slfg::abi::Constants {
         use crate::slfg::abi;
         let camera = StreamlineCameraConstants::of(self.camera.as_ref(), &self.projection);
@@ -5152,8 +5235,8 @@ mod camera_axis_tests {
     };
 
     #[test]
-    fn unset_keeps_identity_and_the_community_switch_wins() {
-        assert!(identity_camera_axes_from(None, None));
+    fn title_camera_is_default_and_identity_is_an_explicit_opt_out() {
+        assert!(!identity_camera_axes_from(None, None));
         assert!(identity_camera_axes_from(None, Some("identity")));
         assert!(identity_camera_axes_from(None, Some("UNIT")));
         assert!(identity_camera_axes_from(None, Some("0")));

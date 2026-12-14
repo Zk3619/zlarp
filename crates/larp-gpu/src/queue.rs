@@ -833,7 +833,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             lists.iter().flat_map(|&l| crate::list::host_parts(l)),
         );
         if !this.is_null() {
-            submit_cut(this, lists);
+            crate::dispatch_profile::submit(|| submit_cut(this, lists));
             return;
         }
         let kept = hold(this, || {
@@ -862,7 +862,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             .iter()
             .flat_map(|&l| crate::list::host_lists_of(l))
             .collect();
-        host.execute(&host_lists);
+        crate::dispatch_profile::submit(|| host.execute(&host_lists));
         crate::list::tables_done(lists);
         // What the lists wrote at the bottom of the pipe may be a fence
         // another queue waits for.

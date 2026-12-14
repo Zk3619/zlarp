@@ -27,6 +27,7 @@ pub mod context;
 #[cfg(windows)]
 mod font;
 mod footer;
+mod nintendo;
 #[cfg(windows)]
 pub mod hook;
 mod playstation;
@@ -42,6 +43,8 @@ pub enum Style {
     KeyCaps,
     /// A PlayStation pad's symbols, in the title's own button frames.
     PlayStation,
+    /// Nintendo button labels in the title's own button frames.
+    Nintendo,
     /// Live keyboard palette with PlayStation icons retained for controller input.
     KeyCapsPlayStation,
 }
@@ -64,6 +67,7 @@ impl Style {
                 key_caps_with_palette(&pad, glyph)
             }
             Self::PlayStation => playstation::playstation(movie, glyph),
+            Self::Nintendo => nintendo::nintendo(movie, glyph),
         }
     }
 }

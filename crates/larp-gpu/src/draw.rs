@@ -5184,6 +5184,13 @@ impl State {
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
         #[cfg(feature = "diagnostics")]
+        let shader_hash =
+            p.stages
+                .first()
+                .map_or("unknown", |s| s.shader.hash.as_str());
+        #[cfg(feature = "diagnostics")]
+        let threads_per_group = p.stages.first().and_then(|s| s.translated().threads);
+        #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
             crate::list::note_dispatch_x(all(asked), all([x, y, z]));
@@ -5204,6 +5211,12 @@ impl State {
                     let mut base = 0;
                     while base < x {
                         list.list.SetComputeRoot32BitConstant(param, base, dword);
+                        #[cfg(feature = "diagnostics")]
+                        crate::dispatch_profile::dispatch(
+                            shader_hash,
+                            [(x - base).min(crate::indirect::PART), y, z],
+                            threads_per_group,
+                        );
                         list.list
                             .Dispatch((x - base).min(crate::indirect::PART), y, z);
                         base += crate::indirect::PART;
@@ -5213,7 +5226,11 @@ impl State {
                 self.sent.forget(true, param);
             }
             // SAFETY: an open list with everything set.
-            _ => unsafe { list.list.Dispatch(x, y, z) },
+            _ => {
+                #[cfg(feature = "diagnostics")]
+                crate::dispatch_profile::dispatch(shader_hash, [x, y, z], threads_per_group);
+                unsafe { list.list.Dispatch(x, y, z) }
+            }
         }
         crate::cardzones::dispatch_end(list);
         #[cfg(feature = "diagnostics")]

@@ -1,0 +1,20 @@
+[package]
+name = "larp-subtitles"
+description = "Native Rust audio fingerprint matching and subtitle resources for larp."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+flate2.workspace = true
+rustfft.workspace = true
+ruzstd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

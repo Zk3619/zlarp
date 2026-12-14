@@ -266,6 +266,11 @@ pub struct LayerTune {
     pub local_structure: f32,
     pub auto_mask: bool,
     pub skin_structure: f32,
+    /// Where this pass sits in the frame: `false` (`after_sr`, default) runs
+    /// it on the pre-HUD picture, the HUD being laid back over its result;
+    /// `true` (`before_fg`) runs it with the HUD in the picture. Once a pass
+    /// includes the HUD, later passes keep it (the HUD cannot be taken out).
+    pub include_hud: bool,
 }
 
 impl Default for LayerTune {
@@ -278,6 +283,7 @@ impl Default for LayerTune {
             local_structure: 0.8,
             auto_mask: true,
             skin_structure: 0.5,
+            include_hud: false,
         }
     }
 }
@@ -588,6 +594,27 @@ impl Config {
                         self.layer_for_ini_key(&key).skin_structure = f;
                     }
                 }
+                "include_hud"
+                | "pass0_include_hud"
+                | "pass1_include_hud"
+                | "pass2_include_hud" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.layer_for_ini_key(&key).include_hud = b;
+                    }
+                }
+                "place"
+                | "pass0_place"
+                | "pass1_place"
+                | "pass2_place"
+                | "placement"
+                | "pass0_placement"
+                | "pass1_placement"
+                | "pass2_placement" => {
+                    let key = key.replace("placement", "place");
+                    if let Some(b) = parse_place(val) {
+                        self.layer_for_ini_key(&key).include_hud = b;
+                    }
+                }
                 "edit_layer" | "layer" => {
                     if let Some(n) = val
                         .trim_start_matches("pass")
@@ -705,6 +732,17 @@ pub(crate) fn parse_bool(s: &str) -> Option<bool> {
     }
 }
 
+/// `place`: `before_fg` -> true (the HUD goes through the pass),
+/// `after_sr` -> false (the pass sees the pre-HUD picture); `on`/`off` and
+/// `1`/`0` are taken as [`parse_bool`] does.
+fn parse_place(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "before_fg" | "before-fg" | "before fg" | "before" | "hud" => Some(true),
+        "after_sr" | "after-sr" | "after sr" | "after" | "pre_hud" | "no_hud" => Some(false),
+        other => parse_bool(other),
+    }
+}
+
 /// `hdr_bridge_curve`: `maxrgb` -> true, `channel` -> false.
 fn parse_curve(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -801,6 +839,12 @@ pub(crate) const INI_TEMPLATE: &str = "\
 # mvec_mode = engine         # engine | invert | invert_x | invert_y | zero | off
 # mvec_scale_x = 1.0         # extra multiplier on engine MVecScaleX
 # mvec_scale_y = 1.0         # extra multiplier on engine MVecScaleY
+# include_hud = off          # placement of pass 0: off = after_sr (upscaled pre-HUD picture,
+#                            # HUD laid back over the result) | on = before_fg (the HUD goes
+#                            # through the network too). `place = after_sr | before_fg` is the
+#                            # same switch by name.
+# pass1_include_hud = off    # placement of pass 1 (same values; kept once a pass includes the HUD)
+# pass2_include_hud = off    # placement of pass 2 (same values)
 # stack_with_rr = off        # Magpie-like fusion under Upscaler dlss-rr:
 #                            # off (default): NR still runs; MVs forced to zero (pre-RR engine
 #                            # MVs ghost lights). on: keep engine MVs (experimental trails).
@@ -1198,6 +1242,21 @@ mod tests {
         cfg.apply_ini_text("rr_stack = 1\n");
         assert!(cfg.stack_with_rr);
         assert!(INI_TEMPLATE.contains("# stack_with_rr = off"));
+    }
+
+    #[test]
+    fn include_hud_and_place_parse_per_pass_from_ini() {
+        let mut cfg = Config::default();
+        assert!(!cfg.layers[0].include_hud && !cfg.layers[1].include_hud);
+        cfg.apply_ini_text(
+            "[dlss5]\ninclude_hud = on\npass1_include_hud = off\npass2_place = before_fg\n",
+        );
+        assert!(cfg.layers[0].include_hud);
+        assert!(!cfg.layers[1].include_hud);
+        assert!(cfg.layers[2].include_hud);
+        cfg.apply_ini_text("[dlss5]\nplace = after_sr\n");
+        assert!(!cfg.layers[0].include_hud);
+        assert!(INI_TEMPLATE.contains("# include_hud = off"));
     }
 
     #[test]

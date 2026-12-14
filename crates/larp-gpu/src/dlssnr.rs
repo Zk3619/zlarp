@@ -1,9 +1,11 @@
 //! Native DLSS 5 Neural Rendering (`DLSS-NR`, NGX Feature `18`) integration.
 //!
-//! Runs post-tonemap on display-encoded SDR pre-HUD frames (`hudless` in
-//! single-plane mode, or primary `shown` in two-plane mode) right before
-//! frame generation or presentation, reusing `crate::dlssfg`'s captured
-//! render-resolution depth and motion vectors.
+//! Runs post-tonemap on display-encoded SDR frames right before frame
+//! generation or presentation. Each pass is placed by its `include_hud`
+//! (`after_sr`, the default: the upscaled pre-HUD picture, the HUD laid back
+//! over its result; or `before_fg`: the HUD goes through the network too),
+//! reusing `crate::dlssfg`'s captured render-resolution depth and motion
+//! vectors.
 //!
 //! HDR10 (`LARP_HDR=1`): without the bridge NR reads PQ/BT.2020 codes as SDR.
 //! With `LARP_DLSS_NR_HDR=1` (`hdr_bridge` in `dlss5.ini`; off by default) the
@@ -270,6 +272,12 @@ pub fn ask_edit_layer(layer: u32) {
     });
 }
 
+/// `layer` is 0-based (`0..MAX_PASSES`): `on` puts the HUD in the pass's
+/// picture (`before_fg`), off leaves it on the pre-HUD picture (`after_sr`).
+pub fn ask_include_hud_on(layer: u32, on: bool) {
+    with_layer(layer, |l| l.include_hud = on);
+}
+
 /// `layer` is 0-based (`0..MAX_PASSES`).
 fn with_layer(layer: u32, f: impl FnOnce(&mut config::LayerTune)) {
     update_live(|c| {
@@ -465,10 +473,12 @@ pub(crate) struct Guides<'a> {
 /// Result of [`apply`]: caller keeps `keep_alive` until its command list fence
 /// completes on the GPU.
 pub(crate) struct Applied {
-    /// Enhanced pre-HUD frame (in `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`).
+    /// Enhanced picture (in `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`):
+    /// the pre-HUD frame, or the frame with the HUD when a pass included it.
     pub bare: ID3D12Resource,
     /// Enhanced frame with untouched HUD re-composited (only when `shown_with_hud`
-    /// differed from `bare_in`; in `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`).
+    /// differed from `bare_in` and no pass included the HUD; in
+    /// `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`).
     pub with_hud: Option<ID3D12Resource>,
     /// Fence-retirable guard holding textures & feature handles used on `list`.
     pub keep_alive: Box<dyn Any + Send>,
@@ -786,6 +796,30 @@ pub(crate) fn apply(
         }
     };
 
+    // Where each pass sits: a pass with `include_hud` (or any earlier pass
+    // with it) sees the HUD in its picture. Without a separate pre-HUD frame
+    // (`shown_with_hud` absent) every pass sees the HUD: the picture it is
+    // given already carries it.
+    let passes = cfg.passes.clamp(1, MAX_PASSES) as usize;
+    let mut hud_in = [false; MAX_PASSES as usize];
+    let mut hud_seen = shown_with_hud.is_none();
+    for (i, slot) in hud_in.iter_mut().enumerate().take(passes) {
+        hud_seen |= cfg.layer(i).include_hud;
+        *slot = hud_seen;
+    }
+    if (1..passes).any(|i| hud_in[i] && !hud_in[i - 1]) && !shaders.hud_merge_ready() {
+        // No HUD merge pass: include the HUD from the first pass instead.
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "dlssnr: HUD merge pass unavailable; before_fg passes include the HUD from pass 1"
+            );
+        }
+        hud_in = [true; MAX_PASSES as usize];
+    }
+    let hud_first = hud_in[0];
+    let hud_final = hud_in[passes - 1];
+
     let mut guard = lock_session();
     let session = guard.get_or_insert_with(|| Session {
         runtime: None,
@@ -935,11 +969,25 @@ pub(crate) fn apply(
             )]);
         }
     }
+    // Pass 0 reads the picture with the HUD when it is placed before it
+    // (`before_fg`); the resolve step compares against the same picture the
+    // chain started from, and lays the HUD back over it only when no pass
+    // had it (the HUD is untouched by the network then).
+    let prep_src = if hud_first {
+        shown_with_hud.unwrap_or(bare_in)
+    } else {
+        bare_in
+    };
+    let nr_orig = if hud_final {
+        shown_with_hud.unwrap_or(bare_in)
+    } else {
+        bare_in
+    };
     shaders.record_prep(
         &host.device,
         list,
         size,
-        bare_in,
+        prep_src,
         src_format,
         &surfaces.nr_a,
         nr_format,
@@ -972,23 +1020,65 @@ pub(crate) fn apply(
         }
     }
 
-    // Evaluate 1 or 2 DLSS-NR passes (ping-ponging nr_a -> nr_b [-> nr_a]).
+    // Evaluate 1 to 3 DLSS-NR passes (ping-ponging nr_a <-> nr_b). A pass
+    // placed `before_fg` after passes placed `after_sr` first gets the HUD
+    // delta laid onto the last pass's picture in the free surface.
     if let (Some(t), Some(slot)) = (session.timer.as_ref(), timer_slot) {
         t.mark_eval_start(list, slot);
     }
     let Some(ngx) = crate::dlss::ngx() else {
         return None;
     };
-    let mut final_nr_in_b = true;
     let mut eval_error: Option<u32> = None;
+    let mut result: &ID3D12Resource = &surfaces.nr_a;
+    let mut hud_in_picture = hud_first;
 
     for (pass_idx, &(handle, params_raw)) in feature.handles.iter().enumerate() {
-        let (in_tex, out_tex) = if pass_idx % 2 == 0 {
-            (&surfaces.nr_a, &surfaces.nr_b)
+        if pass_idx > 0 && hud_in[pass_idx.min(passes - 1)] && !hud_in_picture {
+            let dst = if std::ptr::eq(result.as_raw(), surfaces.nr_a.as_raw()) {
+                &surfaces.nr_b
+            } else {
+                &surfaces.nr_a
+            };
+            // SAFETY: `dst` is the free ping-pong surface, in SRV state; the
+            // merge writes it as a UAV and it returns to SRV for NGX.
+            unsafe {
+                list.ResourceBarrier(&[transition(
+                    dst,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                )]);
+            }
+            shaders.record_hud_merge(
+                &host.device,
+                list,
+                size,
+                bare_in,
+                src_format,
+                result,
+                nr_format,
+                dst,
+                shown_with_hud.unwrap_or(bare_in),
+                cfg.hud_delta_gain,
+                hdr_bridge.as_ref(),
+            );
+            // SAFETY: as above: back to SRV for the next NGX evaluate.
+            unsafe {
+                list.ResourceBarrier(&[transition(
+                    dst,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                )]);
+            }
+            result = dst;
+            hud_in_picture = true;
+        }
+        let in_tex = result;
+        let out_tex = if std::ptr::eq(in_tex.as_raw(), surfaces.nr_a.as_raw()) {
+            &surfaces.nr_b
         } else {
-            (&surfaces.nr_b, &surfaces.nr_a)
+            &surfaces.nr_a
         };
-        final_nr_in_b = pass_idx % 2 == 0;
 
         // SAFETY: output enters UAV for NGX evaluate.
         unsafe {
@@ -1107,6 +1197,7 @@ pub(crate) fn apply(
             eval_error = Some(res);
             break;
         }
+        result = out_tex;
     }
 
     if let (Some(t), Some(slot)) = (session.timer.as_ref(), timer_slot) {
@@ -1137,17 +1228,20 @@ pub(crate) fn apply(
     EVALUATED.fetch_add(1, Ordering::Relaxed);
 
     // PASS 1: resolve NR output (+ optional single-plane HUD re-composite + split-screen A/B).
-    let nr_result = if final_nr_in_b {
-        &surfaces.nr_b
-    } else {
-        &surfaces.nr_a
-    };
+    let nr_result = result;
     let dst_bare = &surfaces.out_bare[out_slot];
     let dst_hud = &surfaces.out_hud[out_slot];
+    // The HUD is laid back over the result only when no pass had it in its
+    // picture; a pass placed `before_fg` rendered the HUD too.
+    let hud_pair = if hud_final {
+        None
+    } else {
+        shown_with_hud.map(|src_hud| (src_hud, dst_hud))
+    };
 
     // SAFETY: transition resolved output(s) to UAV, run resolve pass, restore to SRV.
     unsafe {
-        if shown_with_hud.is_some() {
+        if hud_pair.is_some() {
             list.ResourceBarrier(&[
                 transition(
                     dst_bare,
@@ -1173,13 +1267,13 @@ pub(crate) fn apply(
         &host.device,
         list,
         size,
-        bare_in,
+        nr_orig,
         src_format,
         nr_result,
         nr_format,
         dst_bare,
         out_format,
-        shown_with_hud.map(|src_hud| (src_hud, dst_hud)),
+        hud_pair,
         delta_uav.as_ref(),
         cfg.blend_mode as u32,
         cfg.mix_amount,
@@ -1190,7 +1284,7 @@ pub(crate) fn apply(
 
     // SAFETY: transition resolved output(s) back to SRV for caller (`dlssfg` or `host` present).
     unsafe {
-        if shown_with_hud.is_some() {
+        if hud_pair.is_some() {
             list.ResourceBarrier(&[
                 transition(
                     dst_bare,
@@ -1238,7 +1332,8 @@ pub(crate) fn apply(
             guides = guides.is_some(),
             depth_fmt,
             mvec_fmt,
-            hudless = shown_with_hud.is_some(),
+            hudless = hud_pair.is_some(),
+            include_hud = hud_final,
             preset = cfg.preset.short_name(),
             style = cfg.layers[0].style.short_name(),
             intensity = cfg.layers[0].intensity,
@@ -1251,7 +1346,7 @@ pub(crate) fn apply(
     retired.push(Box::new((feature, surfaces.clone())));
     Some(Applied {
         bare: dst_bare.clone(),
-        with_hud: shown_with_hud.map(|_| dst_hud.clone()),
+        with_hud: hud_pair.map(|_| dst_hud.clone()),
         keep_alive: Box::new(retired),
     })
 }

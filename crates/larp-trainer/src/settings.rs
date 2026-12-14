@@ -8,7 +8,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
-        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={}\nkey_act={}\nvignette={}\nkey_fp={:x}\npad_fp={:x}\nno_key={}\nno_trackers={}\nclean_mode={}\nanimal_controls={}\n",
+        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={}\nkey_act={}\nvignette={}\nkey_fp={:x}\npad_fp={:x}\nno_key={}\nno_trackers={}\nclean_mode={}\nanimal_controls={}\npanel_mouse={}\nweapon_infinite={}\nweapon_no_reload={}\nweapon_one_hit={}\nweapon_impact={}\nweapon_explosion_size={}\nweapon_explosion_type={}\nweapon_explosion_sound={}\nvehicle_grip={}\nvehicle_jump_height={}\nvehicle_jump_key={:x}\nvehicle_jump_pad={:x}\nshop_every_slot={}\ntires_bulletproof={}\n",
         crate::toggles::bits(),
         crate::toggles::LEVEL[0].load(Ordering::Relaxed),
         crate::toggles::LEVEL[1].load(Ordering::Relaxed),
@@ -30,7 +30,23 @@ fn current() -> String {
         b(&crate::vehicle_tracker::ENABLED),
         u8::from(crate::addons::clean_mode()),
         b(&crate::animals::ENABLED),
-    ) + &reputation()
+        u8::from(crate::panel_mouse::enabled()),
+        b(&crate::weapons::INFINITE_AMMO),
+        b(&crate::weapons::NO_RELOAD),
+        b(&crate::weapons::ONE_HIT),
+        crate::weapons::IMPACT.load(Ordering::Relaxed),
+        crate::weapons::EXPLOSION_SIZE_TENTHS.load(Ordering::Relaxed),
+        crate::weapons::EXPLOSION_TYPE.load(Ordering::Relaxed),
+        b(&crate::weapons::EXPLOSION_SOUND),
+        crate::car::GRIP.load(Ordering::Relaxed),
+        crate::car::JUMP_HEIGHT.load(Ordering::Relaxed),
+        crate::car::JUMP_KEY.load(Ordering::Relaxed),
+        crate::car::JUMP_PAD.load(Ordering::Relaxed),
+        u8::from(crate::vehicle_shop::everything()),
+        u8::from(crate::vehicle_shop::bulletproof()),
+    ) + &crate::progress::settings()
+        + &crate::weather::settings()
+        + &reputation()
         + &crate::positions::to_settings()
         + &crate::people::saved_to_settings()
 }
@@ -68,7 +84,7 @@ pub fn save() {
     if *last != now
         && let Some(p) = crate::log::beside("trainer.ini")
     {
-        if std::fs::write(&p, &now).is_err() {
+        if crate::remember::write(&p, &now).is_err() {
             crate::log!("settings: could not write {}", p.display());
         }
         *last = now;
@@ -79,13 +95,13 @@ fn read_preferences() -> String {
     let current = crate::log::beside("trainer.ini");
     if let Some(text) = current
         .as_ref()
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| crate::remember::read_to_string(p).ok())
     {
         return text;
     }
     // Preserve a prior WorldSmith profile when upgrading an existing install.
     crate::log::beside("settings.txt")
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| crate::remember::read_to_string(p).ok())
         .unwrap_or_default()
 }
 
@@ -102,6 +118,11 @@ pub fn load_preferences() {
     crate::menu::KEY_OPEN.store(open, Ordering::Relaxed);
     crate::menu::KEY_ACT.store(act, Ordering::Relaxed);
     crate::addons::load_clean_mode(get("clean_mode") == Some("1"));
+    // Optional mouse control for the drawn overlays. Only an explicit value
+    // overrides the LARP_PANEL_MOUSE startup default; absent keeps the env.
+    if let Some(value) = get("panel_mouse") {
+        crate::panel_mouse::set_enabled(Some(value == "1"));
+    }
     let migrated = raw_open.is_some_and(|v| crate::config::parse_key(v) != Some(open))
         || raw_act.is_some_and(|v| crate::config::parse_key(v) != Some(act));
     if migrated {
@@ -120,6 +141,7 @@ pub fn load(g: &Game) {
             .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
             .map(str::trim)
     };
+    let on = |k: &str| get(k) == Some("1");
     crate::vehicle_key::set_enabled(get("no_key").and_then(|v| v.parse().ok()).unwrap_or(true));
     crate::vehicle_tracker::set_enabled(
         get("no_trackers")
@@ -131,10 +153,81 @@ pub fn load(g: &Game) {
             .and_then(|v| v.parse().ok())
             .unwrap_or(true),
     );
-    let on = |k: &str| get(k) == Some("1");
-    let bits = get("toggles")
+    crate::weapons::INFINITE_AMMO.store(on("weapon_infinite"), Ordering::Relaxed);
+    crate::weapons::NO_RELOAD.store(on("weapon_no_reload"), Ordering::Relaxed);
+    crate::weapons::ONE_HIT.store(on("weapon_one_hit"), Ordering::Relaxed);
+    crate::weapons::IMPACT.store(
+        get("weapon_impact")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+            % 6,
+        Ordering::Relaxed,
+    );
+    crate::weapons::EXPLOSION_SIZE_TENTHS.store(
+        get("weapon_explosion_size")
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&v| (1..=100).contains(&v))
+            .unwrap_or(10),
+        Ordering::Relaxed,
+    );
+    crate::weapons::EXPLOSION_TYPE.store(
+        get("weapon_explosion_type")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(80),
+        Ordering::Relaxed,
+    );
+    crate::weapons::EXPLOSION_SOUND.store(
+        get("weapon_explosion_sound") != Some("0"),
+        Ordering::Relaxed,
+    );
+    if let Some(v) = get("vehicle_grip").and_then(|v| v.parse::<u32>().ok()) {
+        crate::car::GRIP.store(
+            if f32::from_bits(v).is_finite() {
+                f32::from_bits(v).clamp(1.0, 5.0).to_bits()
+            } else {
+                1.0f32.to_bits()
+            },
+            Ordering::Relaxed,
+        );
+    }
+    if let Some(v) = get("vehicle_jump_height").and_then(|v| v.parse::<u32>().ok()) {
+        crate::car::JUMP_HEIGHT.store(
+            if f32::from_bits(v).is_finite() {
+                f32::from_bits(v).clamp(1.0, 10.0).to_bits()
+            } else {
+                3.0f32.to_bits()
+            },
+            Ordering::Relaxed,
+        );
+    }
+    crate::car::JUMP_KEY.store(
+        get("vehicle_jump_key")
+            .and_then(|v| u16::from_str_radix(v, 16).ok())
+            .filter(|k| crate::config::valid_key(*k))
+            .unwrap_or(0),
+        Ordering::Relaxed,
+    );
+    crate::car::JUMP_PAD.store(
+        get("vehicle_jump_pad")
+            .and_then(|v| u32::from_str_radix(v, 16).ok())
+            .unwrap_or(0),
+        Ordering::Relaxed,
+    );
+    crate::vehicle_shop::set_everything(on("shop_every_slot"));
+    crate::vehicle_shop::set_bulletproof(on("tires_bulletproof"));
+    crate::progress::restore_locks(
+        on("profile_lock_jason"),
+        on("profile_lock_lucia"),
+        on("relationship_lock"),
+    );
+    crate::weather::restore(&text);
+    let mut bits = get("toggles")
         .and_then(|v| u64::from_str_radix(v, 16).ok())
         .unwrap_or(0);
+    if crate::weather::owns_weather() {
+        bits &= !(1 << 22);
+    }
     let old_bond = bits >> crate::toggles::BOND & 1 == 1;
     crate::toggles::set_bits(bits & !(1 << crate::toggles::BOND));
     crate::toggles::set_vignette(
@@ -243,7 +336,17 @@ pub fn load(g: &Game) {
 
 pub fn reset_all(g: &Game) -> String {
     use crate::{car, character, esp, outfit, people, player, toggles, wanted};
+    crate::progress::reset();
     toggles::set_bits(0);
+    crate::weapons::INFINITE_AMMO.store(false, Ordering::Relaxed);
+    crate::weapons::NO_RELOAD.store(false, Ordering::Relaxed);
+    crate::weapons::ONE_HIT.store(false, Ordering::Relaxed);
+    crate::weapons::IMPACT.store(0, Ordering::Relaxed);
+    crate::weapons::EXPLOSION_SIZE_TENTHS.store(10, Ordering::Relaxed);
+    crate::weapons::EXPLOSION_TYPE.store(0, Ordering::Relaxed);
+    crate::weapons::EXPLOSION_SOUND.store(true, Ordering::Relaxed);
+    crate::car::GRIP.store(1.0f32.to_bits(), Ordering::Relaxed);
+    crate::car::JUMP_HEIGHT.store(3.0f32.to_bits(), Ordering::Relaxed);
     crate::vehicle_key::set_enabled(true);
     crate::vehicle_tracker::set_enabled(true);
     for k in 0..2 {
@@ -290,9 +393,25 @@ pub fn reset_all(g: &Game) -> String {
     crate::jiggle::set(g, 0, 2);
     crate::jiggle::set(g, 1, 2);
     crate::body::reset();
+    crate::weather::edit(crate::weather::Edit::Reset);
     esp::MODE.store(0, Ordering::Relaxed);
     esp::RANGE.store(1, Ordering::Relaxed);
+    crate::addons::effects_off();
     save();
     crate::log!("settings: everything reset");
     "Everything reset to the game's defaults".into()
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn panel_mouse_choice_is_persisted_in_current() {
+        let previous = crate::panel_mouse::enabled();
+        crate::panel_mouse::set_enabled(Some(true));
+        assert!(super::current().lines().any(|l| l == "panel_mouse=1"));
+        crate::panel_mouse::set_enabled(Some(false));
+        assert!(super::current().lines().any(|l| l == "panel_mouse=0"));
+        crate::panel_mouse::set_enabled(Some(previous));
+    }
+}
+

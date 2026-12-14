@@ -270,12 +270,68 @@ static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// opening the world map with a controller does not pop up the OS mouse cursor).
 static PAD_LAST_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The kind of input the player used most recently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastInput {
+    KeyboardMouse,
+    Pad,
+    PlayStationPad,
+    NintendoPad,
+}
+
+static LAST_INPUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl LastInput {
+    const fn code(self) -> u8 {
+        match self {
+            Self::KeyboardMouse => 1,
+            Self::Pad => 2,
+            Self::PlayStationPad => 3,
+            Self::NintendoPad => 4,
+        }
+    }
+
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::KeyboardMouse),
+            2 => Some(Self::Pad),
+            3 => Some(Self::PlayStationPad),
+            4 => Some(Self::NintendoPad),
+            _ => None,
+        }
+    }
+}
+
+fn note_input(input: LastInput) {
+    LAST_INPUT.store(input.code(), Ordering::Relaxed);
+}
+
+/// The most recent physical input family, if the player has used one.
+pub fn last_input() -> Option<LastInput> {
+    LastInput::from_code(LAST_INPUT.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+#[test]
+fn each_last_input_kind_round_trips_and_zero_means_unused() {
+    for input in [
+        LastInput::KeyboardMouse,
+        LastInput::Pad,
+        LastInput::PlayStationPad,
+        LastInput::NintendoPad,
+    ] {
+        assert_eq!(LastInput::from_code(input.code()), Some(input));
+    }
+    assert_eq!(LastInput::from_code(0), None);
+}
+
 pub(super) fn pad_last_active() -> bool {
     mouse::controls_mode() != mouse::ControlsMode::Mnk && PAD_LAST_ACTIVE.load(Ordering::Relaxed)
 }
 
 pub(super) fn note_kbm_activity() {
     PAD_LAST_ACTIVE.store(false, Ordering::Relaxed);
+    note_input(LastInput::KeyboardMouse);
 }
 
 struct PadActivity([AtomicU64; PADS]);
@@ -378,6 +434,11 @@ impl Packets {
     /// A read of `slot`: its packet number (a count of the host state's
     /// changes), what is down (in [`Packets::down`]'s layout), its state.
     fn read(&mut self, slot: usize, packet: u32, down: u32, pad: &PadState) {
+        self.read_as(slot, packet, down, pad, LastInput::Pad);
+    }
+
+    /// Keep SDL's controller family with the state that produced the input.
+    fn read_as(&mut self, slot: usize, packet: u32, down: u32, pad: &PadState, input: LastInput) {
         let steps = self.packet[slot].map_or(0, |before| packet.wrapping_sub(before));
         if self.packet[slot] != Some(packet) {
             self.packet[slot] = Some(packet);
@@ -396,6 +457,9 @@ impl Packets {
                 (down >> 16 & 1, down >> 17 & 1),
             );
             self.down[slot] = down;
+        }
+        if pad.pressed() {
+            note_input(input);
         }
         ACTIVITY.observe(slot, pad, now());
         if pad.pressed() {
@@ -619,6 +683,16 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
 /// the title gets pads at rest and no keys.
 fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     use crate::settings as menu;
+    let mut merged=PadState::default();
+    for p in pads.iter().flatten() {
+        merged.buttons|=p.buttons;
+        merged.left_trigger=merged.left_trigger.max(p.left_trigger);merged.right_trigger=merged.right_trigger.max(p.right_trigger);
+        if p.left_x.abs()+p.left_y.abs()>merged.left_x.abs()+merged.left_y.abs(){merged.left_x=p.left_x;merged.left_y=p.left_y;}
+        if p.right_x.abs()+p.right_y.abs()>merged.right_x.abs()+merged.right_y.abs(){merged.right_x=p.right_x;merged.right_y=p.right_y;}
+    }
+    let mut buttons=0u16;
+    for (from,to) in [(MENU,0x10),(VIEW,0x20),(A,0x1000),(B,0x2000),(X,0x4000),(Y,0x8000),(UP,1),(DOWN,2),(LEFT,4),(RIGHT,8),(LEFT_SHOULDER,0x100),(RIGHT_SHOULDER,0x200),(LEFT_STICK,0x40),(RIGHT_STICK,0x80)] {if merged.buttons&from!=0 {buttons|=to;}}
+    larp_trainer::feed_controller(buttons,pads.iter().any(Option::is_some).then_some([merged.left_trigger,merged.right_trigger,merged.left_x,merged.left_y,merged.right_x,merged.right_y]));
     let (held, pad_buttons, raw_vks) = menu_poll_state(pads, keys);
     let pad_pressed = pads.iter().flatten().any(PadState::pressed);
     if pad_pressed || !keys.is_empty() {
@@ -1127,6 +1201,7 @@ impl Hub {
         let focused = mouse::input_focused();
         // Online/trainer blocking is folded into menu_input → blocks_input (F10-style).
         let blocked = !focused || menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        let keys=keys.into_iter().filter(|k|!larp_trainer::trainer_blocks_key(k.virtual_key)).collect();
         let events = self
             .state()
             .poll(&self.devices, pads, keys, blocked, focused);
@@ -2092,6 +2167,9 @@ mod host {
                 .count();
             if let Some(&(ps_id, ps_pad)) = self.ps_cache.get(empty_before) {
                 ps_slot(slot, ps_id);
+                if ps_pad.pressed() {
+                    note_input(LastInput::PlayStationPad);
+                }
                 ACTIVITY.observe(slot, &ps_pad, now());
                 return Some(ps_pad);
             }

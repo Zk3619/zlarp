@@ -365,8 +365,28 @@ pub fn wear_hash(g: &Game, ped: [u64; 2], o: u32) -> bool {
         })
 }
 
+/// Capture the live garment kits for a saved NPC.  The outfit hash is kept as
+/// the fast path, while these kits preserve manually changed pieces and
+/// models whose own look has no reusable outfit id.
+pub fn saved_kits(g: &Game, handle: [u64; 2]) -> Vec<(u32, u32)> {
+    entity_of(g, handle)
+        .map(|entity| garments(g, entity))
+        .unwrap_or_default()
+}
+
+pub fn restore_kits(g: &Game, ped: [u64; 2], kits: &[(u32, u32)]) -> usize {
+    dress(g, ped, kits)
+}
+
 fn entity_of(g: &Game, h: [u64; 2]) -> Option<u64> {
     let me = crate::game::player_ped(g).ok()?;
+    if crate::scriptthread::call({
+        let base = g.base;
+        move || crate::scriptthread::handle_of(base, me) == h
+    }) == Some(true)
+    {
+        return Some(me);
+    }
     let near = crate::people::peds_near(g, me, crate::game::world_position(me)?, 100.0);
     let base = g.base;
     crate::scriptthread::call(move || {

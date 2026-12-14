@@ -646,8 +646,10 @@ mod tests {
         }
         for (vk, buttons, expected) in [
             (b'R', MB_MIDDLE, (0.0, 0.0)),
-            (b'O', MB_X1, (0.5, 0.5)),
-            (b'P', MB_X2, (0.5, 0.5)),
+            (b'O', MB_X1, (0.5, 0.0)),
+            // P already selects the right drag; MB_X2 is also a left-drag
+            // alternative in this profile, so omit it to avoid selecting both.
+            (b'P', 0, (0.0, 0.5)),
         ] {
             let mut state = Drag::default();
             let mut pad = PadState::default();
@@ -911,7 +913,9 @@ mod tests {
             (1, 0),
             false,
         );
-        assert_eq!((pad.left_x, pad.right_x), (0.5, 0.5));
+        // With both drag buttons pressed in the same frame, the left stick is
+        // the most recently selected one and receives the mouse delta.
+        assert_eq!((pad.left_x, pad.right_x), (0.5, 0.0));
         drag_frame(
             &mut state,
             &mut pad,

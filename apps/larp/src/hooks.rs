@@ -3,7 +3,11 @@
 //! what a hook learns goes to the graphics side.
 
 use std::ffi::c_void;
+#[cfg(feature = "diagnostics")]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+#[cfg(feature = "diagnostics")]
+use std::time::Instant;
 
 static FENCE_WAIT_ORIG: AtomicUsize = AtomicUsize::new(0);
 static DEFAULT_COMPARE: AtomicUsize = AtomicUsize::new(0);
@@ -51,12 +55,36 @@ fn fence_reached(observed: u64, expected: u64) -> bool {
     observed.wrapping_sub(expected) & 0x0080_0000_0000_0000 == 0
 }
 
+#[cfg(feature = "diagnostics")]
+struct ProfiledFenceWait(Option<Instant>);
+
+#[cfg(feature = "diagnostics")]
+impl ProfiledFenceWait {
+    fn begin() -> Self {
+        static ON: OnceLock<bool> = OnceLock::new();
+        let on = *ON
+            .get_or_init(|| std::env::var("LARP_DISPATCH_PROFILE").is_ok_and(|value| value == "1"));
+        Self(on.then(Instant::now))
+    }
+}
+
+#[cfg(feature = "diagnostics")]
+impl Drop for ProfiledFenceWait {
+    fn drop(&mut self) {
+        if let Some(start) = self.0 {
+            larp_gpu::record_profiled_title_fence_wait(start.elapsed());
+        }
+    }
+}
+
 extern "system" fn fence_wait_detour(
     obj: *const c_void,
     expected: u64,
     desc: *const FenceDesc,
     mode: u8,
 ) {
+    #[cfg(feature = "diagnostics")]
+    let _profile_wait = ProfiledFenceWait::begin();
     let fallback = || {
         FALLBACKS.fetch_add(1, Ordering::Relaxed);
         type Original = extern "system" fn(*const c_void, u64, *const FenceDesc, u8);
@@ -2715,13 +2743,8 @@ pub fn frame_reset_for_hud(base: usize, mode: &larp_game::hooks::UpscalerMode) -
 /// itself, which asks the upscaler's pick and render size, as does every
 /// callback of the reset after it.
 extern "system" fn reset_sizes() {
-    // Output size change remakes RTs/DLSS while Streamline FG still holds
-    // prior-size colour/depth/MV — stack those and commit/pagefile blow
-    // (play.log: DLSS+FG then 4K→1080p hang). Free FG before that remake;
-    // next Present re-arms if FG is still asked.
-    if larp_hle::settings::output_pending() {
-        larp_gpu::slfg::release_for_resolution_change();
-    }
+    // resetting() drains and frees FG before every title RT remake, including
+    // OWN+FG toggles where the output resolution itself did not change.
     larp_hle::dlss::resetting();
     crate::resolution::resetting();
     crate::hud_virtual::resetting();
@@ -3510,14 +3533,9 @@ extern "C" fn first_person_selecting() {
             FIRST_PERSON_STATE.load(Ordering::Acquire),
         )
     }();
-    if state != 0 {
-        // SAFETY: the live object whose view mode the title's own test reads.
-        unsafe {
-            larp_hle::firstperson::selecting(
-                (state + FIRST_PERSON_MODE_AT.load(Ordering::Acquire)) as *mut u32,
-            )
-        };
-    }
+    // The first-person state hook now applies the transition at view_state::Update;
+    // retain the selector trampoline only for builds that still expose this hook.
+    let _ = (state, FIRST_PERSON_MODE_AT.load(Ordering::Acquire));
 }
 
 /// In place of the camera selector, whose arguments are not known: the

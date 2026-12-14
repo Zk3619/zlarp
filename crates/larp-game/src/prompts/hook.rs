@@ -555,6 +555,10 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
                     bytes = redrawn.len(),
                     "prompts: PlayStation symbols drawn into the icon movie"
                 ),
+                Style::Nintendo => tracing::info!(
+                    bytes = redrawn.len(),
+                    "prompts: Nintendo labels drawn into the icon movie"
+                ),
             }
             return Some(redrawn);
         }
@@ -628,6 +632,9 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
             }
             Style::PlayStation => {
                 tracing::info!("prompts: the title loads the icon movie with PlayStation symbols");
+            }
+            Style::Nintendo => {
+                tracing::info!("prompts: the title loads the icon movie with Nintendo labels");
             }
         }
     }

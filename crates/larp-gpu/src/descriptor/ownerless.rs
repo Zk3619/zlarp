@@ -7,6 +7,7 @@ use super::View;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 const ROW: usize = 160;
@@ -26,8 +27,14 @@ struct Backing {
 struct Resident {
     limit: usize,
     by_view: BTreeMap<View, u32>,
-    by_id: BTreeMap<u32, View>,
+    by_id: BTreeMap<u32, ResidentEntry>,
     fifo: VecDeque<u32>,
+}
+
+struct ResidentEntry {
+    view: View,
+    /// Atomic so read-side cache hits need not take the resident write lock.
+    asked_again: AtomicBool,
 }
 
 fn temporary() -> io::Result<File> {
@@ -146,23 +153,21 @@ impl Store {
         }
     }
     fn number(&self, view: &View) -> io::Result<u32> {
-        if let Some(&id) = self
+        if let Some(id) = self
             .resident
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .by_view
-            .get(view)
+            .requested(view)
         {
             return Ok(id);
         }
         let mut backing = self.backing.lock().unwrap_or_else(|e| e.into_inner());
         // Another writer may have appended this view while we waited for I/O.
-        if let Some(&id) = self
+        if let Some(id) = self
             .resident
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .by_view
-            .get(view)
+            .requested(view)
         {
             return Ok(id);
         }
@@ -192,7 +197,8 @@ impl Store {
             .by_id
             .get(&id)
         {
-            return Ok(view.clone());
+            view.asked_again.store(true, Ordering::Relaxed);
+            return Ok(view.view.clone());
         }
         let mut backing = self.backing.lock().unwrap_or_else(|e| e.into_inner());
         if id == 0 || id > backing.rows {
@@ -205,7 +211,8 @@ impl Store {
             .by_id
             .get(&id)
         {
-            return Ok(view.clone());
+            view.asked_again.store(true, Ordering::Relaxed);
+            return Ok(view.view.clone());
         }
         let mut bytes = [0; ROW];
         backing
@@ -222,20 +229,95 @@ impl Store {
 }
 
 impl Resident {
+    fn requested(&self, view: &View) -> Option<u32> {
+        let id = *self.by_view.get(view)?;
+        self.by_id
+            .get(&id)
+            .expect("resident view has an ID row")
+            .asked_again
+            .store(true, Ordering::Relaxed);
+        Some(id)
+    }
+
     fn cache(&mut self, id: u32, view: View) {
         if self.by_id.contains_key(&id) {
             return;
         }
         while self.fifo.len() >= self.limit {
             let old = self.fifo.pop_front().unwrap();
-            let view = self.by_id.remove(&old).unwrap();
+            let entry = self.by_id.get(&old).expect("FIFO ID has a resident row");
+            if entry.asked_again.swap(false, Ordering::Relaxed) {
+                self.fifo.push_back(old);
+                continue;
+            }
+            let view = self.by_id.remove(&old).unwrap().view;
             if self.by_view.get(&view) == Some(&old) {
                 self.by_view.remove(&view);
             }
         }
         self.by_view.insert(view.clone(), id);
-        self.by_id.insert(id, view);
+        self.by_id.insert(
+            id,
+            ResidentEntry {
+                view,
+                asked_again: AtomicBool::new(false),
+            },
+        );
         self.fifo.push_back(id);
+    }
+}
+
+#[cfg(test)]
+mod resident_tests {
+    use super::{Resident, View};
+    use std::collections::{BTreeMap, VecDeque};
+
+    fn resident(limit: usize) -> Resident {
+        Resident {
+            limit,
+            by_view: BTreeMap::new(),
+            by_id: BTreeMap::new(),
+            fifo: VecDeque::new(),
+        }
+    }
+
+    fn view(n: u64) -> View {
+        View::Constant(0x1_0000 + n * 256, 256)
+    }
+
+    #[test]
+    fn a_repeatedly_requested_view_gets_one_second_chance() {
+        let mut resident = resident(4);
+        for n in 0..4 {
+            resident.cache(n + 1, view(u64::from(n)));
+        }
+        assert_eq!(resident.requested(&view(0)), Some(1));
+        resident.cache(5, view(4));
+        assert!(resident.by_id.contains_key(&1));
+        assert!(!resident.by_id.contains_key(&2));
+        assert_eq!(
+            resident.fifo.iter().copied().collect::<Vec<_>>(),
+            vec![3, 4, 1, 5]
+        );
+        assert!(
+            !resident.by_id[&1]
+                .asked_again
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+
+    #[test]
+    fn a_second_chance_is_consumed_before_a_later_eviction() {
+        let mut resident = resident(2);
+        resident.cache(1, view(0));
+        resident.cache(2, view(1));
+        assert_eq!(resident.requested(&view(0)), Some(1));
+        resident.cache(3, view(2));
+        assert!(!resident.by_id.contains_key(&1));
+        resident.cache(4, view(3));
+        assert!(!resident.by_id.contains_key(&2));
+        assert!(resident.by_id.contains_key(&3));
+        assert_eq!(resident.fifo.len(), 2);
     }
 }
 

@@ -31,6 +31,8 @@ const PASS_PREP: usize = 0;
 const PASS_RESOLVE: usize = 1;
 const PASS_PREP_HDR: usize = 2;
 const PASS_RESOLVE_HDR: usize = 3;
+const PASS_HUD_MERGE: usize = 4;
+const PASS_HUD_MERGE_HDR: usize = 5;
 
 const FLAG_WRITE_MASK: u32 = 1;
 const FLAG_HAS_HUD_OVERLAY: u32 = 2;
@@ -294,6 +296,38 @@ void main(uint3 id : SV_DispatchThreadID) {
         dst1[p] = with_hud;
     }
 }
+#elif PASS == 4
+// HUD merge between passes (SDR): lays the untouched HUD delta onto the last
+// pass's picture, in the NR surface's own format, for a pass placed before_fg
+// after passes placed after_sr.
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= width || id.y >= height) return;
+    int2 p = int2(id.xy);
+    float4 orig = srcBare.Load(int3(p, 0));
+    float3 nr_rgb = sanitize_sdr(srcNr.Load(int3(p, 0)).rgb);
+    float4 shown = srcHud.Load(int3(p, 0));
+    float3 d = abs(shown.rgb - orig.rgb);
+    float w = saturate(max(d.r, max(d.g, d.b)) * hud_delta_gain);
+    float3 merged = lerp(nr_rgb, sanitize_sdr(shown.rgb), w);
+    dst0[p] = float4(as_nr_surface(merged), shown.a);
+}
+#elif PASS == 5
+// HUD merge between passes with the HDR bridge: the HUD's PQ colour is
+// brought into the tone-mapped SDR space the NR surface holds.
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= width || id.y >= height) return;
+    int2 p = int2(id.xy);
+    float4 orig = srcBare.Load(int3(p, 0));
+    float3 nr_rgb = sanitize_sdr(srcNr.Load(int3(p, 0)).rgb);
+    float4 shown = srcHud.Load(int3(p, 0));
+    float3 d = abs(shown.rgb - orig.rgb);
+    float w = saturate(max(d.r, max(d.g, d.b)) * hud_delta_gain);
+    float3 shown_sdr = sdr_from_rel(rel709_from_pq(sanitize_sdr(shown.rgb)));
+    float3 merged = lerp(nr_rgb, shown_sdr, w);
+    dst0[p] = float4(as_nr_surface(merged), shown.a);
+}
 #endif
 "#;
 
@@ -325,6 +359,8 @@ pub(crate) struct Shared {
     pipelines: [ID3D12PipelineState; 2],
     /// `PASS_PREP_HDR`, `PASS_RESOLVE_HDR` (`None` if they did not compile).
     hdr_pipelines: Option<[ID3D12PipelineState; 2]>,
+    /// `PASS_HUD_MERGE`, `PASS_HUD_MERGE_HDR` (`None` if they did not compile).
+    merge_pipelines: Option<[ID3D12PipelineState; 2]>,
     views: ID3D12DescriptorHeap,
     cpu: usize,
     gpu: u64,
@@ -426,6 +462,15 @@ impl Shared {
                 None
             }
         };
+        // The HUD merge passes may fail alone: a pass placed before_fg after
+        // passes placed after_sr then includes the HUD from the first pass.
+        let merge_pipelines = match (make(PASS_HUD_MERGE), make(PASS_HUD_MERGE_HDR)) {
+            (Ok(sdr), Ok(hdr)) => Some([sdr, hdr]),
+            (Err(why), _) | (_, Err(why)) => {
+                tracing::error!("dlssnr: {why}; HUD merge between passes unavailable");
+                None
+            }
+        };
         // SAFETY: live heap and device.
         unsafe {
             Ok(Self {
@@ -436,6 +481,7 @@ impl Shared {
                 root,
                 pipelines,
                 hdr_pipelines,
+                merge_pipelines,
                 next: AtomicU32::new(0),
             })
         }
@@ -444,6 +490,11 @@ impl Shared {
     /// Whether the HDR bridge's passes compiled.
     pub(crate) fn bridge_ready(&self) -> bool {
         self.hdr_pipelines.is_some()
+    }
+
+    /// Whether the HUD merge passes compiled.
+    pub(crate) fn hud_merge_ready(&self) -> bool {
+        self.merge_pipelines.is_some()
     }
 
     fn alloc_table(&self) -> (usize, u64) {
@@ -645,6 +696,50 @@ impl Shared {
         self.dispatch(list, pass, gpu, &constants, size);
     }
 
+    /// Records `PASS 4` / `PASS 5`: lays the untouched HUD delta from
+    /// `src_shown_hud` onto `src_nr` (the last pass's picture) into `dst_nr`,
+    /// both in the NR surface's format, for a pass placed before_fg.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_hud_merge(
+        &self,
+        device: &ID3D12Device,
+        list: &ID3D12GraphicsCommandList,
+        size: [u32; 2],
+        src_bare: &ID3D12Resource,
+        src_format: DXGI_FORMAT,
+        src_nr: &ID3D12Resource,
+        nr_format: DXGI_FORMAT,
+        dst_nr: &ID3D12Resource,
+        src_shown_hud: &ID3D12Resource,
+        hud_delta_gain: f32,
+        hdr: Option<&bridge::Params>,
+    ) {
+        if self.merge_pipelines.is_none() {
+            return;
+        }
+        let (cpu, gpu) = self.alloc_table();
+        self.write_srv(device, cpu, 0, src_bare, src_format);
+        self.write_srv(device, cpu, 1, src_nr, nr_format);
+        self.write_srv(device, cpu, 2, src_shown_hud, src_format);
+        self.write_uav(device, cpu, 0, dst_nr, nr_format);
+        let constants = with_bridge(
+            Constants {
+                width: size[0],
+                height: size[1],
+                hud_delta_gain,
+                ..Default::default()
+            },
+            hdr,
+            nr_format,
+        );
+        let pass = if hdr.is_some() {
+            PASS_HUD_MERGE_HDR
+        } else {
+            PASS_HUD_MERGE
+        };
+        self.dispatch(list, pass, gpu, &constants, size);
+    }
+
     fn dispatch(
         &self,
         list: &ID3D12GraphicsCommandList,
@@ -660,11 +755,14 @@ impl Shared {
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetComputeRootSignature(&self.root);
             // Bridge passes are only asked for when `bridge_ready`; else the SDR pass as before.
-            let pso = match (pass, &self.hdr_pipelines) {
-                (PASS_PREP_HDR, Some(h)) => &h[0],
-                (PASS_RESOLVE_HDR, Some(h)) => &h[1],
-                (PASS_PREP_HDR, None) => &self.pipelines[PASS_PREP],
-                (PASS_RESOLVE_HDR, None) => &self.pipelines[PASS_RESOLVE],
+            let pso = match (pass, &self.hdr_pipelines, &self.merge_pipelines) {
+                (PASS_PREP_HDR, Some(h), _) => &h[0],
+                (PASS_RESOLVE_HDR, Some(h), _) => &h[1],
+                (PASS_PREP_HDR, None, _) => &self.pipelines[PASS_PREP],
+                (PASS_RESOLVE_HDR, None, _) => &self.pipelines[PASS_RESOLVE],
+                (PASS_HUD_MERGE, _, Some(m)) => &m[0],
+                (PASS_HUD_MERGE_HDR, _, Some(m)) => &m[1],
+                (PASS_HUD_MERGE | PASS_HUD_MERGE_HDR, _, None) => &self.pipelines[PASS_RESOLVE],
                 _ => &self.pipelines[pass],
             };
             list.SetPipelineState(pso);
@@ -727,6 +825,11 @@ mod tests {
             compile_pass(PASS_RESOLVE_HDR).expect("PASS 3 (HDR resolve) must compile");
         assert!(!prep_hdr.is_empty());
         assert!(!resolve_hdr.is_empty());
+        let merge = compile_pass(PASS_HUD_MERGE).expect("PASS 4 (HUD merge) must compile");
+        let merge_hdr =
+            compile_pass(PASS_HUD_MERGE_HDR).expect("PASS 5 (HDR HUD merge) must compile");
+        assert!(!merge.is_empty());
+        assert!(!merge_hdr.is_empty());
     }
 
     /// The HLSL copy of the bridge uses the constants the Rust copy is tested with

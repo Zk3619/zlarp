@@ -226,6 +226,7 @@ pub struct Person {
 #[derive(Clone, Debug)]
 pub struct ChatLine {
     pub time: String,
+    pub channel: String,
     pub name: String,
     pub text: String,
     pub color: [u8; 3],
@@ -253,10 +254,18 @@ pub struct OnlinePanel {
     pub selected: usize,
     pub endpoint: String,
     pub join_password: String,
+    pub room: String,
+    pub room_password: String,
+    pub rooms: Vec<sixm_client::RoomInfo>,
+    pub party: Option<sixm_client::PartyInfo>,
+    pub party_invite_code: String,
+    pub party_target: String,
     pub server_password: String,
     pub status: String,
     pub connected: bool,
-    pub companion_running: bool,
+    /// How many test players are running; shown beside Remove so the panel
+    /// reflects adds and removals without a toggle label going stale.
+    pub companion_count: usize,
     pub model_name: String,
     pub models: Vec<String>,
 }
@@ -354,6 +363,7 @@ fn paint_online_panel(pixels: &mut [[u8; 4]], width: u32, height: u32, panel: &O
         larp_core::i18n::text("sixm.online.page.connect"),
         larp_core::i18n::text("sixm.online.page.local_server"),
         larp_core::i18n::text("sixm.online.page.character"),
+        larp_core::i18n::text("sixm.online.page.party"),
     ];
     let page = panel.page.min(pages.len() - 1);
     let px = (20.0 * scale).clamp(14.0, 24.0);
@@ -394,23 +404,54 @@ fn paint_online_panel(pixels: &mut [[u8; 4]], width: u32, height: u32, panel: &O
             larp_core::i18n::text("sixm.online.action.connect_to_server").into(),
             larp_core::i18n::text("sixm.online.action.create_local_server").into(),
             larp_core::i18n::format("sixm.online.current_character", &[&panel.model_name]),
-            if panel.companion_running {
-                larp_core::i18n::text("sixm.online.action.remove_test_player").into()
-            } else {
-                larp_core::i18n::text("sixm.online.action.create_test_player").into()
+            larp_core::i18n::text("sixm.online.action.create_test_player").into(),
+            {
+                let label = larp_core::i18n::text("sixm.online.action.remove_test_player");
+                if panel.companion_count == 0 {
+                    label.into()
+                } else {
+                    format!("{label} ({})", panel.companion_count)
+                }
             },
             larp_core::i18n::text("sixm.online.action.change_model").into(),
         ],
-        1 => vec![
-            larp_core::i18n::format("sixm.online.server_address", &[&panel.endpoint]),
-            larp_core::i18n::format(
-                "sixm.online.join_password",
-                &[&"*".repeat(panel.join_password.chars().count())],
-            ),
-            larp_core::i18n::text("sixm.online.connect").into(),
-            larp_core::i18n::text("sixm.online.disconnect").into(),
-            larp_core::i18n::text("sixm.online.back").into(),
-        ],
+        1 => {
+            let mut rows = vec![
+                larp_core::i18n::format("sixm.online.server_address", &[&panel.endpoint]),
+                larp_core::i18n::format("sixm.online.room", &[&panel.room]),
+                larp_core::i18n::format(
+                    "sixm.online.room_password",
+                    &[&"*".repeat(panel.room_password.chars().count())],
+                ),
+                larp_core::i18n::format(
+                    "sixm.online.join_password",
+                    &[&"*".repeat(panel.join_password.chars().count())],
+                ),
+                larp_core::i18n::text("sixm.online.connect").into(),
+                larp_core::i18n::text("sixm.online.disconnect").into(),
+                larp_core::i18n::text("sixm.online.back").into(),
+            ];
+            rows.extend(panel.rooms.iter().map(|room| {
+                let capacity = if room.max_players == 0 {
+                    larp_core::i18n::text("sixm.online.room_capacity_unlimited").to_owned()
+                } else {
+                    room.max_players.to_string()
+                };
+                let mut label = larp_core::i18n::format(
+                    "sixm.online.room_entry",
+                    &[&room.name, &room.mode, &room.players.to_string(), &capacity],
+                );
+                if room.password_protected {
+                    label.push_str(larp_core::i18n::text("sixm.online.room_locked_suffix"));
+                }
+                label
+            }));
+            rows.push(larp_core::i18n::format(
+                "sixm.online.create_room",
+                &[&panel.room],
+            ));
+            rows
+        }
         2 => vec![
             larp_core::i18n::format(
                 "sixm.online.local_server_password",
@@ -419,6 +460,50 @@ fn paint_online_panel(pixels: &mut [[u8; 4]], width: u32, height: u32, panel: &O
             larp_core::i18n::text("sixm.online.action.start_local_server").into(),
             larp_core::i18n::text("sixm.online.back").into(),
         ],
+        4 => {
+            let mut rows = vec![larp_core::i18n::format(
+                "sixm.online.party.invite_code",
+                &[&panel.party_invite_code],
+            )];
+            if let Some(party) = &panel.party {
+                let party_name = if party.name.is_empty() {
+                    larp_core::i18n::text("sixm.online.party.unnamed").to_owned()
+                } else {
+                    party.name.clone()
+                };
+                rows.push(larp_core::i18n::format(
+                    "sixm.online.party.summary",
+                    &[&party_name, &party.leader.to_string()],
+                ));
+                rows.extend(party.members.iter().map(|member| {
+                    let mut label = larp_core::i18n::format(
+                        "sixm.online.party.member",
+                        &[&member.name, &member.id.to_string()],
+                    );
+                    if member.leader {
+                        label.push_str(larp_core::i18n::text("sixm.online.party.leader_suffix"));
+                    }
+                    label
+                }));
+                rows.push(larp_core::i18n::text("sixm.online.party.join_with_code").into());
+                rows.push(larp_core::i18n::text("sixm.online.party.leave").into());
+                rows.push(larp_core::i18n::format(
+                    "sixm.online.party.invite_player_id",
+                    &[&panel.party_target],
+                ));
+                rows.push(larp_core::i18n::text("sixm.online.party.invite_player").into());
+                rows.push(larp_core::i18n::format(
+                    "sixm.online.party.move_to_room",
+                    &[&panel.room],
+                ));
+                rows.push(larp_core::i18n::text("sixm.online.party.move").into());
+            } else {
+                rows.push(larp_core::i18n::text("sixm.online.party.none").into());
+                rows.push(larp_core::i18n::text("sixm.online.party.create").into());
+                rows.push(larp_core::i18n::text("sixm.online.party.join_with_code").into());
+            }
+            rows
+        }
         _ => {
             let mut rows = panel.models.clone();
             if !panel.connected {
@@ -437,6 +522,28 @@ fn paint_online_panel(pixels: &mut [[u8; 4]], width: u32, height: u32, panel: &O
         .selected
         .saturating_sub(visible_rows / 2)
         .min(rows.len().saturating_sub(visible_rows));
+
+    // Publish hit rectangles to the optional mouse layer. Geometry is in this
+    // framebuffer's pixels; the host scales mouse coordinates into it.
+    if larp_trainer::panel_mouse::enabled() {
+        use larp_trainer::panel_mouse::{Panel, Row};
+        let row_rects: Vec<Row> = (0..visible_rows)
+            .filter(|&v| first_row + v < rows.len())
+            .map(|v| Row {
+                top: first_y + v as i32 * stride - 4,
+                bottom: first_y + v as i32 * stride - 4 + stride - 2,
+                index: first_row + v,
+            })
+            .collect();
+        larp_trainer::panel_mouse::publish_on(
+            Panel::Online,
+            (x + 20, y + 125, x + w - 20, first_y + visible_rows as i32 * stride),
+            row_rects,
+            panel.selected,
+            (width, height),
+        );
+    }
+
     for (i, text) in rows.iter().enumerate().skip(first_row).take(visible_rows) {
         let visible_index = i - first_row;
         let ry = first_y + visible_index as i32 * stride;
@@ -486,6 +593,7 @@ fn paint_online_panel(pixels: &mut [[u8; 4]], width: u32, height: u32, panel: &O
         1 => larp_core::i18n::text("sixm.online.footer.connect"),
         2 => larp_core::i18n::text("sixm.online.footer.start_server"),
         3 => larp_core::i18n::text("sixm.online.footer.choose_character"),
+        4 => larp_core::i18n::text("sixm.online.footer.party"),
         _ => larp_core::i18n::text("sixm.online.footer.open"),
     };
     let footer_px = (px * 0.48).clamp(7.0, 12.0);
@@ -610,7 +718,12 @@ fn paint_chat(pixels: &mut [[u8; 4]], width: u32, height: u32, scene: &Scene) {
         .flatten()
         .map(|line| {
             (
-                format!("{} {}:", line.time, line.name),
+                format!(
+                    "{} [{}] {}:",
+                    line.time,
+                    line.channel.to_ascii_uppercase(),
+                    line.name
+                ),
                 line.color,
                 line.text.clone(),
             )
@@ -640,7 +753,11 @@ fn paint_chat(pixels: &mut [[u8; 4]], width: u32, height: u32, scene: &Scene) {
     }
     if let Some(draft) = &scene.draft {
         let top = bottom - stride;
-        let body = format!("> {draft}_");
+        let body = if draft.is_empty() {
+            "> /all /lobby /room /team /party /nearby /dm <id>_".to_string()
+        } else {
+            format!("> {draft}_")
+        };
         blit_line(
             pixels,
             width,
@@ -704,11 +821,7 @@ fn blit_line(
     } else {
         (px * 0.35).round() as i32
     };
-    let body = if prefix.is_empty() {
-        color
-    } else {
-        [236, 236, 232]
-    };
+    let body = color;
     let text_ink = if prefix.is_empty() {
         ink_left(&tmask, tw, th)
     } else {

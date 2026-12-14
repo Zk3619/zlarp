@@ -90,7 +90,8 @@ mod wanted_tests {
 }
 
 /// The upscalers: the title's own (TAA2), DLSS, FSR, DittoSR, and DLSS Ray
-/// Reconstruction (never the default: only when asked for, `dlss-rr`).
+/// Reconstruction (never the default: only when asked for with
+/// [`ask_ray_reconstruction`], and only while DLSS is the upscaler).
 pub const OWN: u32 = 0;
 pub const DLSS: u32 = 1;
 pub const FSR: u32 = 2;
@@ -103,6 +104,9 @@ const DEFAULT: u32 = u32::MAX;
 /// output size (an `f32`'s bits).
 static ASKED_UPSCALER: AtomicU32 = AtomicU32::new(DEFAULT);
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
+/// Ray Reconstruction asked for ([`ask_ray_reconstruction`]): DLSS's
+/// denoiser, not an upscaler of its own, so it answers only while DLSS does.
+static ASKED_RR: AtomicBool = AtomicBool::new(false);
 
 /// What the title is answered with: the scale's bits, the upscaler above
 /// them ([`UPSCALER_SHIFT`]); nothing until the title first asks.
@@ -157,17 +161,31 @@ fn upscaler_of(taken: u64) -> u32 {
     (taken >> UPSCALER_SHIFT) as u32
 }
 
-/// The upscaler asked for, as it can answer: the default is DLSS where it
-/// is ready, else FSR where it is, else the title's own; one asked that is
-/// not ready leaves the title's own ([`status`] says why), except Ray
-/// Reconstruction falls back to Super Resolution when RR is not ready.
-fn asked_upscaler() -> u32 {
-    match ASKED_UPSCALER.load(Relaxed) {
+/// The upscaler that answers for `base` asked and `rr` (Ray Reconstruction
+/// asked): the default is DLSS where it is ready, else FSR where it is, else
+/// the title's own; one asked that is not ready leaves the title's own
+/// ([`status`] says why). Ray Reconstruction answers only while DLSS does:
+/// with any other upscaler the ask is kept but ignored, and with DLSS ready
+/// but RR not, DLSS Super Resolution answers in its place.
+fn effective_asked(base: u32, rr: bool) -> u32 {
+    if rr && matches!(base, DLSS | DEFAULT) {
+        if ready(DLSS) {
+            return if ready(DLSS_RR) { DLSS_RR } else { DLSS };
+        }
+        // Neither DLSS nor RR: FSR where it is (the old `dlss-rr` fallback),
+        // else the title's own.
+        return [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN);
+    }
+    match base {
         DEFAULT => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN),
         u if ready(u) => u,
-        DLSS_RR => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN),
         _ => OWN,
     }
+}
+
+/// The upscaler asked for, as it can answer (see [`effective_asked`]).
+fn asked_upscaler() -> u32 {
+    effective_asked(ASKED_UPSCALER.load(Relaxed), ASKED_RR.load(Relaxed))
 }
 
 fn asked_for() -> u64 {
@@ -181,26 +199,53 @@ fn rr_selected(context_rr: bool, asked: u32) -> bool {
     context_rr && asked == DLSS_RR
 }
 
-/// Asks for an upscaler: [`OWN`], [`DLSS`], [`FSR`], [`DITTO`] or [`DLSS_RR`];
-/// `None` (or any other number) for the default. From any thread, taken at
-/// the title's frame reset (module comment).
+/// Asks for an upscaler: [`OWN`], [`DLSS`], [`FSR`] or [`DITTO`]; `None` (or
+/// any other number) for the default. Ray Reconstruction is asked for on its
+/// own ([`ask_ray_reconstruction`]); [`DLSS_RR`] here is the old combined
+/// ask (`dlss-rr`): DLSS with Ray Reconstruction on. From any thread, taken
+/// at the title's frame reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
-    let which = which
-        .filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO | DLSS_RR))
-        .unwrap_or(DEFAULT);
-    let was = ASKED_UPSCALER.swap(which, Relaxed);
-    if was == which {
+    let (base, rr) = match which {
+        Some(DLSS_RR) => (DLSS, true),
+        Some(w) if matches!(w, OWN | DLSS | FSR | DITTO) => (w, ASKED_RR.load(Relaxed)),
+        _ => (DEFAULT, ASKED_RR.load(Relaxed)),
+    };
+    apply_ask(base, rr);
+}
+
+/// Asks for DLSS Ray Reconstruction on or off. RR is DLSS's denoiser, not an
+/// upscaler of its own: it answers only while DLSS is the upscaler
+/// ([`ask_upscaler`]). An ask made under FSR, DittoSR or the title's own
+/// upscaler is kept for when DLSS is asked again, and ignored until then.
+/// From any thread, taken at the title's frame reset.
+pub fn ask_ray_reconstruction(on: bool) {
+    apply_ask(ASKED_UPSCALER.load(Relaxed), on);
+}
+
+/// Whether Ray Reconstruction is asked for (it answers only under DLSS).
+pub fn ray_reconstruction() -> bool {
+    ASKED_RR.load(Relaxed)
+}
+
+fn apply_ask(base: u32, rr: bool) {
+    let was = effective_asked(ASKED_UPSCALER.load(Relaxed), ASKED_RR.load(Relaxed));
+    let prev_base = ASKED_UPSCALER.swap(base, Relaxed);
+    let prev_rr = ASKED_RR.swap(rr, Relaxed);
+    if prev_base == base && prev_rr == rr {
         return;
     }
+    let now = effective_asked(base, rr);
     // Leaving RR: stop G-buffer watch and drop decode textures immediately so
     // a delayed title reset cannot keep the RR CPU/GPU tax for many frames.
-    if was == DLSS_RR && which != DLSS_RR {
+    if was == DLSS_RR && now != DLSS_RR {
         leave_ray_reconstruction();
     }
-    // Upscaler / scale change allocates a new resource set. Always empty kept
-    // mips — FG light reset left ~12GB resident, then DLSS create OOM'd
-    // (0x8007000E → STATUS_STACK_BUFFER_OVERRUN abort) when enabling DLSS amid FG.
-    request_frame_reset();
+    if was != now {
+        // Upscaler / scale change allocates a new resource set. Always empty kept
+        // mips — FG light reset left ~12GB resident, then DLSS create OOM'd
+        // (0x8007000E → STATUS_STACK_BUFFER_OVERRUN abort) when enabling DLSS amid FG.
+        request_frame_reset();
+    }
 }
 
 /// `upscaler` ([`DLSS`] or [`FSR`]) cannot answer in this run: why, for
@@ -420,22 +465,35 @@ pub fn status() -> String {
         return larp_core::i18n::format("status.not_there", &[&unavailable_reason(why)]);
     }
     let mut said = Vec::new();
-    let asked = ASKED_UPSCALER.load(Relaxed);
-    if matches!(asked, DLSS | FSR | DITTO | DLSS_RR) && !ready(asked) {
-        let fallback = if asked == DLSS_RR {
+    let base = ASKED_UPSCALER.load(Relaxed);
+    let rr = ASKED_RR.load(Relaxed);
+    // What was asked and cannot answer: the upscaler itself, or RR under DLSS.
+    let missing_one = if matches!(base, DLSS | FSR | DITTO) && !ready(base) {
+        Some(base)
+    } else if rr && matches!(base, DLSS | DEFAULT) && ready(DLSS) && !ready(DLSS_RR) {
+        Some(DLSS_RR)
+    } else {
+        None
+    };
+    if let Some(what) = missing_one {
+        let fallback = if what == DLSS_RR {
             MISSING[0].get()
         } else {
             None
         };
-        let why = MISSING[asked as usize - 1]
+        let why = MISSING[what as usize - 1]
             .get()
             .or(fallback)
             .map(|why| unavailable_reason(why))
             .unwrap_or_else(|| larp_core::i18n::text("status.not_readied").to_owned());
         said.push(larp_core::i18n::format(
             "status.upscaler_missing",
-            &[&name(asked), &why],
+            &[&name(what), &why],
         ));
+    }
+    // RR is DLSS's denoiser: asked for under another upscaler it does nothing.
+    if rr && !(matches!(base, DLSS | DEFAULT) && ready(DLSS)) {
+        said.push(larp_core::i18n::text("status.rr_needs_dlss").to_owned());
     }
     match TAKEN.load(Relaxed) {
         taken if taken != NOT_TAKEN && taken != asked_for() => {
@@ -573,8 +631,12 @@ pub(crate) fn on() -> bool {
 /// FG Off↔On uses [`request_fg_light_frame_reset`]: skip emptying kept mips
 /// so the toggle does not refill hundreds of MB from disk while DLSS-G allocates.
 pub fn resetting() {
-    crate::slotfree::frame_reset();
     let before_mb = card_used_mb();
+    // Drain GPU readers before invalidating descriptor/slot ownership. FG's
+    // old 4K allocations must also leave before the title allocates new RTs.
+    crate::slfg::release_for_resolution_change();
+    let settle_ms = reset_settle_ms();
+    crate::slotfree::frame_reset();
     let light = FG_LIGHT_RESET.swap(false, Ordering::AcqRel);
     let freed_mips = if light {
         tracing::info!(
@@ -585,7 +647,6 @@ pub fn resetting() {
     } else {
         crate::mips::empty_kept_for_frame_reset()
     };
-    let settle_ms = reset_settle_ms();
     crate::shadow::let_go_idle();
     let after_mb = card_used_mb();
     let asked = asked_for();
@@ -2434,7 +2495,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     }
     // SAFETY: made by `create_context`, alive until the title destroys it.
     let ctx = unsafe { &*ctx.cast::<Context>() };
-    let rr_selected = rr_selected(ctx.rr, ASKED_UPSCALER.load(Relaxed));
+    let rr_selected = rr_selected(ctx.rr, asked_upscaler());
     let title_list = read::<usize>(desc, 0x10) as This;
     // `FfxApiResource`: the resource first, 0x30 bytes each.
     let resource = |offset: usize| read::<usize>(desc, offset) as This;

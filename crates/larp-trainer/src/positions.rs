@@ -4,7 +4,6 @@ use std::sync::Mutex;
 
 pub const COUNT: usize = 10;
 const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
-const SET_ENTITY_HEADING: u64 = 0xBA3B_9AE4_30D4_63F9;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Slot {
@@ -89,22 +88,8 @@ pub fn activate(g: &Game, k: usize, over: bool) -> String {
     let saved = SLOTS.lock().unwrap().get(k).copied().flatten();
     match saved {
         Some(s) if !over => {
-            if !crate::spawn::teleport(g, e, s.p) {
-                return "teleport failed".into();
-            }
-            crate::scriptthread::entity_cmd(
-                g.base,
-                e,
-                SET_ENTITY_HEADING,
-                &[u64::from(s.heading.to_bits())],
-            );
-            if car {
-                crate::scriptthread::entity_cmd(
-                    g.base,
-                    e,
-                    crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY,
-                    &[0, 0, 0],
-                );
+            if !crate::teleport::go(*g, s.p, Some(s.heading), false, true) {
+                return tr("teleport failed").into();
             }
             format!(
                 "at slot {}{}",

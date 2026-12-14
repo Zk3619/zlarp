@@ -70,9 +70,12 @@ fn xinput() -> Option<GetState> {
     })
 }
 
-fn pad_held(mask: u32) -> bool {
+pub(crate) fn pad_held(mask: u32) -> bool {
     if mask == 0 {
         return false;
+    }
+    if let Some(p) = crate::input::pad() {
+        return crate::input::buttons(p) & mask == mask;
     }
     let Some(get) = xinput() else { return false };
     for slot in 0..4 {
@@ -94,10 +97,55 @@ fn pad_held(mask: u32) -> bool {
     false
 }
 
+/// Current host pad state used by trainer features that need stick/trigger
+/// input in addition to the configurable hotkey edge. Values are normalized
+/// to the same XInput range used by Kerosene (sticks are -1..1, triggers 0..1).
+pub(crate) fn pad_state() -> Option<(u32, f32, f32, f32, f32)> {
+    if let Some(p) = crate::input::pad() {
+        return Some((
+            u32::from(p.buttons),
+            f32::from(p.lx) / 32767.,
+            f32::from(p.ly) / 32767.,
+            f32::from(p.lt) / 255.,
+            f32::from(p.rt) / 255.,
+        ));
+    }
+    let get = xinput()?;
+    for slot in 0..4 {
+        let mut st = State::default();
+        if unsafe { get(slot, &mut st) } != 0 {
+            continue;
+        }
+        return Some((
+            u32::from(st.gamepad.buttons),
+            f32::from(st.gamepad.thumb_lx) / 32767.0,
+            f32::from(st.gamepad.thumb_ly) / 32767.0,
+            f32::from(st.gamepad.left_trigger) / 255.0,
+            f32::from(st.gamepad.right_trigger) / 255.0,
+        ));
+    }
+    None
+}
+
 pub fn down() -> bool {
     let key = KEY_FP.load(Ordering::Relaxed);
     if key != 0 && crate::pressed(key) {
         return true;
     }
     pad_held(PAD_FP.load(Ordering::Relaxed))
+}
+
+// Optional chords: disabled until explicitly selected; preserve the host pad map.
+pub const PAD_CHOICES: &[(u32, &str)] = &[
+    (0, "None"),
+    (PAD_LB | PAD_A, "LB + A"),
+    (PAD_LB | PAD_X, "LB + X"),
+    (PAD_LB | PAD_R3, "LB + R3"),
+    (PAD_BACK | PAD_A, "Back + A"),
+];
+pub fn pad_name(mask: u32) -> &'static str {
+    PAD_CHOICES
+        .iter()
+        .find(|p| p.0 == mask)
+        .map_or("None", |p| p.1)
 }

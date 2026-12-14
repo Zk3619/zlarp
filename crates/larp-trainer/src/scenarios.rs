@@ -202,6 +202,15 @@ pub fn run(g: &Game, scenario: Option<u32>) -> String {
     }
 }
 
+/// Inspector scenarios address its selected handle directly, independently of
+/// the world scenario page's target/method choices.
+pub fn on_selected(g:Game,hash:u32)->String {
+    let Some((_,h))=crate::appearance::selected(g) else{return crate::lang::tr("That ped is gone").into()};
+    let lock=crate::inspector::options().3;
+    let ok=st::call(move||{if native(0xd1f0e9882bd42914,&h)?[0]&255==0{return None}if lock{native(0x9268240b607556b2,&[h[0],h[1],1]);native(0xf043fd1068e2c789,&[h[0],h[1],1]);}native(0xedd6eab0adb4abc9,&[h[0],h[1],u64::from(hash),0,1,0,u64::from((-1f32).to_bits()),0])}).flatten().is_some();
+    crate::lang::tr(if ok{"Applied"}else{"Trainer action failed"}).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

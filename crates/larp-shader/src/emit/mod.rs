@@ -209,27 +209,111 @@ pub fn shader_opt() -> u32 {
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or
 /// unreadable.
 fn parse_shader_opt(value: Option<&str>) -> u32 {
-    let parsed = value
-        .map(str::trim)
-        .and_then(|v| match v.strip_prefix("0x") {
-            Some(hex) => u32::from_str_radix(hex, 16).ok(),
-            None => v.parse().ok(),
-        });
-    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::ALL)
+    let Some((digits, radix)) = shader_number_digits(value) else {
+        return bitcode::opt::ALL;
+    };
+    if digits.is_empty() {
+        return bitcode::opt::ALL;
+    }
+    let mut low = 0u32;
+    for c in digits.chars() {
+        let Some(digit) = c.to_digit(radix) else {
+            return bitcode::opt::ALL;
+        };
+        low = low.wrapping_mul(radix).wrapping_add(digit);
+    }
+    low & bitcode::opt::ALL
 }
 
 /// `LARP_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
 /// unreadable or 0.
 fn parse_loop_limit(value: Option<&str>) -> u32 {
-    let parsed = value
-        .map(str::trim)
-        .and_then(|v| match v.strip_prefix("0x") {
-            Some(hex) => u32::from_str_radix(hex, 16).ok(),
-            None => v.parse().ok(),
-        });
-    match parsed {
-        Some(n) if n > 0 => n,
+    match parse_shader_number(value) {
+        Some(n) if n > 0 => n.min(u128::from(u32::MAX)) as u32,
         _ => lower::LOOP_LIMIT,
+    }
+}
+
+/// Digits and radix of a decimal or `0x` shader environment value.
+fn shader_number_digits(value: Option<&str>) -> Option<(&str, u32)> {
+    let value = value?.trim();
+    let unsigned = value.strip_prefix('+').unwrap_or(value);
+    if let Some(hex) = unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0X"))
+    {
+        Some((hex, 16))
+    } else {
+        Some((unsigned, 10))
+    }
+}
+
+/// A positive shader setting, saturating so oversized loop limits reach the
+/// caller's clamp instead of falling back to a default.
+fn parse_shader_number(value: Option<&str>) -> Option<u128> {
+    let (digits, radix) = shader_number_digits(value)?;
+    if digits.is_empty() {
+        return None;
+    }
+    let radix = u128::from(radix);
+    let mut number = 0u128;
+    for digit in digits.chars() {
+        let digit = u128::from(digit.to_digit(radix as u32)?);
+        number = number.saturating_mul(radix).saturating_add(digit);
+    }
+    Some(number)
+}
+
+#[cfg(test)]
+mod shader_environment_tests {
+    use super::{bitcode::opt::ALL, lower, parse_loop_limit, parse_shader_opt};
+
+    #[test]
+    fn shader_opt_accepts_uppercase_hex_and_leading_plus() {
+        for value in ["16", "+16", "0x10", "0X10", "+0x10", "+0X10"] {
+            assert_eq!(parse_shader_opt(Some(value)), 16, "{value:?}");
+        }
+        assert_eq!(parse_shader_opt(Some("0X1F")), 0x1f & ALL);
+    }
+
+    #[test]
+    fn shader_opt_overflow_keeps_the_low_pass_bits() {
+        assert_eq!(parse_shader_opt(Some("4294967296")), 0);
+        assert_eq!(parse_shader_opt(Some("4294967312")), 16 & ALL);
+        assert_eq!(parse_shader_opt(Some("0x100000010")), 16 & ALL);
+        assert_eq!(parse_shader_opt(Some("4294967295")), ALL);
+        assert_eq!(parse_shader_opt(None), ALL);
+        assert_eq!(parse_shader_opt(Some("junk")), ALL);
+        assert_eq!(
+            parse_shader_opt(Some("340282366920938463463374607431768211456")),
+            0
+        );
+        assert_eq!(
+            parse_shader_opt(Some("340282366920938463463374607431768211472")),
+            16 & ALL
+        );
+        assert_eq!(parse_shader_opt(Some(&format!("0x1{}", "0".repeat(32)))), 0);
+    }
+
+    #[test]
+    fn loop_limit_accepts_uppercase_hex_and_clamps_overflow() {
+        for value in ["16", "+16", "0x10", "0X10", "+0x10", "+0X10"] {
+            assert_eq!(parse_loop_limit(Some(value)), 16, "{value:?}");
+        }
+        assert_eq!(parse_loop_limit(Some("+0X1F")), 0x1f);
+        assert_eq!(parse_loop_limit(Some("4294967296")), u32::MAX);
+        assert_eq!(parse_loop_limit(Some("0x100000000")), u32::MAX);
+        assert_eq!(
+            parse_loop_limit(Some("340282366920938463463374607431768211456")),
+            u32::MAX
+        );
+        assert_eq!(
+            parse_loop_limit(Some(&format!("0x1{}", "0".repeat(32)))),
+            u32::MAX
+        );
+        assert_eq!(parse_loop_limit(Some("0")), lower::LOOP_LIMIT);
+        assert_eq!(parse_loop_limit(None), lower::LOOP_LIMIT);
+        assert_eq!(parse_loop_limit(Some("junk")), lower::LOOP_LIMIT);
     }
 }
 

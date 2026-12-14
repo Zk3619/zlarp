@@ -29,7 +29,7 @@ use crate::modules::gameinput::mouse;
 pub(super) struct Place {
     tab: usize,
     /// Per tab: the row picked (an index into the tab's rows).
-    row: Vec<usize>,
+    pub(super) row: Vec<usize>,
     /// Asking whether to reset the tab's options to their defaults.
     ask_reset: bool,
     /// Asking whether to enable MFG Unlocker (next start).
@@ -113,6 +113,53 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         ],
     ),
     (
+        "look.tab.subtitle",
+        &[
+            (
+                "look.section.subtitle_general",
+                &[
+                    "game_subtitles",
+                    "game_subtitle_language",
+                    "game_subtitle_bilingual",
+                    "game_subtitle_background",
+                    "game_subtitle_backdrop",
+                ],
+            ),
+            (
+                "look.section.subtitle_speaker",
+                &[
+                    "game_subtitle_speaker_passerby",
+                    "game_subtitle_speaker_police",
+                    "game_subtitle_speaker_swat",
+                    "game_subtitle_speaker_air",
+                    "game_subtitle_speaker_radio",
+                    "game_subtitle_speaker_music",
+                ],
+            ),
+            (
+                "look.section.subtitle_band",
+                &[
+                    "game_subtitle_top_zone",
+                    "game_subtitle_top_filter",
+                    "game_subtitle_top_margin",
+                    "game_subtitle_bottom_margin",
+                    "game_subtitle_top_height",
+                    "game_subtitle_bottom_height",
+                ],
+            ),
+            (
+                "look.section.subtitle_lyrics",
+                &[
+                    "game_subtitle_lyrics_side",
+                    "game_subtitle_lyrics_style",
+                    "game_subtitle_lyrics_align",
+                    "game_subtitle_lyrics_fixed",
+                    "game_subtitle_karaoke",
+                ],
+            ),
+        ],
+    ),
+    (
         "look.tab.controls",
         &[
             (
@@ -170,6 +217,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &[
                     "+graphics_preset",
                     "upscaler",
+                    "dlss_rr",
                     "scaling_mode",
                     "upscaler_mode",
                     "upscaler_sharpening",
@@ -196,6 +244,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             (
                 "look.section.dlss5_layer1",
                 &[
+                    "dlss_nr_place",
                     "dlss_nr_style",
                     "dlss_nr_intensity",
                     "dlss_nr_local_tone",
@@ -207,6 +256,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             (
                 "look.section.dlss5_layer2",
                 &[
+                    "dlss_nr_l2_place",
                     "dlss_nr_l2_style",
                     "dlss_nr_l2_intensity",
                     "dlss_nr_l2_local_tone",
@@ -218,6 +268,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             (
                 "look.section.dlss5_layer3",
                 &[
+                    "dlss_nr_l3_place",
                     "dlss_nr_l3_style",
                     "dlss_nr_l3_intensity",
                     "dlss_nr_l3_local_tone",
@@ -346,7 +397,14 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if k == "*console" {
                                 return Some(Item::Console);
                             }
-                            let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
+                            // Subtitle options live on their own page; the
+                            // display tab keeps only Picture ones.
+                            let o = find(k).filter(|&o| {
+                                matches!(
+                                    s.opts[o].def.page,
+                                    Page::Picture | Page::Subtitle
+                                )
+                            })?;
                             placed[o] = true;
                             Some(Item::Opt(o))
                         })
@@ -356,7 +414,8 @@ fn tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         })
         .collect();
-    tabs[1].sections.insert(
+    // The subtitle tab was inserted at index 1, so Controls shifted to 2.
+    tabs[2].sections.insert(
         0,
         Section {
             title: "look.section.pad",
@@ -390,7 +449,7 @@ fn tabs(s: &State) -> Vec<Tab> {
     ] {
         let first = mouse::CONTROLS.iter().position(|m| m.key == first).unwrap();
         let last = mouse::CONTROLS.iter().position(|m| m.key == last).unwrap();
-        tabs[1].sections.push(Section {
+        tabs[2].sections.push(Section {
             title,
             items: (first..=last).map(Item::Binding).collect(),
         });
@@ -403,6 +462,15 @@ fn tabs(s: &State) -> Vec<Tab> {
     tabs[0].sections.push(Section {
         title: "look.section.other",
         items: other,
+    });
+    // Subtitle options this layout does not name: under "Other" on their own tab.
+    let subtitle_other: Vec<Item> = (0..s.opts.len())
+        .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Subtitle)
+        .map(Item::Opt)
+        .collect();
+    tabs[1].sections.push(Section {
+        title: "look.section.other",
+        items: subtitle_other,
     });
     let performance: Vec<Item> = (0..s.opts.len())
         .filter(|&o| s.opts[o].def.page == Page::Performance)
@@ -572,6 +640,19 @@ pub(super) fn act_on_mfg_ask(s: &mut State, act: u32) -> bool {
         s.menu.note = None;
     }
     true
+}
+
+/// Select an absolute item on the current tab (mouse hit-testing has no
+/// up/down presses to replay). `index` is an item index, not a line index — the
+/// headings in the painted list are not selectable.
+pub(super) fn select(s: &mut State, index: usize) {
+    let tabs = tabs(s);
+    let n = tabs.len();
+    let tab = s.menu.look.tab.min(n - 1);
+    let len = rows(&tabs[tab]).len();
+    s.menu.look.row.resize(n, 0);
+    s.menu.look.row[tab] = index.min(len.saturating_sub(1));
+    s.menu.note = None;
 }
 
 /// The new look's share of a press: `act`, the actions pressed or repeating.
@@ -1357,6 +1438,9 @@ fn view(s: &State) -> View {
                     );
                 }
             }
+            if opt.def.key == "dlss_rr" && unused(s, opt) {
+                notes.push(t("status.rr_needs_dlss").to_owned());
+            }
             match (&opt.env, opt.def.env) {
                 (Some((text, _)), Some(var)) => {
                     notes.push(larp_core::i18n::format("menu.effect.env", &[&var, text]))
@@ -1474,11 +1558,19 @@ fn upscaler_on(s: &State) -> bool {
         .is_none_or(|v| v != 0.0)
 }
 
+/// Whether DLSS is the upscaler (the default is DLSS where the card has it).
+fn dlss_selected(s: &State) -> bool {
+    opt_of(s, "upscaler")
+        .and_then(value_of)
+        .is_none_or(|v| v == 1.0)
+}
+
 /// Whether the option does nothing as the others stand.
 fn unused(s: &State, opt: &super::Opt) -> bool {
     match opt.def.key {
         "scaling_mode" => upscaler_on(s),
         "upscaler_mode" => !upscaler_on(s),
+        "dlss_rr" => !dlss_selected(s),
         _ => false,
     }
 }
@@ -2306,6 +2398,16 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let (lx0, lx1): (f32, f32) = (33.0, 970.0);
     let arrow_right = 925.0;
     let yes_no = (t("menu.choice.on"), t("menu.choice.off"));
+    // The overlay squeezes a painted picture before copying it into the
+    // framebuffer; hit boxes have to go through the same transform.
+    let (fx, fy) = larp_gpu::overlay::frame_squeeze((w, h));
+    let (sw, sh) = (
+        ((w as f32 * fx).round() as usize).clamp(1, w.max(1) as usize) as u32,
+        ((h as f32 * fy).round() as usize).clamp(1, h.max(1) as usize) as u32,
+    );
+    let map_x = |x: f32| ((w - sw) / 2) as f32 + x * fx;
+    let map_y = |y: f32| ((h - sh) / 2) as f32 + y * fy;
+    let mut hits: Vec<larp_trainer::panel_mouse::Row> = Vec::new();
     let mut counter = (0, 0);
     for (i, (l, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
         if matches!(l, Line::Row { .. }) {
@@ -2339,6 +2441,13 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 dim,
                 pending,
             } => {
+                // `counter.1` counts selectable rows, so it is the item index
+                // the menu's keyboard navigation uses.
+                hits.push(larp_trainer::panel_mouse::Row {
+                    top: map_y(geo.y(y0)) as i32,
+                    bottom: map_y(geo.y(y1)) as i32,
+                    index: counter.1 - 1,
+                });
                 let picked = i == v.picked;
                 let ink = if picked {
                     INK
@@ -2562,6 +2671,20 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
             'A',
             v.pad,
             foot_px,
+        );
+    }
+    if larp_trainer::panel_mouse::enabled() && !v.ask_reset && !v.ask_mfg {
+        larp_trainer::panel_mouse::publish_on(
+            larp_trainer::panel_mouse::Panel::Settings,
+            (
+                map_x(geo.x(lx0)) as i32,
+                map_y(geo.y(top)) as i32,
+                map_x(geo.x(lx1)) as i32,
+                map_y(geo.y(bottom)) as i32,
+            ),
+            hits,
+            counter.0.saturating_sub(1),
+            (w, h),
         );
     }
     Some((w, h, c.finish()))

@@ -47,6 +47,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use larp_core::config::parse_saturating_u128;
 use windows::Win32::Graphics::Direct3D12::*;
 
 #[cfg(test)]
@@ -124,10 +125,10 @@ const RETAINED_MB_DEFAULT: u64 = 1024;
 /// not a number; 0 retains none). Unbounded, a run of 94,000 pipelines
 /// kept 4.9 GB of blobs it would mostly never read again.
 fn retained_cap(value: Option<&str>) -> u64 {
-    value
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(RETAINED_MB_DEFAULT)
-        .saturating_mul(1 << 20)
+    let mb = value
+        .and_then(parse_saturating_u128)
+        .unwrap_or(u128::from(RETAINED_MB_DEFAULT));
+    mb.saturating_mul(1 << 20).min(u128::from(u64::MAX)) as u64
 }
 
 fn retained_cap_now() -> u64 {

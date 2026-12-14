@@ -2466,6 +2466,39 @@ const HOOKS: &[Hooks] = &[Hooks {
         force_stereo_rva: 0x9AE_A534,
     }),
     first_person: Some(FirstPerson {
+        // Call before the native first-person toggle block in view_state::Update.
+        view_state_pre_toggle_call: 0x422_42BA,
+        view_state_pre_toggle_target: 0x20B_9640,
+        // Register the camera-cycle prompt from view_state::Update.
+        register_prompt_call: 0x422_426F,
+        register_prompt_target: 0x41_7E80,
+        // Allow the native first-person prompt's CanActivate check.
+        native_prompt_allow_patch: 0x36C_A407,
+        // Suppress the camera transition post-effect when switching modes.
+        cam_postfx_start_call: 0x423_8A7D,
+        cam_postfx_start_target: 0xB2_CB00,
+        prompt_mgr: 0xA9B_3E18,
+        prompt_fired: 0x14_C9A0,
+        dominant_director: 0x98C_14E8,
+        gameplay_director: 0x99F_ECE8,
+        set_view_mode: 0x571_1080,
+        get_pref_dist: 0x6D_E5D0,
+        apply_dist_mode: 0x571_0FC0,
+        update_presets: 0x422_4500,
+        view_state_layout: ViewStateLayout {
+            suppress_owner_at: 0x30,
+            suppress_flag_ptr_at: 0x38,
+            mode_at: 0x98,
+            override_target_at: 0xA8,
+            suppress_frame_at: 0xD3,
+            suspended_fp_at: 0xD4,
+            override_active_at: 0xD6,
+            pref_tp_at: 0xD8,
+            ped_forbids_fp_at: 0xDE,
+            user_toggled_at: 0xDF,
+            use_pref_dist_at: 0xE8,
+            director_override_at: 0xE9,
+        },
         // push r15, r14, rsi, rdi, rbx.
         select: Function {
             rva: 0x83_17A0,
@@ -2670,6 +2703,38 @@ pub struct Population {
 /// by the title's own path.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstPerson {
+    /// Call inside `view_state::Update` before the native mode toggle.
+    pub view_state_pre_toggle_call: usize,
+    /// Target of `view_state_pre_toggle_call` (`rcx` is the view state).
+    pub view_state_pre_toggle_target: usize,
+    /// Call inside `view_state::Update` that registers the camera prompt.
+    pub register_prompt_call: usize,
+    /// Prompt registration helper.
+    pub register_prompt_target: usize,
+    /// RVA of the native prompt's `CanActivate` refusal to patch.
+    pub native_prompt_allow_patch: usize,
+    /// Call that starts the camera transition post effect.
+    pub cam_postfx_start_call: usize,
+    /// Camera transition post effect helper.
+    pub cam_postfx_start_target: usize,
+    /// Prompt manager global.
+    pub prompt_mgr: usize,
+    /// Prompt fired helper.
+    pub prompt_fired: usize,
+    /// Dominant director pointer global.
+    pub dominant_director: usize,
+    /// Gameplay director pointer global.
+    pub gameplay_director: usize,
+    /// Native view mode setter.
+    pub set_view_mode: usize,
+    /// Preferred third-person distance getter.
+    pub get_pref_dist: usize,
+    /// Applies the preferred distance mode.
+    pub apply_dist_mode: usize,
+    /// Refreshes the view-mode preset slots.
+    pub update_presets: usize,
+    /// Byte offsets in the title's view-state object.
+    pub view_state_layout: ViewStateLayout,
     /// The camera selector, on the title's camera thread: it picks the
     /// first-person camera (metadata hash 0xE7F48565, the one the phone
     /// uses in a car) when the title's own test (title+0xB79480) finds the
@@ -2680,6 +2745,23 @@ pub struct FirstPerson {
     /// that holds the view mode, a u32 at `view_mode_at` in it.
     pub view_state: usize,
     pub view_mode_at: usize,
+}
+
+/// Byte offsets in the title's view-state object used by first-person hooks.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewStateLayout {
+    pub suppress_owner_at: usize,
+    pub suppress_flag_ptr_at: usize,
+    pub mode_at: usize,
+    pub override_target_at: usize,
+    pub suppress_frame_at: usize,
+    pub suspended_fp_at: usize,
+    pub override_active_at: usize,
+    pub pref_tp_at: usize,
+    pub ped_forbids_fp_at: usize,
+    pub user_toggled_at: usize,
+    pub use_pref_dist_at: usize,
+    pub director_override_at: usize,
 }
 
 /// Dynamic weather progression (sov87 larp-weather-fix, as DelusionFix carries

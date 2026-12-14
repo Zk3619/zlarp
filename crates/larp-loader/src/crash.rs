@@ -411,13 +411,16 @@ fn writes_zero(record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTIO
         && record.ExceptionInformation[1] == 0
 }
 
-/// `LARP_STACKS_AT_KILL=1`: on the first such write, every other thread's
-/// stack, to name what the frame loop was stuck in.
+/// The other threads' stacks at the first write to address 0: on by
+/// default, since that write is the title's watchdog ending the run and
+/// what the frame loop stood in is the only thing that says why. Said once
+/// per process; `LARP_STACKS_AT_KILL=0` turns it off.
 fn stacks_at_kill() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    *ON.get_or_init(|| std::env::var_os("LARP_STACKS_AT_KILL").is_some_and(|v| v == "1"))
-        && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
+    *ON.get_or_init(|| {
+        std::env::var_os("LARP_STACKS_AT_KILL").is_none_or(|v| v != "0")
+    }) && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// For an unhandled-exception filter: reports the exception that is about

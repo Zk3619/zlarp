@@ -30,12 +30,42 @@ mod share;
 mod transaction;
 static FRESH: AtomicBool = AtomicBool::new(false);
 
+/// F10 keys added after existing installs first wrote their settings file.
+/// [`load`] only writes a completely missing file, so these are filled in on
+/// every start without touching a value the user already saved.
+const ADDED_DEFAULT_KEYS: &[&str] = &[
+    "game_subtitles",
+    "game_subtitle_language",
+    "game_subtitle_bilingual",
+    "game_subtitle_background",
+    "game_subtitle_backdrop",
+    "game_subtitle_speaker_passerby",
+    "game_subtitle_speaker_police",
+    "game_subtitle_speaker_swat",
+    "game_subtitle_speaker_air",
+    "game_subtitle_speaker_radio",
+    "game_subtitle_speaker_music",
+    "game_subtitle_top_zone",
+    "game_subtitle_top_filter",
+    "game_subtitle_top_margin",
+    "game_subtitle_bottom_margin",
+    "game_subtitle_top_height",
+    "game_subtitle_bottom_height",
+    "game_subtitle_lyrics_side",
+    "game_subtitle_lyrics_style",
+    "game_subtitle_lyrics_align",
+    "game_subtitle_lyrics_fixed",
+    "game_subtitle_karaoke",
+];
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+use larp_game::settings::{
+    BLOCK_SIZE, Kind, SETTINGS, Setting, SubtitleLayoutField, Target, When, size, size_of,
+};
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE,
@@ -144,8 +174,10 @@ impl Opt {
                 When::Start("no hook of the condition of the settings manager's update")
             }
             When::Reset
-                if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale)
-                    && !larp_gpu::dlss::live() =>
+                if matches!(
+                    self.def.target,
+                    Target::Upscaler | Target::UpscalerScale | Target::DlssRr
+                ) && !larp_gpu::dlss::live() =>
             {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
@@ -390,6 +422,24 @@ fn effective_block_value(key: &str, explicit: Option<f64>) -> Option<f64> {
 
 pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
+    if !open {
+        larp_trainer::panel_mouse::clear(larp_trainer::panel_mouse::Panel::Settings);
+    }
+}
+
+/// Route the F10 panel's mouse actions into its input path. Called by the
+/// host's window-message handler when a Settings hit layout is published.
+pub fn feed_panel_mouse(actions: &[larp_trainer::panel_mouse::Action]) {
+    menu::feed_mouse(actions);
+}
+
+/// Refresh the F10 panel's hit boxes from the geometry the GPU overlay last
+/// painted, before a pointer message is hit-tested.
+pub fn refresh_panel_mouse() {
+    let guard = state();
+    if let Some(s) = guard.as_ref() {
+        menu::refresh_mouse(s);
+    }
 }
 
 #[cfg(test)]
@@ -484,13 +534,29 @@ fn env_values(s: &Setting) -> String {
         | Target::LensFlares
         | Target::StartupEnv { .. }
         | Target::NvapiCvv
+        | Target::DlssRr
         | Target::DlssNr
         | Target::DlssNrAutoMask
         | Target::DlssNrPassAutoMask(_) => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::UpscalerScale => format!("{}, or a number from 0.33 to 1", choices()),
-        Target::SkipIntro | Target::WindowTopmost | Target::BlockIme | Target::FirstPerson => {
+        Target::SkipIntro
+        | Target::WindowTopmost
+        | Target::BlockIme
+        | Target::FirstPerson
+        | Target::SubtitleBilingual
+        | Target::SubtitleBackground => {
             format!("{}, or 0 or 1", choices())
         }
+        Target::SubtitleBackdrop => "a number from 0 to 1 or a percentage".to_owned(),
+        Target::SubtitleLayout(field) => match field {
+            SubtitleLayoutField::TopMargin
+            | SubtitleLayoutField::BottomMargin
+            | SubtitleLayoutField::TopHeight
+            | SubtitleLayoutField::BottomHeight => {
+                format!("{}, a number from 0 to 1 or a percentage", choices())
+            }
+            _ => format!("{}, or 0 to {}", choices(), s.choices.len().saturating_sub(1)),
+        },
         Target::Field { .. } => {
             if s.key == "frame_rate" {
                 "0, uncap, unlimited, or a whole number from 1 to 1000".to_owned()
@@ -498,7 +564,7 @@ fn env_values(s: &Setting) -> String {
                 format!("{}, or a whole number from 0 to 1000", choices())
             }
         }
-        Target::Upscaler => format!("{}, or 0 to 4", choices()),
+        Target::Upscaler => format!("{}, or 0 to 3", choices()),
         Target::FrameGenerator => format!("{}, or 0 to 7", choices()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
@@ -509,6 +575,7 @@ fn env_values(s: &Setting) -> String {
         Target::OutputSize { .. } => format!("{}, 4k, 2160p, 1440p, 1080p, 936p, 720p", choices()),
         Target::TextureDetail => format!("{}, or 0 to 2", choices()),
         Target::DlssNrPreset
+        | Target::DlssModel(_)
         | Target::DlssNrStyle
         | Target::DlssNrPassStyle(_)
         | Target::DlssNrMaskBlend
@@ -517,6 +584,8 @@ fn env_values(s: &Setting) -> String {
         | Target::DlssNrBlend
         | Target::DlssNrDepth
         | Target::DlssNrMvec
+        | Target::DlssNrPlace
+        | Target::DlssNrPassPlace(_)
         | Target::RecordingWorkers => choices(),
         Target::DlssNrIntensity
         | Target::DlssNrLocalTone
@@ -530,14 +599,25 @@ fn env_values(s: &Setting) -> String {
             "follow, auto, or a number from 0 to 1".to_owned()
         }
         Target::Language => format!("auto, system, {}", choices()),
+        Target::SubtitleLanguage => choices(),
         Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => {
             format!("{}, or a percentage / number in range", choices())
         }
     }
 }
 
-fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
+/// Whether `text` is the old combined `dlss-rr` upscaler choice (its text or
+/// its number, 4): DLSS with Ray Reconstruction, now `upscaler = dlss` plus
+/// `dlss_rr = on`.
+fn is_legacy_dlss_rr(text: &str) -> bool {
     let t = text.trim();
+    t == "4"
+        || t.eq_ignore_ascii_case("dlss-rr")
+        || t.eq_ignore_ascii_case("dlss_rr")
+        || t.eq_ignore_ascii_case("dlss rr")
+}
+
+fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {    let t = text.trim();
     let v = if let Some(pct) = t.strip_suffix('%') {
         pct.trim().parse::<f64>().ok()? / 100.0
     } else {
@@ -575,7 +655,7 @@ fn startup_env_on(key: &str, default_on: bool, text: &str) -> bool {
     }
 }
 
-fn env(s: &Setting) -> Option<(String, f64)> {
+fn env(s: &Setting, rejected: &mut Vec<String>) -> Option<(String, f64)> {
     let var = s.env?;
     if matches!(s.target, Target::StartupEnv { .. })
         && STARTUP_FILE_ENVS
@@ -585,7 +665,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     {
         return None;
     }
-    env_with(s, var, &|name| std::env::var(name).ok())
+    env_with(s, var, &|name| std::env::var(name).ok(), rejected)
 }
 
 /// [`env`] with variable text from `lookup` so tests can inject values.
@@ -593,6 +673,7 @@ fn env_with(
     s: &Setting,
     var: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
+    rejected: &mut Vec<String>,
 ) -> Option<(String, f64)> {
     let text = if matches!(s.target, Target::OutputSize { .. }) {
         // First variable that is set and parseable; blank/invalid higher
@@ -608,10 +689,7 @@ fn env_with(
             if let Some(value) = parse(s, trimmed).flatten().map(|pick| pick.value(s)) {
                 return Some((trimmed.to_owned(), value));
             }
-            tracing::warn!(
-                "settings: {name}={trimmed} is not a value this option takes ({}), not used",
-                env_values(s)
-            );
+            rejected.push(format!("{name}={trimmed:?} (accepted: {})", env_values(s)));
         }
         return None;
     } else {
@@ -622,11 +700,33 @@ fn env_with(
             s.key, default_on, &text,
         )))),
         Target::UpscalerScale => parse_upscaler_scale(s, &text),
-        Target::SkipIntro | Target::WindowTopmost | Target::BlockIme => match text.trim() {
+        Target::SkipIntro
+        | Target::WindowTopmost
+        | Target::BlockIme
+        | Target::SubtitleBilingual
+        | Target::SubtitleBackground => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             _ => None,
         },
+        Target::SubtitleBackdrop => parse_scale_env(&text, 0.0, 1.0),
+        Target::SubtitleLayout(field) => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value)
+            .or_else(|| match field {
+                SubtitleLayoutField::TopMargin
+                | SubtitleLayoutField::BottomMargin
+                | SubtitleLayoutField::TopHeight
+                | SubtitleLayoutField::BottomHeight => parse_scale_env(&text, 0.0, 1.0),
+                _ => text
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|v| (*v as usize) < s.choices.len())
+                    .map(f64::from),
+            }),
         // frame_rate: 0/uncap/unlimited → title "no limit"; same parser as the
         // frame clock (`larp_core::pacing`). Other fields keep 1..=1000.
         Target::Field { .. } if s.key == "frame_rate" => {
@@ -652,7 +752,10 @@ fn env_with(
             "1" => Some(1.0),
             "2" => Some(2.0),
             "3" => Some(3.0),
-            "4" => Some(4.0),
+            // `dlss-rr` / 4 was the old combined choice: DLSS with Ray
+            // Reconstruction, which [`open`] turns into `dlss_rr = on` too.
+            t if s.target == Target::Upscaler && is_legacy_dlss_rr(t) => Some(1.0),
+            "4" if s.target == Target::FrameGenerator => Some(4.0),
             "5" if s.target == Target::FrameGenerator => Some(5.0),
             "6" if s.target == Target::FrameGenerator => Some(6.0),
             "7" if s.target == Target::FrameGenerator => Some(7.0),
@@ -714,6 +817,7 @@ fn env_with(
         | Target::FilmGrain
         | Target::LensFlares
         | Target::NvapiCvv
+        | Target::DlssRr
         | Target::DlssNr
         | Target::DlssNrAutoMask
         | Target::DlssNrPassAutoMask(_) => match text.trim().to_ascii_lowercase().as_str() {
@@ -721,9 +825,24 @@ fn env_with(
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
         },
+        Target::DlssNrPlace | Target::DlssNrPassPlace(_) => {
+            match text.trim().to_ascii_lowercase().as_str() {
+                "0" | "after_sr" | "after-sr" | "after sr" | "after" => Some(0.0),
+                "1" | "before_fg" | "before-fg" | "before fg" | "before" => Some(1.0),
+                _ => None,
+            }
+        }
         Target::DlssNrPreset => {
             larp_gpu::dlssnr::config::Preset::parse(&text).map(|p| p as u32 as f64)
         }
+        // A model DLSS uses, by the text of its row (`auto`, `J`, `d` …): the
+        // same text the layer's own menu keeps in the file, so either UI reads
+        // what the other wrote.
+        Target::DlssModel(_) => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value),
         Target::DlssNrStyle | Target::DlssNrPassStyle(_) => {
             larp_gpu::dlssnr::config::Style::parse(&text).map(|s| s as u32 as f64)
         }
@@ -813,6 +932,11 @@ fn env_with(
                     .map(|c| c.value)
             }
         }
+        Target::SubtitleLanguage => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value),
         Target::RecordingWorkers => s
             .choices
             .iter()
@@ -838,13 +962,25 @@ fn env_with(
         // An explicitly blank variable is equivalent to an unset variable.
         None if text.trim().is_empty() => None,
         None => {
-            tracing::warn!(
-                "settings: {var}={text} is not a value this option takes ({}), not used",
+            rejected.push(format!(
+                "{var}={:?} (accepted: {})",
+                text.trim(),
                 env_values(s)
-            );
+            ));
             None
         }
     }
+}
+
+/// One startup warning for invalid environment overrides, when any were rejected.
+fn invalid_environment_warning(rejected: &[String]) -> Option<String> {
+    (!rejected.is_empty()).then(|| {
+        format!(
+            "settings: ignored {} invalid environment overrides: {}. See the startup settings summary for the values used.",
+            rejected.len(),
+            rejected.join("; ")
+        )
+    })
 }
 
 /// Gives the layer the value of one of its own options that takes effect
@@ -872,6 +1008,9 @@ fn ours(target: Target, value: Option<f64>) {
             }
         },
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
+        Target::DlssRr => {
+            larp_gpu::dlss::ask_ray_reconstruction(value.is_some_and(|v| v >= 0.5))
+        }
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
@@ -895,6 +1034,10 @@ fn ours(target: Target, value: Option<f64>) {
             crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0))
         }
         Target::DlssNr => larp_gpu::dlssnr::ask_enabled(value.is_some_and(|v| v >= 0.5)),
+        // NGX and Streamline fix a feature's model when they initialise: the
+        // choice is kept for the next start (`When::Start`), and nothing is
+        // asked of a running runtime here.
+        Target::DlssModel(_) => {}
         Target::DlssNrPreset => {
             larp_gpu::dlssnr::ask_preset(value.map_or(nr.preset as u32, |v| v as u32))
         }
@@ -985,6 +1128,17 @@ fn ours(target: Target, value: Option<f64>) {
         Target::DlssNrSplit => {
             larp_gpu::dlssnr::ask_compare_split(value.unwrap_or(f64::from(nr.compare_split)))
         }
+        Target::DlssNrPlace => larp_gpu::dlssnr::ask_include_hud_on(
+            0,
+            value.map_or(nr.layers[0].include_hud, |v| v >= 0.5),
+        ),
+        Target::DlssNrPassPlace(layer) => {
+            let i = usize::from(layer).min(2);
+            larp_gpu::dlssnr::ask_include_hud_on(
+                u32::from(layer),
+                value.map_or(nr.layers[i].include_hud, |v| v >= 0.5),
+            )
+        }
         Target::WindowTopmost => larp_gpu::set_window_topmost(value == Some(1.0)),
         Target::BlockIme => crate::modules::lifecycle::set_block_ime(value != Some(0.0)),
         // Applied before imports are bound; F10 changes are for the next run.
@@ -997,10 +1151,141 @@ fn ours(target: Target, value: Option<f64>) {
             larp_core::i18n::set_language(tag);
         }
         // Used by run startup when native worker pools are created.
-        Target::RecordingWorkers | Target::StartupEnv { .. } => {}
+        // Subtitle language is read in run.rs before the capture thread starts.
+        Target::RecordingWorkers | Target::StartupEnv { .. } | Target::SubtitleLanguage => {}
+        // Live: the overlay repaints the line that is up.
+        Target::SubtitleBilingual => larp_gpu::overlay::set_game_subtitle_bilingual(value == Some(1.0)),
+        Target::SubtitleBackground => larp_gpu::overlay::set_game_subtitle_background(value != Some(0.0)),
+        Target::SubtitleBackdrop => larp_gpu::overlay::set_game_subtitle_background_opacity(
+            value.unwrap_or(0.85) as f32,
+        ),
+        Target::SubtitleLayout(field) => apply_subtitle_layout_choice(field, value),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
+    }
+}
+
+/// Applies one F10 subtitle-layout choice. Every one is live: the overlay
+/// repaints whatever band is showing.
+fn apply_subtitle_layout_choice(field: SubtitleLayoutField, value: Option<f64>) {
+    use larp_gpu::overlay::{
+        GameSubtitleLook, LyricsStyle, SubtitleZone, TextAlign, clear_game_subtitle_zone,
+        game_subtitle_look, set_game_subtitle_geometry, set_game_subtitle_look,
+        set_game_subtitle_speaker, set_game_subtitle_top_police_only, set_game_subtitle_top_zone,
+    };
+
+    let on = value != Some(0.0);
+    match field {
+        SubtitleLayoutField::SpeakerPasserby => {
+            set_game_subtitle_speaker(larp_gpu::overlay::SPEAKER_PASSERBY, on)
+        }
+        SubtitleLayoutField::SpeakerPolice => {
+            set_game_subtitle_speaker(larp_gpu::overlay::SPEAKER_POLICE, on)
+        }
+        SubtitleLayoutField::SpeakerSwat => {
+            set_game_subtitle_speaker(larp_gpu::overlay::SPEAKER_SWAT, on)
+        }
+        SubtitleLayoutField::SpeakerAir => {
+            set_game_subtitle_speaker(larp_gpu::overlay::SPEAKER_AIR, on)
+        }
+        SubtitleLayoutField::SpeakerRadio => {
+            set_game_subtitle_speaker(larp_gpu::overlay::SPEAKER_RADIO, on)
+        }
+        SubtitleLayoutField::SpeakerMusic => {
+            set_game_subtitle_speaker(larp_gpu::overlay::SPEAKER_MUSIC, on)
+        }
+        SubtitleLayoutField::TopZone => set_game_subtitle_top_zone(on),
+        SubtitleLayoutField::TopFilter => set_game_subtitle_top_police_only(value != Some(1.0)),
+        SubtitleLayoutField::TopMargin => {
+            let look = game_subtitle_look();
+            set_game_subtitle_geometry(
+                value.unwrap_or(0.04) as f32,
+                look.bottom_margin,
+                look.top_height,
+                look.bottom_height,
+            );
+        }
+        SubtitleLayoutField::BottomMargin => {
+            let look = game_subtitle_look();
+            set_game_subtitle_geometry(
+                look.top_margin,
+                value.unwrap_or(0.04) as f32,
+                look.top_height,
+                look.bottom_height,
+            );
+        }
+        SubtitleLayoutField::TopHeight => {
+            let look = game_subtitle_look();
+            set_game_subtitle_geometry(
+                look.top_margin,
+                look.bottom_margin,
+                value.unwrap_or(0.18) as f32,
+                look.bottom_height,
+            );
+        }
+        SubtitleLayoutField::BottomHeight => {
+            let look = game_subtitle_look();
+            set_game_subtitle_geometry(
+                look.top_margin,
+                look.bottom_margin,
+                look.top_height,
+                value.unwrap_or(0.18) as f32,
+            );
+        }
+        SubtitleLayoutField::LyricsSide => {
+            let side = match value {
+                Some(1.0) => Some(SubtitleZone::LyricsLeft),
+                Some(2.0) => Some(SubtitleZone::LyricsRight),
+                _ => None,
+            };
+            if side.is_none() {
+                clear_game_subtitle_zone(SubtitleZone::LyricsLeft);
+                clear_game_subtitle_zone(SubtitleZone::LyricsRight);
+            }
+            set_game_subtitle_look(GameSubtitleLook {
+                lyrics_side: side,
+                ..game_subtitle_look()
+            });
+        }
+        SubtitleLayoutField::LyricsStyle => {
+            let style = match value {
+                Some(1.0) => LyricsStyle::DuoSplit,
+                Some(2.0) => LyricsStyle::DuoCenter,
+                Some(3.0) => LyricsStyle::Single,
+                _ => LyricsStyle::Scroll,
+            };
+            set_game_subtitle_look(GameSubtitleLook {
+                lyrics_style: style,
+                ..game_subtitle_look()
+            });
+        }
+        SubtitleLayoutField::LyricsAlign => {
+            let align = match value {
+                Some(0.0) => TextAlign::Left,
+                Some(2.0) => TextAlign::Right,
+                _ => TextAlign::Center,
+            };
+            set_game_subtitle_look(GameSubtitleLook {
+                lyrics_align: align,
+                ..game_subtitle_look()
+            });
+        }
+        SubtitleLayoutField::LyricsFixedZone => {
+            let zone = if value == Some(0.0) {
+                SubtitleZone::Top
+            } else {
+                SubtitleZone::Bottom
+            };
+            set_game_subtitle_look(GameSubtitleLook {
+                lyrics_fixed: zone,
+                ..game_subtitle_look()
+            });
+        }
+        SubtitleLayoutField::Karaoke => set_game_subtitle_look(GameSubtitleLook {
+            karaoke: on,
+            ..game_subtitle_look()
+        }),
     }
 }
 
@@ -1009,15 +1294,16 @@ const LANG_TAGS: [&str; 11] = [
 ];
 
 fn display_choice(target: Target, text: &str) -> String {
-    if target == Target::Language && text != "auto" {
-        return larp_core::i18n::language_name(text)
-            .unwrap_or(text)
-            .to_owned();
+    if (target == Target::Language || target == Target::SubtitleLanguage) && text != "auto" {
+        if let Some(name) = larp_core::i18n::language_name(text) {
+            return name.to_owned();
+        }
     }
     let key = match text {
         "off" => Some("menu.choice.off"),
         "unlimited" => Some("menu.choice.unlimited"),
         "on" => Some("menu.choice.on"),
+        "the display's own" => Some("menu.choice.display_own"),
         "low" => Some("menu.choice.low"),
         "medium" => Some("menu.choice.medium"),
         "high" => Some("menu.choice.high"),
@@ -1036,6 +1322,21 @@ fn display_choice(target: Target, text: &str) -> String {
         "dynamic" => Some("menu.choice.dynamic"),
         "centered" => Some("menu.choice.centered"),
         "screen edges" => Some("menu.choice.screen_edges"),
+        "after_sr" => Some("menu.choice.after_sr"),
+        "before_fg" => Some("menu.choice.before_fg"),
+        // Subtitle options: their values were showing raw file text.
+        "police" => Some("menu.choice.police"),
+        "all" => Some("menu.choice.all"),
+        "left" => Some("menu.choice.left"),
+        "right" => Some("menu.choice.right"),
+        "center" => Some("menu.choice.center"),
+        "top" => Some("menu.choice.top"),
+        "bottom" => Some("menu.choice.bottom"),
+        "scroll" => Some("menu.choice.scroll"),
+        "split duo" => Some("menu.choice.split_duo"),
+        "centred duo" => Some("menu.choice.centred_duo"),
+        "single" => Some("menu.choice.single"),
+        "original" => Some("menu.choice.original"),
         _ => None,
     };
     key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
@@ -1047,7 +1348,7 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
-        Target::Upscaler | Target::UpscalerScale => {
+        Target::Upscaler | Target::UpscalerScale | Target::DlssRr => {
             let mut said = larp_gpu::dlss::status();
             for extra in [larp_gpu::dlssrr::status(), larp_gpu::dlssnr::status()] {
                 if extra.is_empty() {
@@ -1063,6 +1364,10 @@ fn ours_status(target: Target) -> String {
         Target::Sharpening => larp_gpu::sharpen::status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
+        // The model in use is already named by the upscaler's own line
+        // (`dlss::status`), and frame generation's by `dlssfg::status`; a
+        // model row has nothing of its own to add until the next start.
+        Target::DlssModel(_) => String::new(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
@@ -1087,10 +1392,17 @@ fn ours_status(target: Target) -> String {
         | Target::DlssNrMix
         | Target::DlssNrDepth
         | Target::DlssNrMvec
-        | Target::DlssNrSplit => larp_gpu::dlssnr::status(),
+        | Target::DlssNrSplit
+        | Target::DlssNrPlace
+        | Target::DlssNrPassPlace(_) => larp_gpu::dlssnr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::Language
+        | Target::SubtitleLanguage
+        | Target::SubtitleBilingual
+        | Target::SubtitleBackground
+        | Target::SubtitleBackdrop
+        | Target::SubtitleLayout(_)
         | Target::RecordingWorkers
         | Target::StartupEnv { .. }
         | Target::FirstPerson
@@ -1168,6 +1480,36 @@ pub fn recording_workers_at_start(settings: &Path) -> Option<usize> {
         .last()
         .flatten()
         .map(|pick| pick.value(def) as usize)
+}
+
+/// Seeds the live subtitle look from the saved F10 choices, with each key's
+/// `LARP_SUBTITLE_*` environment value taking precedence. Called once before
+/// the title starts so the first cue already uses the saved layout.
+pub fn apply_subtitle_layout(settings: &Path) {
+    let text = read_text(settings).unwrap_or_default();
+    let file = file::File::parse(&text);
+    let mut rejected = Vec::new();
+    for def in SETTINGS {
+        if !matches!(def.target, Target::SubtitleLayout(_)) {
+            continue;
+        }
+        let value = env(def, &mut rejected)
+            .map(|(_, value)| value)
+            .or_else(|| {
+                file.entries()
+                    .filter(|entry| entry.key == def.key)
+                    .filter_map(|entry| parse(def, entry.value).flatten())
+                    .last()
+                    .map(|choice| choice.value(def))
+            })
+            .or_else(|| {
+                def.target
+                    .layer_default()
+                    .and_then(|text| parse(def, text).flatten())
+                    .map(|choice| choice.value(def))
+            });
+        ours(def.target, value);
+    }
 }
 
 /// Apply startup-only F10 choices through the environment consumed by the
@@ -1447,6 +1789,60 @@ fn save_checked(path: &Path, text: &str, expected: Option<&str>) -> std::io::Res
     std::fs::rename(&new, path)
 }
 
+/// Add settings introduced by a newer build to an existing file. Returns the
+/// text to use this run even when writing the file fails: the menu and the
+/// startup readers still see the new keys' defaults.
+fn fill_added_defaults(path: &Path, text: String) -> String {
+    let mut file = file::File::parse(&text);
+    let mut added = Vec::new();
+    for key in ADDED_DEFAULT_KEYS {
+        if file.get(key).is_some() {
+            continue;
+        }
+        let Some(def) = SETTINGS.iter().find(|s| s.key == *key) else {
+            tracing::warn!("settings: no definition for added key `{key}`");
+            continue;
+        };
+        let value = def.target.layer_default().unwrap_or("default");
+        // Write the same label/Values comments a fresh file has: the F10
+        // menu and the SixM launcher use them to pick a switch, a list or a
+        // number box. Without them every added key becomes a bare text box.
+        file.set_with_comments(key, value, def.page, &file::setting_comments(def));
+        added.push(format!("{key}={value}"));
+    }
+    if added.is_empty() {
+        return text;
+    }
+    let next = file.text();
+    match save(path, &next) {
+        Ok(()) => println!(
+            "settings       {} supplemented missing F10 defaults: {}",
+            path.display(),
+            added.join(", ")
+        ),
+        Err(e) => tracing::warn!(
+            "settings: {} not supplemented ({e}); using defaults for this run",
+            path.display()
+        ),
+    }
+    next
+}
+
+/// Call before the startup readers (`apply_startup_env`, subtitle language)
+/// so a file written by an older build gains the new F10 keys this run.
+pub fn ensure_startup_defaults(path: &Path) {
+    match read_text(path) {
+        Ok(text) => {
+            let _ = fill_added_defaults(path, text);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(
+            "settings: {} not read for default supplementation ({e})",
+            path.display()
+        ),
+    }
+}
+
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
@@ -1483,7 +1879,7 @@ pub fn load(path: PathBuf) {
     recommend::recover(&path)
         .unwrap_or_else(|e| panic!("Settings recommendation recovery failed: {e}"));
     let text = match read_text(&path) {
-        Ok(text) => text,
+        Ok(text) => fill_added_defaults(&path, text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             FRESH.store(true, Ordering::Relaxed);
             let text = file::default_text();
@@ -1519,6 +1915,7 @@ pub fn load(path: PathBuf) {
         }
     }
     let file = file::File::parse(&text);
+    let mut rejected = Vec::new();
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
@@ -1527,9 +1924,29 @@ pub fn load(path: PathBuf) {
             running: None,
             queued: None,
             title: None,
-            env: env(def),
+            env: env(def, &mut rejected),
         })
         .collect();
+    // `upscaler = dlss-rr` (or `LARP_UPSCALER=dlss-rr`) was the old combined
+    // choice: DLSS with Ray Reconstruction, now `upscaler = dlss` plus
+    // `dlss_rr = on` unless the file names `dlss_rr` itself.
+    let legacy_rr_file = file
+        .entries()
+        .filter(|e| e.key == "upscaler")
+        .last()
+        .is_some_and(|e| is_legacy_dlss_rr(e.value));
+    let legacy_rr_env = std::env::var("LARP_UPSCALER")
+        .ok()
+        .is_some_and(|v| is_legacy_dlss_rr(&v))
+        && std::env::var_os("LARP_DLSS_RR").is_none();
+    if legacy_rr_env
+        && let Some(o) = opts.iter_mut().find(|o| o.def.key == "dlss_rr")
+    {
+        o.env = Some(("on".to_owned(), 1.0));
+    }
+    if let Some(warning) = invalid_environment_warning(&rejected) {
+        tracing::warn!("{}", warning);
+    }
     for line in file.strays() {
         tracing::warn!(
             "settings: {} line {line}: not a `key = value` line, ignored",
@@ -1550,7 +1967,12 @@ pub fn load(path: PathBuf) {
             );
             continue;
         };
-        match parse(o.def, e.value) {
+        let value = if o.def.key == "upscaler" && is_legacy_dlss_rr(e.value) {
+            "dlss"
+        } else {
+            e.value
+        };
+        match parse(o.def, value) {
             Some(pick) => o.wanted = pick,
             None => tracing::warn!(
                 "settings: {} line {}: `{}` is not a value of {} ({}), ignored",
@@ -1561,6 +1983,12 @@ pub fn load(path: PathBuf) {
                 file::values(o.def)
             ),
         }
+    }
+    if legacy_rr_file
+        && let Some(o) = opts.iter_mut().find(|o| o.def.key == "dlss_rr")
+        && o.wanted.is_none()
+    {
+        o.wanted = parse(o.def, "on").unwrap_or(None);
     }
     for o in &mut opts {
         o.running = o.wanted;
@@ -1853,6 +2281,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::DlssRr
             | Target::Sharpening
             | Target::HudPlacement
             | Target::HudScale
@@ -1871,6 +2300,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::LensFlares
             | Target::DlssNr
             | Target::DlssNrPreset
+            | Target::DlssModel(_)
             | Target::DlssNrLayer
             | Target::DlssNrStyle
             | Target::DlssNrIntensity
@@ -1891,10 +2321,17 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DlssNrDepth
             | Target::DlssNrMvec
             | Target::DlssNrSplit
+            | Target::DlssNrPlace
+            | Target::DlssNrPassPlace(_)
             | Target::SkipIntro
             | Target::WindowTopmost
             | Target::BlockIme
             | Target::Language
+            | Target::SubtitleLanguage
+            | Target::SubtitleBilingual
+            | Target::SubtitleBackground
+            | Target::SubtitleBackdrop
+            | Target::SubtitleLayout(_)
             | Target::RecordingWorkers
             | Target::DrawScale
             | Target::CrowdDensity
@@ -1925,6 +2362,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::DlssRr
             | Target::Sharpening
             | Target::HudPlacement
             | Target::HudScale
@@ -1943,6 +2381,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::LensFlares
             | Target::DlssNr
             | Target::DlssNrPreset
+            | Target::DlssModel(_)
             | Target::DlssNrLayer
             | Target::DlssNrStyle
             | Target::DlssNrIntensity
@@ -1963,7 +2402,14 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DlssNrDepth
             | Target::DlssNrMvec
             | Target::DlssNrSplit
+            | Target::DlssNrPlace
+            | Target::DlssNrPassPlace(_)
             | Target::Language
+            | Target::SubtitleLanguage
+            | Target::SubtitleBilingual
+            | Target::SubtitleBackground
+            | Target::SubtitleBackdrop
+            | Target::SubtitleLayout(_)
             | Target::SkipIntro
             | Target::WindowTopmost
             | Target::BlockIme
@@ -2355,6 +2801,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dlss_model_rows_keep_the_text_the_layer_reads_at_start() {
+        // The page's rows and the layer's own menu share one key each, and
+        // `larp run` reads the text back (`dlss_preset_from_menu` and the
+        // others accept these spellings), so what the page writes has to be
+        // exactly what those parsers expect.
+        for (key, text) in [
+            ("dlss_preset", "M"),
+            ("dlss_preset", "auto"),
+            ("dlss_rr_preset", "E"),
+            ("dlss_rr_preset", "auto"),
+            ("fg_preset", "B"),
+            ("fg_preset", "auto"),
+        ] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let picked = parse(def, text).unwrap().expect("a choice");
+            assert_eq!(
+                picked.text(def),
+                text,
+                "{key} must round-trip {text:?} as written"
+            );
+            assert!(
+                matches!(def.when, larp_game::settings::When::Start(_)),
+                "{key} is fixed when the runtime initialises"
+            );
+            assert!(matches!(def.target, Target::DlssModel(_)), "{key}");
+        }
+        // Nothing is asked of a running runtime: the value is for the next start.
+        ours(
+            SETTINGS
+                .iter()
+                .find(|s| s.key == "dlss_preset")
+                .unwrap()
+                .target,
+            Some(4.0),
+        );
+    }
+
+    #[test]
     fn weather_startup_switch_matches_hook_disable_values() {
         let def = SETTINGS.iter().find(|s| s.key == "weather_fix").unwrap();
         assert!(matches!(
@@ -2431,6 +2915,67 @@ mod tests {
         }
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(&backup).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn startup_supplements_only_missing_added_f10_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "zlarp-added-defaults-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        let initial = "[picture]\nupscaler = fsr ; keep this comment\nlanguage = it\n; keep this too\n";
+        std::fs::write(&path, initial).unwrap();
+
+        ensure_startup_defaults(&path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let file = file::File::parse(&text);
+        assert_eq!(file.get("game_subtitles"), Some("on"));
+        assert_eq!(file.get("game_subtitle_language"), Some("auto"));
+        assert_eq!(file.get("game_subtitle_bilingual"), Some("off"));
+        assert_eq!(file.get("game_subtitle_background"), Some("on"));
+        assert_eq!(file.get("game_subtitle_backdrop"), Some("85%"));
+        assert_eq!(file.get("upscaler"), Some("fsr"));
+        assert_eq!(file.get("language"), Some("it"));
+        assert!(text.contains("; keep this comment"));
+        assert!(text.contains("; keep this too"));
+        // Added keys must carry the same metadata comments a fresh file has;
+        // the launcher uses `Values:` to build a switch/list, not a text box.
+        let subtitle_block = text
+            .split("[subtitle]")
+            .nth(1)
+            .unwrap_or_default()
+            .split("game_subtitles = on")
+            .next()
+            .unwrap_or_default();
+        assert!(subtitle_block.contains("Game subtitles."));
+        assert!(subtitle_block.contains("Values: default, off, on."));
+        let language_block = text
+            .split("game_subtitle_language = auto")
+            .next()
+            .unwrap_or_default();
+        assert!(language_block.contains("Subtitle language."));
+        assert!(language_block.contains("Values: default, auto,"));
+
+        // A second start, or a user choice made in F10, must not be changed.
+        let user = text
+            .replace("game_subtitles = on", "game_subtitles = off")
+            .replace("game_subtitle_language = auto", "game_subtitle_language = zh-Hant");
+        std::fs::write(&path, &user).unwrap();
+        ensure_startup_defaults(&path);
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, user);
+        let file = file::File::parse(&after);
+        assert_eq!(file.get("game_subtitles"), Some("off"));
+        assert_eq!(file.get("game_subtitle_language"), Some("zh-Hant"));
+
+        std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }
 
@@ -2838,11 +3383,48 @@ mod tests {
             .find(|s| s.target == Target::Upscaler)
             .unwrap();
         let warning = env_values(upscaler);
-        assert!(warning.contains("or 0 to 4"));
+        assert!(warning.contains("or 0 to 3"));
         assert!(warning.contains(upscaler.choices[0].text));
 
         let frame_rate = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
         assert!(env_values(frame_rate).contains("uncap"));
+    }
+
+    #[test]
+    fn invalid_environment_overrides_are_summarized_and_keep_resolution_fallback() {
+        let def = SETTINGS
+            .iter()
+            .find(|s| matches!(s.target, Target::OutputSize { .. }))
+            .unwrap();
+        let setting = Setting {
+            env: Some("LARP_RESOLUTION"),
+            ..*def
+        };
+        let lookup = |name: &str| {
+            Some(
+                match name {
+                    "LARP_NATIVE_OUTPUT" => "invalid-native-output",
+                    "LARP_NATIVE_SIZE" => "invalid-native-size",
+                    "LARP_RESOLUTION" => "720p",
+                    _ => return None,
+                }
+                .to_owned(),
+            )
+        };
+        let mut rejected = Vec::new();
+        let resolved = env_with(&setting, "LARP_RESOLUTION", &lookup, &mut rejected);
+        assert_eq!(
+            resolved.as_ref().map(|(text, _)| text.as_str()),
+            Some("720p")
+        );
+        assert_eq!(rejected.len(), 2);
+        assert!(rejected[0].contains("LARP_NATIVE_OUTPUT"));
+        assert!(rejected[1].contains("LARP_NATIVE_SIZE"));
+        assert!(rejected.iter().all(|entry| entry.contains("accepted:")));
+        assert!(invalid_environment_warning(&[]).is_none());
+        let warning = invalid_environment_warning(&rejected).unwrap();
+        assert!(warning.contains("ignored 2 invalid environment overrides"));
+        assert!(rejected.iter().all(|entry| warning.contains(entry)));
     }
 
     #[test]
@@ -2860,7 +3442,7 @@ mod tests {
 
         // SAFETY: this test owns its unique variable name and removes it before returning.
         unsafe { std::env::set_var(var, " ") };
-        let got = env(&isolated);
+        let got = env(&isolated, &mut Vec::new());
         // SAFETY: see above.
         unsafe { std::env::remove_var(var) };
 
@@ -2876,12 +3458,17 @@ mod tests {
             env: Some("LARP_RESOLUTION"),
             ..*def
         };
-        env_with(&s, "LARP_RESOLUTION", &|name| {
-            lookup
-                .iter()
-                .find(|(n, _)| *n == name)
-                .and_then(|(_, v)| v.map(str::to_owned))
-        })
+        env_with(
+            &s,
+            "LARP_RESOLUTION",
+            &|name| {
+                lookup
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .and_then(|(_, v)| v.map(str::to_owned))
+            },
+            &mut Vec::new(),
+        )
     }
 
     #[test]

@@ -118,8 +118,9 @@ def convert(source: Path, output: Path) -> None:
     (output / "vehicle-presets.tsv").write_text("\n".join(preset_lines) + "\n", encoding="utf-8")
 
     ped_rows = list(rows(source / "data" / "peds.txt"))
-    if len(ped_rows) != 2535:
-        raise ValueError(f"expected 2535 peds, found {len(ped_rows)}")
+    # 0.12.0: 2,540 peds in 27 categories (the 2,535 of 0.11.1 plus 5 more models, recategorised).
+    if len(ped_rows) != 2540:
+        raise ValueError(f"expected 2540 peds, found {len(ped_rows)}")
     ped_lines = [
         "# Generated from Kerosene data/peds.txt. Do not edit by hand.",
         "# hash<TAB>category path<TAB>model name<TAB>display name",

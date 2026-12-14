@@ -1784,6 +1784,12 @@ pub(crate) fn set_capturing_rebind(capturing: bool) {
     REBIND_MOUSE_VK.store(0, Ordering::Relaxed);
 }
 
+/// While F10 waits for a key, mouse buttons are the key being bound and must
+/// reach the rebind path rather than the panel's row navigation.
+pub(crate) fn capturing_rebind() -> bool {
+    REBIND_CAPTURING.load(Ordering::Relaxed)
+}
+
 pub(crate) fn take_rebind_mouse_vk() -> Option<u8> {
     match REBIND_MOUSE_VK.swap(0, Ordering::Relaxed) {
         0 => None,
@@ -2579,6 +2585,83 @@ fn early_sink(message: u32, wparam: usize, lparam: isize) -> bool {
     sink(message, wparam, lparam)
 }
 
+/// Route a pointer message to the optional panel-mouse layer. Returns true
+/// when the message was consumed. While a panel owns the mouse we also keep
+/// camera capture released so the OS cursor is visible and free to move.
+#[cfg(windows)]
+fn panel_mouse_message(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    if !larp_trainer::panel_mouse::active() || capturing_rebind() {
+        return false;
+    }
+    // Only pointer messages are ours; keyboard (F4/F10/F12 toggles) still
+    // flows to the normal sink so overlays stay reachable.
+    let pointer = matches!(
+        message,
+        wm::WM_MOUSEMOVE
+            | wm::WM_LBUTTONDOWN
+            | wm::WM_LBUTTONUP
+            | wm::WM_RBUTTONDOWN
+            | wm::WM_RBUTTONUP
+            | wm::WM_MBUTTONDOWN
+            | wm::WM_MBUTTONUP
+            | wm::WM_XBUTTONDOWN
+            | wm::WM_XBUTTONUP
+            | wm::WM_MOUSEWHEEL
+    );
+    if !pointer {
+        return false;
+    }
+
+    // Hand the mouse over for as long as the panel is open: drop capture so
+    // the OS cursor is visible, and keep it off (the re-capture paths below
+    // only fire when already captured). A click over the panel cannot reach
+    // the camera because we consume the message here.
+    if CAPTURED.load(Ordering::Relaxed) {
+        set_capture(hwnd, false);
+        MAP_RELEASED.store(true, Ordering::Relaxed);
+    }
+    crate::modules::lifecycle::set_panel_pointer(true);
+
+    // Pointer coordinates in `lparam` are relative to the window client area.
+    let (mut x, mut y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
+    // A GPU-overlay panel publishes geometry in framebuffer pixels; stretch
+    // the client coordinates into that space so hit rectangles line up.
+    let frame = larp_trainer::panel_mouse::frame_dims();
+    if frame.0 > 0 && frame.1 > 0 {
+        let mut rc = windows_sys::Win32::Foundation::RECT::default();
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc) } != 0
+            && rc.right > 0 && rc.bottom > 0
+        {
+            x = (x as f32 * frame.0 as f32 / rc.right as f32).round() as i32;
+            y = (y as f32 * frame.1 as f32 / rc.bottom as f32).round() as i32;
+        }
+    }
+    if larp_trainer::panel_mouse::owner()
+        == Some(larp_trainer::panel_mouse::Panel::Settings)
+    {
+        crate::settings::refresh_panel_mouse();
+    }
+    let (actions, _consumed) = larp_trainer::panel_mouse::on_message(message, wparam, x, y);
+    if !actions.is_empty() {
+        super::note_kbm_activity();
+        match larp_trainer::panel_mouse::owner() {
+            Some(larp_trainer::panel_mouse::Panel::Settings) => {
+                crate::settings::feed_panel_mouse(&actions);
+            }
+            _ => larp_trainer::feed_mouse_actions(&actions),
+        }
+    }
+    // Consume every pointer message while the panel owns the mouse: none of
+    // it should move the camera or fire a weapon.
+    true
+}
+
 #[cfg(windows)]
 pub fn handle_window_message(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -2596,6 +2679,15 @@ pub fn handle_window_message(
     // taps that begin and end between 8 ms polls.
     if input_focused() && matches!(message, wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN) {
         super::KEY_EDGES.down(wparam);
+    }
+
+    // Optional panel mouse (LARP_PANEL_MOUSE): while a zlarp overlay is open,
+    // it owns the mouse. Route pointer messages to the panel's hit-testing and
+    // consume them so a click highlights/activates a row instead of firing in
+    // the game. This runs before the SixM chat sink, which otherwise swallows
+    // WM_MOUSEWHEEL, and releases capture so the OS cursor can move freely.
+    if panel_mouse_message(hwnd, message, wparam, lparam) {
+        return true;
     }
 
     if early_sink(message, wparam, lparam) {
@@ -3342,6 +3434,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let captured = CAPTURED.load(Ordering::Relaxed);
     MAP_OPEN_HINT.store(crate::mapmouse::is_map_active(), Ordering::Relaxed);
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
+    // Keep the OS cursor visible only while an optional panel owns the mouse;
+    // restore the game's normal hide-on-client behaviour when it closes.
+    crate::modules::lifecycle::set_panel_pointer(larp_trainer::panel_mouse::active());
     let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
 
     let mb = polled_mouse_buttons(captured);

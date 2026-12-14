@@ -40,6 +40,10 @@ pub fn run(
         .data_dir
         .join(format!("{:08X}", title.id))
         .join("settings.ini");
+    // Older installs have no lines for F10 keys added by this build. Write
+    // their defaults before the startup readers look at the file, so both
+    // the first run and later F10 edits see the same saved keys.
+    larp_hle::settings::ensure_startup_defaults(&settings);
     larp_hle::settings::apply_startup_env(&settings);
     larp_hle::modules::bink::configure_intro(larp_hle::settings::skip_intro_at_start(&settings));
     let keep = larp_hle::settings::layer_value(&settings, "keep_graphics_pipelines");
@@ -166,6 +170,7 @@ pub fn run(
         if let Some(style) = style {
             let label = match style {
                 larp_game::prompts::Style::PlayStation => "PlayStation symbols",
+                larp_game::prompts::Style::Nintendo => "Nintendo labels",
                 larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
                 larp_game::prompts::Style::KeyCapsPlayStation => {
                     "Live keyboard / PlayStation symbols"
@@ -379,6 +384,65 @@ pub fn run(
     } else {
         None
     };
+    // Game audio recognition runs outside title/render threads. Its data pack
+    // lives beside the trainer's saved data (under this title's id) and is
+    // optional for launching the game. The F10 "Game subtitles" option gates
+    // it through LARP_SUBTITLES, on by default.
+    let subtitles_requested = larp_core::switch::asked("LARP_SUBTITLES").unwrap_or(true);
+    // Environment wins (backwards compatible); else the F10 Subtitle
+    // language choice saved in settings.ini; else `auto`, which follows the
+    // layer's own language so a Chinese game shows Chinese subtitles.
+    let subtitle_choice = std::env::var("LARP_SUBTITLE_LANGUAGE")
+        .ok()
+        .or_else(|| larp_hle::settings::layer_value(&settings, "game_subtitle_language"))
+        .unwrap_or_else(|| "auto".to_owned());
+    let (subtitle_language, subtitle_single) = resolve_subtitle_language(&subtitle_choice);
+    // The rest of the subtitle look is live; seed it from the file so the
+    // first cue already obeys it, before F10 is opened.
+    let bilingual = matches!(
+        larp_hle::settings::layer_value(&settings, "game_subtitle_bilingual").as_deref(),
+        Some("on")
+    );
+    let background = larp_hle::settings::layer_value(&settings, "game_subtitle_background")
+        .is_none_or(|value| value.trim() != "off");
+    let backdrop = larp_hle::settings::layer_value(&settings, "game_subtitle_backdrop")
+        .and_then(|value| {
+            let text = value.trim();
+            let text = text.strip_suffix('%').unwrap_or(text);
+            text.parse::<f32>().ok().map(|v| {
+                if value.trim().ends_with('%') {
+                    v / 100.0
+                } else {
+                    v
+                }
+            })
+        })
+        .unwrap_or(0.85);
+    // Speaker labels, the upper band, band geometry and lyric style come
+    // from the saved F10 keys (or their LARP_SUBTITLE_* overrides).
+    larp_hle::settings::apply_subtitle_layout(&settings);
+    larp_gpu::overlay::set_game_subtitle_look(larp_gpu::overlay::GameSubtitleLook {
+        single: subtitle_single,
+        bilingual,
+        background,
+        background_opacity: backdrop,
+        ..larp_gpu::overlay::game_subtitle_look()
+    });
+    let subtitles_dir = cfg
+        .data_dir
+        .join(format!("{:08X}/subtitles", larp_hle::runtime::title().id));
+    let mut subtitles = if !subtitles_requested {
+        println!("subtitles      off (F10 Game subtitles = off)");
+        None
+    } else {
+        match crate::localization::SubtitleCapture::start(&subtitles_dir, &subtitle_language) {
+            Ok(capture) => capture,
+            Err(error) => {
+                tracing::warn!(%error, "LocalizationPlus unavailable; continuing without game subtitles");
+                None
+            }
+        }
+    };
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe {
         image
@@ -388,9 +452,34 @@ pub fn run(
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    if let Some(capture) = &mut subtitles {
+        capture.stop();
+    }
     drop(title_watchdog);
     println!("title exited with {code}");
     Ok(())
+}
+
+/// The resource pack a subtitle language choice opens, and which single line
+/// a cue shows. `auto` follows the layer's own language, so a Chinese game
+/// reads Chinese subtitles without being told.
+fn resolve_subtitle_language(choice: &str) -> (&'static str, larp_gpu::overlay::SubtitleText) {
+    use larp_gpu::overlay::SubtitleText;
+    match choice.trim() {
+        "original" => ("zh-Hans", SubtitleText::Original),
+        "zh-Hant" => ("zh-Hant", SubtitleText::Translation),
+        "zh-Hans" => ("zh-Hans", SubtitleText::Translation),
+        // `auto`, and anything unrecognised: the layer's language when it is
+        // Traditional Chinese, else Simplified.
+        _ => {
+            let tag = larp_core::i18n::language();
+            if matches!(tag, "zh-TW" | "zh-HK" | "zh-Hant") {
+                ("zh-Hant", SubtitleText::Translation)
+            } else {
+                ("zh-Hans", SubtitleText::Translation)
+            }
+        }
+    }
 }
 
 /// The folder compiled pipelines are kept in: `LARP_PIPELINE_CACHE_DIR`,
@@ -440,10 +529,20 @@ fn pipelines_dir(cfg: &larp_core::Config, settings: &Path) -> Result<std::path::
 /// when set, else `keep_graphics_pipelines` in settings.ini. The variable is read
 /// trimmed, as `LARP_PRELOAD` is: cmd's `set LARP_KEEP_GRAPHICS_PIPELINES=1 && ...`
 /// leaves `1 `, which was read as off with no word. Any value but `0` or `1` is
-/// still off, and is now said.
+/// still off, and is now said. With no override, the F10 option's default is off.
 fn keep_graphics_pipelines(env: Option<&std::ffi::OsStr>, setting: Option<&str>) -> bool {
     let Some(value) = env else {
-        return setting == Some("on");
+        return match setting.map(str::trim) {
+            None | Some("default") | Some("off") | Some("0") => false,
+            Some("on") | Some("1") => true,
+            Some(value) => {
+                tracing::warn!(
+                    value,
+                    "keep_graphics_pipelines: expected default, on, off, 1, or 0"
+                );
+                false
+            }
+        };
     };
     match value.to_str().map(str::trim) {
         Some("1") => true,
@@ -464,11 +563,13 @@ mod pipeline_residency_tests {
     use std::ffi::OsStr;
 
     #[test]
-    fn residency_is_opt_in_and_environment_overrides_the_settings_file() {
+    fn residency_is_off_by_default_and_environment_overrides_the_settings_file() {
         assert!(!keep_graphics_pipelines(None, None));
         assert!(!keep_graphics_pipelines(None, Some("default")));
         assert!(!keep_graphics_pipelines(None, Some("off")));
         assert!(keep_graphics_pipelines(None, Some("on")));
+        assert!(keep_graphics_pipelines(None, Some("1")));
+        assert!(!keep_graphics_pipelines(None, Some("0")));
         assert!(keep_graphics_pipelines(Some(OsStr::new("1")), Some("off")));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("0")), Some("on")));
         assert!(!keep_graphics_pipelines(
@@ -892,7 +993,7 @@ enum PromptsAsked {
     Auto,
     /// `xbox`: the title's own prompts.
     Xbox,
-    /// `playstation` (`ps`, `dualsense`) or `keys` (`keycaps`, `keyboard`, `kb`).
+    /// A forced PlayStation, Nintendo or keyboard prompt style.
     Forced(larp_game::prompts::Style),
 }
 
@@ -904,6 +1005,9 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
         "playstation",
         "ps",
         "dualsense",
+        "nintendo",
+        "switch",
+        "switch-pro",
         "keys",
         "keycaps",
         "keyboard",
@@ -913,6 +1017,7 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     match larp_core::switch::word_in("LARP_PROMPTS", value, &words) {
         Some("xbox") => PromptsAsked::Xbox,
         Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
+        Some("nintendo" | "switch" | "switch-pro") => PromptsAsked::Forced(Style::Nintendo),
         Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
         _ => PromptsAsked::Auto,
     }
@@ -939,6 +1044,7 @@ fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
             Some(larp_game::prompts::Style::KeyCaps) => "key caps",
             Some(larp_game::prompts::Style::KeyCapsPlayStation) => "key caps / PlayStation",
             Some(larp_game::prompts::Style::PlayStation) => "PlayStation",
+            Some(larp_game::prompts::Style::Nintendo) => "Nintendo",
             None => "Xbox",
         },
         "prompts: LARP_PROMPTS=auto picked the button style"
@@ -987,6 +1093,9 @@ mod prompt_style_tests {
         }
         for v in ["keys", "keycaps", "keyboard", "kb", "Keys\r"] {
             assert_eq!(asked(v), PromptsAsked::Forced(Style::KeyCaps), "{v:?}");
+        }
+        for v in ["nintendo", "switch", "switch-pro"] {
+            assert_eq!(asked(v), PromptsAsked::Forced(Style::Nintendo), "{v:?}");
         }
     }
 
@@ -1070,7 +1179,19 @@ pub fn menu_choices(
         return (stream, card);
     };
     let settings = storage.with_file_name("settings.ini");
-    let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
+    // The layer's own menu keeps its choices in `menu_style.ini`, beside the
+    // title's settings file; the settings page (`larp_game::settings`) writes
+    // its rows into that file itself. The DLSS model rows are on both, with
+    // one key each, so either can have set one: the menu's file wins, then the
+    // page's, and the environment over both.
+    let value = |key: &str| {
+        let menu = larp_hle::settings::menu_value(&settings, key);
+        match key {
+            "dlss_preset" | "dlss_rr_preset" | "fg_preset" => menu
+                .or_else(|| larp_hle::settings::layer_value(&settings, key)),
+            _ => menu,
+        }
+    };
     let vars: &[(&str, &'static str, fn(&str) -> Option<&'static str>)] = &[
         ("prompts", "LARP_PROMPTS", |v| match v {
             "xbox" => Some("xbox"),

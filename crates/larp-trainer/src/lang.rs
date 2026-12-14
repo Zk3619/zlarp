@@ -34,6 +34,82 @@ pub(crate) fn message_key(source: &str) -> Option<&'static str> {
 }
 
 const EXTRA_MESSAGES: &[(&str, &str)] = &[
+    (
+        "Attack, jump, call, and take off when playing as an animal; actions are queued asynchronously.",
+        "trainer.animal_controls_description",
+    ),
+    (
+        "Turns animal controls on or off (saved)",
+        "trainer.animal_toggle_help",
+    ),
+    ("Weapons & Equipment", "trainer.weapons_equipment"),
+    (
+        "loadouts, ammunition and shot effects",
+        "trainer.weapons_equipment_description",
+    ),
+    ("Save current loadout", "trainer.save_current_loadout"),
+    ("Cycle loadout", "trainer.cycle_loadout"),
+    ("Loadout status", "trainer.loadout_status"),
+    ("Infinite weapon ammo", "trainer.infinite_weapon_ammo"),
+    ("No reload", "trainer.no_reload"),
+    ("One-hit kills", "trainer.one_hit_kills"),
+    ("Impact effect", "trainer.impact_effect"),
+    ("Explosion size", "trainer.explosion_size"),
+    ("Refill all ammo", "trainer.refill_all_ammo"),
+    ("Remove all ammo", "trainer.remove_all_ammo"),
+    ("Grip", "trainer.grip"),
+    ("Vehicle Jump", "trainer.vehicle_jump"),
+    ("Vehicle Jump Height", "trainer.vehicle_jump_height"),
+    (
+        "downforce grip: Left / Right cycles 1x to 5x",
+        "trainer.grip_help",
+    ),
+    (
+        "vehicle jump height: Left / Right cycles 1 to 10 m; press J to jump",
+        "trainer.vehicle_jump_help",
+    ),
+    ("vehicle jump started", "trainer.vehicle_jump_started"),
+    (
+        "only the driver can jump this vehicle",
+        "trainer.vehicle_jump_driver_only",
+    ),
+    (
+        "Refill every known weapon's ammo",
+        "trainer.refill_all_ammo_help",
+    ),
+    (
+        "Remove all ammo from the player",
+        "trainer.remove_all_ammo_help",
+    ),
+    (
+        "Save the weapons you currently carry to loadouts.txt",
+        "trainer.save_loadout_help",
+    ),
+    (
+        "Cycle through presets and saved loadouts",
+        "trainer.cycle_loadout_help",
+    ),
+    (
+        "Number of saved equipment loadouts",
+        "trainer.loadout_status_help",
+    ),
+    (
+        "Refill the current weapon continuously",
+        "trainer.infinite_weapon_ammo_help",
+    ),
+    ("Keep the current magazine full", "trainer.no_reload_help"),
+    (
+        "Any ped hit by your shot dies immediately",
+        "trainer.one_hit_kills_help",
+    ),
+    (
+        "Explosive, incendiary, teleport, delete or force shots",
+        "trainer.impact_effect_help",
+    ),
+    (
+        "Explosion scale used by explosive shots",
+        "trainer.explosion_size_help",
+    ),
     ("addon unavailable", "trainer.addon_unavailable"),
     ("addon item unavailable", "trainer.addon_item_unavailable"),
     ("addon callback panicked", "trainer.addon_callback_panicked"),
@@ -186,6 +262,20 @@ const EXTRA_MESSAGES: &[(&str, &str)] = &[
 ];
 
 const MENU_MESSAGES: &[(&str, &str)] = &[
+    ("Preview", "trainer.preview"),
+    ("Character", "trainer.character"),
+    ("Clothing", "trainer.clothing"),
+    ("Weapon", "trainer.weapon"),
+    ("Equipment", "trainer.equipment"),
+    ("Prop", "trainer.prop"),
+    ("Building", "trainer.building"),
+    ("Vehicle", "trainer.vehicle"),
+    ("Livery", "trainer.livery"),
+    ("Model", "trainer.model"),
+    ("No preview image", "trainer.no_preview_image"),
+    ("Loadout weapon slot", "trainer.loadout_weapon_slot"),
+    ("Currently Worn", "trainer.currently_worn"),
+    ("NPC Inspector", "trainer.npc_inspector"),
     ("Active", "trainer.addon_active"),
     ("Addon Settings", "trainer.addon_settings"),
     ("Addons enabled", "trainer.addons_enabled"),
@@ -194,6 +284,7 @@ const MENU_MESSAGES: &[(&str, &str)] = &[
     ("Failed", "trainer.addon_failed"),
     ("Landmarks", "trainer.landmarks.label"),
     ("Rescan addons", "trainer.addons_rescan"),
+    ("Reload Addon Data", "trainer.addons_reload_data"),
     ("Scenarios", "trainer.scenario.label"),
     ("Stop scenarios", "trainer.scenario.stop"),
     (
@@ -264,12 +355,27 @@ pub(crate) fn fmt(source: &str, args: &[&dyn std::fmt::Display]) -> String {
     )
 }
 
+/// Dynamic labels use the same shared locale and deterministic keys as static rows.
+pub(crate) fn text(source:&str)->String {
+    if ENGLISH.with(Cell::get){return source.into()}
+    message_key(source).and_then(larp_core::i18n::lookup).or_else(||{
+        let hash=source.bytes().fold(14695981039346656037u64,|h,b|(h^u64::from(b)).wrapping_mul(1099511628211));
+        larp_core::i18n::lookup(&format!("trainer.features.text.{hash:016x}"))
+    }).unwrap_or(source).into()
+}
+
 pub fn tr(source: &'static str) -> &'static str {
     if ENGLISH.with(Cell::get) {
         return source;
     }
     message_key(source)
         .and_then(larp_core::i18n::lookup)
+        .or_else(|| {
+            let hash = source.bytes().fold(14695981039346656037u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(1099511628211)
+            });
+            larp_core::i18n::lookup(&format!("trainer.features.text.{hash:016x}"))
+        })
         .unwrap_or(source)
 }
 

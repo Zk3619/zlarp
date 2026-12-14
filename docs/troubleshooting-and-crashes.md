@@ -126,6 +126,19 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **To see what stalled:** `set LARP_STACKS_AT_KILL=1` prints every thread's stack at the kill. **To ride out a stall:** `set LARP_TITLE_WATCHDOG=0` tells the watchdog to quit (a real hang then no longer ends by itself).
 - **Fix:** Simply relaunch — already-compiled pipeline blobs in `Larp\cache` are kept, so the next start picks up right where it left off.
 
+### `+0x29e0880` — 30-Second Watchdog Kill (Second Form)
+- **Exact Cause:** The title's watchdog wrote `0x4d795ee1` to address 0 because its frame loop had not advanced for 30 seconds. This is the other form of the kill at `+0x23cf683`: the watchdog has two exit paths and both end by writing to address 0, which shows as an access violation `(write 0x0)` with `+0x2215c35` (the watchdog's own function) one frame up.
+- **What the report now carries:** every other thread's stack, printed with this exception (`LARP_STACKS_AT_KILL=0` turns it off). That stack names what the frame loop stood in — pipelines compiling for the first time, a slow disk, or a stall in a layer.
+- **What to Try:** Start again — pipelines already compiled are kept. `LARP_TITLE_WATCHDOG=0` tells the watchdog to quit instead of ending the run.
+
+### `+0x22106e0` — Breakpoint During the Crash Dump, After the Watchdog Kill
+- **Exact Cause:** A title worker thread reached the title's own assertion stub while the process was already being torn down by its watchdog. This breakpoint is listed **after** the kill (`+0x2215c35`, `+0x23cf683` or `+0x29e0880`) in the same `crashes.log` block; it is the tail of that kill, not what ended the run. `#1` is `+0x2219650`, the `int3` that follows a virtual call the title expects never to return.
+- **What to Try:** Read the exception listed before it in `crashes.log` — that one names the real cause (a watchdog kill, above).
+
+### `+0x1e1d3a7` — Resource Allocation Failed (Host Out of Commit)
+- **Exact Cause:** The title's `CreateCommittedResource` wrapper got a null resource and its own check trapped (`call +0x5f3fcc0; test rax,rax; je +0x1e1d3a7`). The reported case had `r11 = 0xc000012d` (`STATUS_COMMITMENT_LIMIT`): Windows had no commit room left, which RAM and the page file make together.
+- **What to Try:** Close memory-heavy applications, and give the page file space on a drive that has it (**Advanced > Virtual memory**); a page file on a drive with no free space cannot grow when the title needs it.
+
 ---
 
 ## 4. Visual, Audio & Input Quirks

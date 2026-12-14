@@ -470,32 +470,7 @@ pub fn tick(g: &Game) {
     }
 }
 
-pub fn copy_look(g: &Game, from: u64, to: u64) -> usize {
-    let hashes = look_of(g, from);
-    crate::log!("copy_look: {} items from {from:#x}", hashes.len());
-    crate::spawn::install_items(g, to, &hashes)
-}
-
-fn look_of(g: &Game, veh: u64) -> Vec<u32> {
-    let (base, id) = (g.base, read::<u32>(veh + 0x9c).unwrap_or(0));
-    crate::gamethread::call(move || unsafe {
-        let comp_of: unsafe extern "system" fn(u32) -> u64 =
-            std::mem::transmute(base + 0x04e6_8150);
-        let comp = comp_of(id);
-        let (n, list) = (
-            read::<u32>(comp + 0x304).unwrap_or(0),
-            read::<u64>(comp + 0x308).unwrap_or(0),
-        );
-        (0..u64::from(n.min(512)))
-            .filter_map(|i| {
-                read::<u64>(list + 8 * i)
-                    .filter(|&d| ptr_ok(d))
-                    .and_then(|d| read::<u32>(d + 0x20))
-            })
-            .collect()
-    })
-    .unwrap_or_default()
-}
+pub fn copy_look(g:&Game,from:u64,to:u64)->usize{let base=g.base;let handles=crate::scriptthread::call(move||(crate::scriptthread::handle_of(base,from),crate::scriptthread::handle_of(base,to)));let Some((from,to))=handles else{return 0};let Some(row)=crate::vehicle_archive::capture(from)else{return 0};let n=row.items.len();if crate::vehicle_archive::apply(to,row){n}else{0}}
 
 const OWNED_DECOR: u32 = 0x05c8_8851;
 

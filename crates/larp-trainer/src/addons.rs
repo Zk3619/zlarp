@@ -4,13 +4,13 @@
 //! pages in the trainer menu, runs callbacks on the trainer worker, and keeps
 //! each module loaded until shutdown.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -23,15 +23,59 @@ const LIMIT: i32 = 7;
 const NOT_ACTIVE: i32 = 8;
 const ABI_MAJOR: u32 = 1;
 const ABI_MINOR: u32 = 1;
-const MAX_ITEMS: usize = 128;
-const MAX_ADDON_DATA: usize = 2000;
+const MAX_ID: usize = 64;
+const MAX_LABEL: usize = 96;
+const MAX_DESCRIPTION: usize = 512;
+const MAX_OPTION: usize = 96;
+const MAX_OPTIONS: usize = 128;
 const MAX_ADDON_DATA_FILE_BYTES: u64 = 1 << 20;
-const MAX_PAGES: usize = 32;
-const MAX_JOBS: usize = 8;
+const MAX_GLOBAL_JOBS: usize = 24;
 const MAX_ADDON_JOBS_PER_TICK: usize = 8;
 const MAX_ADDON_RESTORES_PER_TICK: usize = 8;
 const MAX_TEXT: usize = 128;
-const MAX_SUBSCRIPTIONS: usize = 32;
+const MAX_EVENT_PAYLOAD: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+struct Limits {
+    jobs: usize,
+    items: usize,
+    pages: usize,
+    subscriptions: usize,
+    events: usize,
+    notify_ms: u64,
+    data: usize,
+    log_lines: usize,
+    fault_count: usize,
+    fault_window: u64,
+    slow_ms: u64,
+    save_values: bool,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self { jobs: 8, items: 128, pages: 32, subscriptions: 32, events: 64,
+            notify_ms: 400, data: 2000, log_lines: 40, fault_count: 3,
+            fault_window: 30, slow_ms: 5, save_values: true }
+    }
+}
+impl Limits {
+    fn get(self, i: usize) -> i64 {
+        match i { 0=>self.jobs as i64,1=>self.items as i64,2=>self.pages as i64,
+            3=>self.subscriptions as i64,4=>self.events as i64,5=>self.notify_ms as i64,
+            6=>self.data as i64,7=>self.log_lines as i64,8=>self.fault_count as i64,
+            9=>self.fault_window as i64,10=>self.slow_ms as i64,11=>i64::from(self.save_values),_=>0 }
+    }
+    fn set(&mut self, i: usize, value: i64) {
+        match i { 0=>self.jobs=value.clamp(1,16) as usize,1=>self.items=value.clamp(8,512) as usize,
+            2=>self.pages=value.clamp(1,64) as usize,3=>self.subscriptions=value.clamp(1,128) as usize,
+            4=>self.events=value.clamp(16,512) as usize,5=>self.notify_ms=value.clamp(0,5000) as u64,
+            6=>self.data=value.clamp(100,10000) as usize,7=>self.log_lines=value.clamp(5,500) as usize,
+            8=>self.fault_count=value.clamp(1,10) as usize,9=>self.fault_window=value.clamp(5,120) as u64,
+            10=>self.slow_ms=value.clamp(0,50) as u64,11=>self.save_values=value!=0,_=>{} }
+    }
+}
+const LIMIT_NAMES: [&str; 12] = ["Max Pending Jobs","Max Items Per Page","Max Pages Per Addon",
+    "Max Event Subscriptions","Max Queued Events","Notification Interval","Max Data Entries",
+    "Log Lines Per 10 s","Fault Limit","Fault Window","Slow Callback Warning","Save Addon Values"];
 
 type EventFn = unsafe extern "C" fn(*mut c_void, *const Event);
 type TickFn = unsafe extern "C" fn(*mut c_void, f64);
@@ -278,6 +322,7 @@ struct Page {
     title: String,
     visible: bool,
     items: Vec<Item>,
+    slots_added: usize,
 }
 
 struct Job {
@@ -305,6 +350,8 @@ struct Addon {
     api: Api,
     state: State,
     last_error: String,
+    faults: Vec<Instant>,
+    last_slow: Option<Instant>,
     pages: Vec<Page>,
     tick: Option<(TickFn, *mut c_void)>,
     jobs: Vec<Job>,
@@ -318,6 +365,12 @@ struct Addon {
     data: [Vec<String>; 4],
     next_location: u32,
     path: PathBuf,
+    limits: Limits,
+    limit_messages: HashSet<&'static str>,
+    notify_at: Option<Instant>,
+    log_window: Instant,
+    log_count: usize,
+    log_dropped: usize,
 }
 
 unsafe impl Send for Addon {}
@@ -330,6 +383,7 @@ struct Manager {
     data_dir: PathBuf,
     enabled: bool,
     disabled: HashSet<String>,
+    limits: Limits,
 }
 
 #[derive(Clone)]
@@ -339,12 +393,78 @@ pub(crate) struct SettingView {
     pub status: String,
     pub enabled: bool,
 }
+#[derive(Clone)]
+pub(crate) struct LimitView { pub index: usize, pub label: String, pub value: String }
 static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
+static PENDING_JOBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn release_jobs(count: usize) { if count > 0 { PENDING_JOBS.fetch_sub(count, Ordering::AcqRel); } }
+struct OwnedEvent { kind: u32, time: f64, data: Vec<u8> }
+static PENDING_EVENTS: Mutex<VecDeque<OwnedEvent>> = Mutex::new(VecDeque::new());
 static CLEAN_MODE: AtomicBool = AtomicBool::new(false);
 
 const STATE_MENU_OPEN: u32 = 1;
 const STATE_CLEAN_MODE: u32 = 2;
+const EVENT_MENU_OPENED: u32 = 1;
+const EVENT_MENU_CLOSED: u32 = 2;
+const EVENT_ENTITY_SPAWNED: u32 = 3;
+const EVENT_PLAYER_MODEL_CHANGED: u32 = 4;
+const EVENT_EFFECTS_OFF: u32 = 5;
+const EVENT_DATA_RELOADED: u32 = 6;
 const EVENT_CLEAN_MODE_CHANGED: u32 = 8;
+const EVENT_TELEPORTED: u32 = 7;
+
+#[repr(C)]
+struct EntitySpawnedV1 {
+    kind: u32,
+    model: u64,
+    entity: [u64; 2],
+}
+
+#[repr(C)]
+struct ModelChangedV1 {
+    old_model: u64,
+    new_model: u64,
+}
+
+#[repr(C)]
+struct TeleportedV1 {
+    x: f32,
+    y: f32,
+    z: f32,
+    water: u32,
+}
+
+pub(crate) fn entity_spawned(kind: u32, model: u64, entity: [u64; 2]) {
+    let event = EntitySpawnedV1 { kind, model, entity };
+    emit(EVENT_ENTITY_SPAWNED, (&event as *const EntitySpawnedV1).cast(), std::mem::size_of::<EntitySpawnedV1>() as u32);
+}
+
+pub(crate) fn menu_opened() { emit(EVENT_MENU_OPENED, std::ptr::null(), 0); }
+pub(crate) fn menu_closed() { emit(EVENT_MENU_CLOSED, std::ptr::null(), 0); }
+pub(crate) fn effects_off() { emit(EVENT_EFFECTS_OFF, std::ptr::null(), 0); }
+
+pub(crate) fn reload_data_files() {
+    let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(manager) = lock.as_mut() {
+        for addon in manager.addons.iter_mut().filter(|a| a.state == State::Active) {
+            load_data_files(addon);
+        }
+    }
+    drop(lock);
+    emit(EVENT_DATA_RELOADED, std::ptr::null(), 0);
+}
+
+pub(crate) fn player_model_changed(old_model: u64, new_model: u64) {
+    if old_model == new_model { return; }
+    let event = ModelChangedV1 { old_model, new_model };
+    emit(EVENT_PLAYER_MODEL_CHANGED, (&event as *const ModelChangedV1).cast(), std::mem::size_of::<ModelChangedV1>() as u32);
+}
+
+pub(crate) fn teleported(at: [f32; 3], water: bool) {
+    if !at.iter().all(|v| v.is_finite()) { return; }
+    let event = TeleportedV1 { x: at[0], y: at[1], z: at[2], water: u32::from(water) };
+    emit(EVENT_TELEPORTED, (&event as *const TeleportedV1).cast(), std::mem::size_of::<TeleportedV1>() as u32);
+}
 
 #[repr(C)]
 struct CleanModeChangedV1 {
@@ -383,6 +503,13 @@ fn cstr(p: *const c_char) -> String {
         return String::new();
     }
     unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() }
+}
+// The native addon ABI limits strings by UTF-8 bytes, clipping at a character boundary.
+fn clip(p: *const c_char, max_bytes: usize) -> String {
+    let value = cstr(p);
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) { end -= 1; }
+    value[..end].to_owned()
 }
 unsafe fn catalog_text(p: *const c_char, max: usize, required: bool) -> Result<String, ()> {
     if p.is_null() {
@@ -522,7 +649,7 @@ fn cpath(path: &Path) -> Vec<u16> {
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 64
+        && id.len() <= MAX_ID
         && !id.starts_with('.')
         && !id.ends_with('.')
         && id != ".."
@@ -561,6 +688,7 @@ pub(crate) fn load(trainer_dir: &Path, mods_dir: Option<&Path>) {
         data_dir,
         enabled: true,
         disabled: HashSet::new(),
+        limits: Limits::default(),
     };
     load_settings(&mut m);
     for root in m.roots.clone() {
@@ -610,11 +738,9 @@ fn load_one(m: &mut Manager, path: &Path) {
         .map(|p| unsafe { std::mem::transmute::<_, ShutdownFn>(p) });
     let mut info: Info = unsafe { std::mem::zeroed() };
     info.size = std::mem::size_of::<Info>() as u32;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        info_fn(&mut info)
-    }));
+    let result = crate::foreign::guarded(|| unsafe { info_fn(&mut info) });
     let id = cbytes(&info.id);
-    if result.ok() != Some(OK)
+    if result != Some(OK)
         || info.abi_major != ABI_MAJOR
         || info.abi_minor > ABI_MINOR
         || !valid_id(&id)
@@ -638,6 +764,8 @@ fn load_one(m: &mut Manager, path: &Path) {
         api: api(std::ptr::null_mut()),
         state: State::Disabled,
         last_error: String::new(),
+        faults: Vec::new(),
+        last_slow: None,
         pages: Vec::new(),
         tick: None,
         jobs: Vec::new(),
@@ -651,6 +779,12 @@ fn load_one(m: &mut Manager, path: &Path) {
         data: std::array::from_fn(|_| Vec::new()),
         next_location: 1,
         path: path.to_owned(),
+        limits: m.limits,
+        limit_messages: HashSet::new(),
+        notify_at: None,
+        log_window: Instant::now(),
+        log_count: 0,
+        log_dropped: 0,
     });
     if m.enabled && !m.disabled.contains(&addon.id) {
         activate_addon(&mut addon, 0);
@@ -670,13 +804,30 @@ fn load_settings(manager: &mut Manager) {
             && valid_id(id)
         {
             manager.disabled.insert(id.to_owned());
+        } else if let Some((key, value)) = line.split_once('=') {
+            let i = match key { "addon_job_cap"=>Some(0),"addon_max_items"=>Some(1),
+                "addon_max_pages"=>Some(2),"addon_max_subscriptions"=>Some(3),
+                "addon_max_events"=>Some(4),"addon_notify_ms"=>Some(5),"addon_max_data"=>Some(6),
+                "addon_log_lines"=>Some(7),"addon_fault_limit"=>Some(8),
+                "addon_fault_window"=>Some(9),"addon_slow_ms"=>Some(10),
+                "addon_save_values"=>Some(11),_=>None };
+            if let (Some(i), Ok(value)) = (i, value.parse::<i64>()) {
+                manager.limits.set(i, value);
+            }
         }
     }
 }
 
 fn persist_settings(manager: &Manager) {
     let _ = fs::create_dir_all(&manager.data_dir);
-    let mut lines = vec![format!("enabled={}", u8::from(manager.enabled))];
+    let limits = manager.limits;
+    let mut lines = vec![format!("enabled={}", u8::from(manager.enabled)),
+        format!("addon_job_cap={}", limits.jobs),format!("addon_max_items={}",limits.items),
+        format!("addon_max_pages={}",limits.pages),format!("addon_max_subscriptions={}",limits.subscriptions),
+        format!("addon_max_events={}",limits.events),format!("addon_notify_ms={}",limits.notify_ms),
+        format!("addon_max_data={}",limits.data),format!("addon_log_lines={}",limits.log_lines),
+        format!("addon_fault_limit={}",limits.fault_count),format!("addon_fault_window={}",limits.fault_window),
+        format!("addon_slow_ms={}",limits.slow_ms),format!("addon_save_values={}",u8::from(limits.save_values))];
     let mut disabled: Vec<_> = manager.disabled.iter().collect();
     disabled.sort();
     lines.extend(disabled.into_iter().map(|id| format!("disabled={id}")));
@@ -687,6 +838,7 @@ fn persist_settings(manager: &Manager) {
 fn activate_addon(addon: &mut Addon, init_reason: u32) {
     addon.pages.clear();
     addon.tick = None;
+    release_jobs(addon.jobs.len());
     addon.jobs.clear();
     addon.subscriptions.clear();
     addon.restore.clear();
@@ -697,17 +849,20 @@ fn activate_addon(addon: &mut Addon, init_reason: u32) {
     addon.last_tick = Instant::now();
     addon.state = State::Active;
     addon.last_error.clear();
+    addon.faults.clear();
     addon.api = api((addon as *mut Addon).cast());
     addon.api.init_reason = init_reason;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        (addon.init)(&addon.api)
-    }));
-    if !matches!(result, Ok(OK)) {
+    let f = addon.init;
+    let api = addon.api;
+    let result = guarded(addon, "init", || unsafe { f(&api) });
+    if result != Some(OK) {
         addon.state = State::Failed;
-        addon.last_error = match result {
-            Ok(code) => fmt("addon init returned", &[&code]),
-            Err(_) => tr("init panicked").into(),
-        };
+        release_jobs(addon.jobs.len());
+        addon.jobs.clear();
+        addon.last_error = result.map_or_else(
+            || tr("init panicked").into(),
+            |code| fmt("addon init returned", &[&code]),
+        );
     }
 }
 
@@ -716,15 +871,12 @@ fn deactivate_addon(addon: &mut Addon) {
         return;
     }
     if let Some(shutdown) = addon.shutdown {
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { shutdown() }));
-        if result.is_err() {
-            addon.last_error = tr("shutdown panicked").into();
-        }
+        guarded(addon, "shutdown", || unsafe { shutdown() });
     }
     addon.state = State::Disabled;
     addon.pages.clear();
     addon.tick = None;
+    release_jobs(addon.jobs.len());
     addon.jobs.clear();
     addon.subscriptions.clear();
     addon.restore.clear();
@@ -756,6 +908,34 @@ pub(crate) fn settings() -> (bool, Vec<SettingView>) {
             })
             .collect(),
     )
+}
+
+fn limit_step(i: usize) -> i64 { match i { 1|4=>8, 5=>50, 6|7=>100, 9=>5, _=>1 } }
+fn limit_key(i: usize) -> &'static str { LIMIT_NAMES.get(i).copied().unwrap_or("Addon limit") }
+pub(crate) fn limits() -> Vec<LimitView> {
+    let lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(manager) = lock.as_ref() else { return Vec::new() };
+    (0..LIMIT_NAMES.len()).map(|i| {
+        let value = manager.limits.get(i);
+        let shown = if i == 11 { tr(if value != 0 { "On" } else { "Off" }).to_string() }
+            else if i == 5 { fmt("{} ms", &[&value.to_string()]) }
+            else if i == 9 { fmt("{} s", &[&value.to_string()]) }
+            else { value.to_string() };
+        LimitView { index:i, label:tr(limit_key(i)).into(), value:shown }
+    }).collect()
+}
+pub(crate) fn adjust_limit(index: usize, direction: i32) {
+    let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(manager) = lock.as_mut() else { return };
+    if index >= LIMIT_NAMES.len() { return; }
+    let mut value = manager.limits.get(index);
+    value = if index == 11 { 1 - value } else { value.saturating_add(limit_step(index) * i64::from(direction.signum())) };
+    manager.limits.set(index, value);
+    for addon in &mut manager.addons {
+        addon.limits = manager.limits;
+        if index == 6 { load_data_files(addon); }
+    }
+    persist_settings(manager);
 }
 
 pub(crate) fn set_enabled(enabled: bool) {
@@ -808,6 +988,7 @@ pub(crate) fn rescan() {
 
 fn load_data_files(addon: &mut Addon) {
     const FILES: [&str; 4] = ["vehicles.txt", "peds.txt", "scenarios.txt", "locations.txt"];
+    addon.data_files = std::array::from_fn(|_| Vec::new());
     for (kind, file) in FILES.iter().enumerate() {
         let path = addon.data_dir.join(file);
         let Ok(metadata) = fs::metadata(&path) else {
@@ -827,7 +1008,7 @@ fn load_data_files(addon: &mut Addon) {
         addon.data_files[kind] = text
             .lines()
             .filter(|line| line.len() <= 512)
-            .take(MAX_ADDON_DATA)
+            .take(addon.limits.data)
             .map(str::to_owned)
             .collect();
     }
@@ -858,7 +1039,7 @@ pub(crate) fn data_lines(kind: i32) -> Vec<String> {
                 continue;
             }
             count += 1;
-            if count > MAX_ADDON_DATA {
+            if count > addon.limits.data {
                 break;
             }
             if kind == 2 {
@@ -917,10 +1098,10 @@ fn api(ctx: *mut Addon) -> Api {
         abi_minor: ABI_MINOR,
         init_reason: 0,
         kerosene_major: 0,
-        kerosene_minor: 10,
+        kerosene_minor: 11,
         kerosene_patch: 0,
         game_build: 0,
-        kerosene_version: c"zlarp trainer".as_ptr(),
+        kerosene_version: c"0.11.0-alpha".as_ptr(),
         context: ctx.cast(),
         register_tick,
         unregister_addon,
@@ -975,19 +1156,76 @@ fn item_mut(a: &mut Addon, handle: u32) -> Option<&mut Item> {
 fn new_item(a: &mut Addon, menu: u32, item: Item) -> u32 {
     let h = a.next_handle;
     a.next_handle = a.next_handle.wrapping_add(1).max(1);
-    let Some(p) = page(a, menu) else { return 0 };
-    if p.items.len() >= MAX_ITEMS {
+    let Some(p) = a.pages.iter().find(|p| p.handle == menu) else { return 0 };
+    let limit = if p.items.len() >= a.limits.items { Some("items") }
+        else if p.slots_added >= 4096 { Some("page_slots") } else { None };
+    if let Some(limit) = limit {
+        if a.limit_messages.insert(limit) { crate::log!("addon {}: item limit reached ({limit})", a.id); }
         return 0;
     }
+    let p = page(a, menu).expect("page checked above");
     p.items.push(Item { handle: h, ..item });
+    p.slots_added += 1;
     h
 }
-fn text_value(f: Option<TextFn>, user: *mut c_void) -> String {
-    let Some(f) = f else { return String::new() };
-    let mut out = vec![0i8; MAX_TEXT + 1];
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+// Every foreign entry point, including read-only labels, uses the same fault policy.
+fn guarded<R>(a: *mut Addon, what: &str, f: impl FnMut() -> R) -> Option<R> {
+    if !a.is_null() && unsafe { (*a).state } != State::Active && what != "shutdown" {
+        return None;
+    }
+    let begin = Instant::now();
+    let result = crate::foreign::guarded(f);
+    if let Some(a) = unsafe { a.as_mut() } {
+        if result.is_none() {
+            a.faults.retain(|t| t.elapsed() < Duration::from_secs(a.limits.fault_window));
+            a.faults.push(Instant::now());
+            a.last_error = format!("{what}: {}", tr("addon callback faulted"));
+            crate::log!(
+                "addon {}: {}, {} faults in {} seconds",
+                a.id,
+                a.last_error,
+                a.faults.len(),
+                a.limits.fault_window
+            );
+            if a.faults.len() >= a.limits.fault_count {
+                a.state = State::Failed;
+                a.tick = None;
+                release_jobs(a.jobs.len());
+                a.jobs.clear();
+                a.restore.clear();
+                a.subscriptions.clear();
+                a.data = std::array::from_fn(|_| Vec::new());
+            }
+        } else if a.limits.slow_ms > 0 && begin.elapsed() >= Duration::from_millis(a.limits.slow_ms)
+            && a.last_slow
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            a.last_slow = Some(Instant::now());
+            crate::log!(
+                "addon {}: {what} took {} ms",
+                a.id,
+                begin.elapsed().as_millis()
+            );
+        }
+    }
+    result
+}
+fn owner(index: usize) -> *mut Addon {
+    let lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    lock.as_ref()
+        .and_then(|m| m.addons.get(index))
+        .map_or(std::ptr::null_mut(), |a| {
+            (&**a) as *const Addon as *mut Addon
+        })
+}
+fn text_value(a: *mut Addon, f: Option<TextFn>, user: *mut c_void) -> String {
+    let Some(f) = f else {
+        return String::new();
+    };
+    let mut out = [0i8; MAX_TEXT + 1];
+    guarded(a, "info", || unsafe {
         f(user, out.as_mut_ptr(), out.len() as u32)
-    }));
+    });
     cbytes(&out)
 }
 
@@ -1016,7 +1254,10 @@ unsafe extern "C" fn post_job(
     unsafe {
         addon(ctx).map_or(BAD_ARG, |a| {
             let Some(f) = f else { return BAD_ARG };
-            if a.jobs.len() >= MAX_JOBS {
+            let reserved = PENDING_JOBS.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+                |n| (n < MAX_GLOBAL_JOBS).then_some(n + 1)).is_ok();
+            if a.jobs.len() >= a.limits.jobs || !reserved {
+                if reserved { release_jobs(1); }
                 QUEUE_FULL
             } else {
                 a.jobs.push(Job { callback: f, user });
@@ -1028,16 +1269,17 @@ unsafe extern "C" fn post_job(
 unsafe extern "C" fn menu_create(ctx: *mut c_void, title: *const c_char) -> u32 {
     unsafe {
         addon(ctx).map_or(0, |a| {
-            if a.pages.len() >= MAX_PAGES {
+            if a.pages.len() >= a.limits.pages {
                 return 0;
             };
             let h = a.next_handle;
             a.next_handle = a.next_handle.wrapping_add(1).max(1);
             a.pages.push(Page {
                 handle: h,
-                title: cstr(title),
+                title: clip(title, MAX_LABEL),
                 visible: true,
                 items: Vec::new(),
+                slots_added: 0,
             });
             h
         })
@@ -1069,8 +1311,8 @@ unsafe extern "C" fn add_action(
                 Item {
                     handle: 0,
                     kind: ItemKind::Action,
-                    label: cstr(label),
-                    description: cstr(desc),
+                    label: clip(label, MAX_LABEL),
+                    description: clip(desc, MAX_DESCRIPTION),
                     right: String::new(),
                     visible: true,
                     badge: 0,
@@ -1103,8 +1345,8 @@ unsafe extern "C" fn add_toggle(
                 Item {
                     handle: 0,
                     kind: ItemKind::Toggle,
-                    label: cstr(label),
-                    description: cstr(desc),
+                    label: clip(label, MAX_LABEL),
+                    description: clip(desc, MAX_DESCRIPTION),
                     right: if initial != 0 { "on" } else { "off" }.into(),
                     visible: true,
                     badge: 0,
@@ -1135,14 +1377,15 @@ unsafe extern "C" fn add_int(
 ) -> u32 {
     unsafe {
         addon(ctx).map_or(0, |a| {
+            if min > max || step <= 0 { return 0; }
             new_item(
                 a,
                 menu,
                 Item {
                     handle: 0,
                     kind: ItemKind::Int,
-                    label: cstr(label),
-                    description: cstr(desc),
+                    label: clip(label, MAX_LABEL),
+                    description: clip(desc, MAX_DESCRIPTION),
                     right: initial.to_string(),
                     visible: true,
                     badge: 0,
@@ -1173,14 +1416,17 @@ unsafe extern "C" fn add_float(
 ) -> u32 {
     unsafe {
         addon(ctx).map_or(0, |a| {
+            if !initial.is_finite() || !min.is_finite() || !max.is_finite() || !step.is_finite()
+                || min > max || step <= 0.0 { return 0; }
+            let initial = initial.clamp(min, max);
             new_item(
                 a,
                 menu,
                 Item {
                     handle: 0,
                     kind: ItemKind::Float,
-                    label: cstr(label),
-                    description: cstr(desc),
+                    label: clip(label, MAX_LABEL),
+                    description: clip(desc, MAX_DESCRIPTION),
                     right: format!("{initial:.2}"),
                     visible: true,
                     badge: 0,
@@ -1209,11 +1455,14 @@ unsafe extern "C" fn add_list(
 ) -> u32 {
     unsafe {
         addon(ctx).map_or(0, |a| {
-            let options = if opts.is_null() {
+            if count == 0 || count > MAX_OPTIONS as u32 || opts.is_null() {
+                return 0;
+            }
+            let options = if count == 0 {
                 Vec::new()
             } else {
-                (0..count.min(128))
-                    .map(|i| cstr(*opts.add(i as usize)))
+                (0..count)
+                    .map(|i| clip(*opts.add(i as usize), MAX_OPTION))
                     .collect()
             };
             let value = if options.is_empty() {
@@ -1227,8 +1476,8 @@ unsafe extern "C" fn add_list(
                 Item {
                     handle: 0,
                     kind: ItemKind::List,
-                    label: cstr(label),
-                    description: cstr(desc),
+                    label: clip(label, MAX_LABEL),
+                    description: clip(desc, MAX_DESCRIPTION),
                     right: options.get(value as usize).cloned().unwrap_or_default(),
                     visible: true,
                     badge: 0,
@@ -1259,8 +1508,8 @@ unsafe extern "C" fn add_link(
                 Item {
                     handle: 0,
                     kind: ItemKind::Link,
-                    label: cstr(label),
-                    description: cstr(desc),
+                    label: clip(label, MAX_LABEL),
+                    description: clip(desc, MAX_DESCRIPTION),
                     right: String::new(),
                     visible: true,
                     badge: 0,
@@ -1295,8 +1544,8 @@ unsafe extern "C" fn add_info(
             Item {
                 handle: 0,
                 kind: ItemKind::Info,
-                label: cstr(label),
-                description: cstr(desc),
+                label: clip(label, MAX_LABEL),
+                description: clip(desc, MAX_DESCRIPTION),
                 right: String::new(),
                 visible: true,
                 badge: 0,
@@ -1316,7 +1565,7 @@ unsafe extern "C" fn item_set_label(ctx: *mut c_void, item: u32, label: *const c
         addon(ctx)
             .and_then(|a| item_mut(a, item))
             .map_or(BAD_ARG, |i| {
-                i.label = cstr(label);
+                i.label = clip(label, MAX_LABEL);
                 OK
             })
     }
@@ -1336,6 +1585,8 @@ unsafe extern "C" fn item_set_toggle(ctx: *mut c_void, item: u32, value: i32) ->
         addon(ctx)
             .and_then(|a| item_mut(a, item))
             .map_or(BAD_ARG, |i| {
+                if !matches!(i.value, Value::Toggle(_)) { return BAD_ARG; }
+                let value = i32::from(value != 0);
                 i.value = Value::Toggle(value);
                 i.right = if value != 0 { "on" } else { "off" }.into();
                 OK
@@ -1347,9 +1598,10 @@ unsafe extern "C" fn item_set_int(ctx: *mut c_void, item: u32, value: i32) -> i3
         addon(ctx)
             .and_then(|a| item_mut(a, item))
             .map_or(BAD_ARG, |i| {
-                if let Value::Int(_, lo, hi, _) = i.value {
-                    i.value = Value::Int(value.clamp(lo, hi), lo, hi, 1);
-                    i.right = value.clamp(lo, hi).to_string();
+                if let Value::Int(_, lo, hi, step) = i.value {
+                    let value = value.clamp(lo, hi);
+                    i.value = Value::Int(value, lo, hi, step);
+                    i.right = value.to_string();
                     OK
                 } else {
                     BAD_ARG
@@ -1362,6 +1614,7 @@ unsafe extern "C" fn item_set_float(ctx: *mut c_void, item: u32, value: f32) -> 
         addon(ctx)
             .and_then(|a| item_mut(a, item))
             .map_or(BAD_ARG, |i| {
+                if !value.is_finite() { return BAD_ARG; }
                 if let Value::Float(_, lo, hi, step) = i.value {
                     let v = value.clamp(lo, hi);
                     i.value = Value::Float(v, lo, hi, step);
@@ -1403,12 +1656,30 @@ unsafe extern "C" fn item_remove(ctx: *mut c_void, item: u32) -> i32 {
 unsafe extern "C" fn notify(ctx: *mut c_void, text: *const c_char) {
     unsafe {
         if let Some(a) = addon(ctx) {
-            crate::log!("addon {}: {}", a.id, cstr(text));
+            if a.notify_at.is_none_or(|last| last.elapsed() >= Duration::from_millis(a.limits.notify_ms)) {
+                a.notify_at = Some(Instant::now());
+                crate::menu::notify(format!("{}: {}", a.name, cstr(text)));
+            }
         }
     }
 }
-unsafe extern "C" fn log_message(ctx: *mut c_void, _level: i32, text: *const c_char) {
-    unsafe { notify(ctx, text) }
+unsafe extern "C" fn log_message(ctx: *mut c_void, level: i32, text: *const c_char) {
+    unsafe {
+        if let Some(a) = addon(ctx) {
+            if a.log_window.elapsed() >= Duration::from_secs(10) {
+                if a.log_dropped > 0 { crate::log!("addon {}: suppressed {} log lines", a.id, a.log_dropped); }
+                a.log_window = Instant::now();
+                a.log_count = 0;
+                a.log_dropped = 0;
+            }
+            if a.log_count >= a.limits.log_lines { a.log_dropped += 1; return; }
+            a.log_count += 1;
+            let message = cstr(text);
+            match level { 0 => crate::log!("addon {}: {}", a.id, message),
+                1 => crate::log!("addon {} warning: {}", a.id, message),
+                _ => crate::log!("addon {} error: {}", a.id, message) }
+        }
+    }
 }
 unsafe extern "C" fn subscribe(
     ctx: *mut c_void,
@@ -1422,7 +1693,7 @@ unsafe extern "C" fn subscribe(
         if !(1..=8).contains(&kind) {
             return BAD_ARG;
         }
-        if a.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+        if a.subscriptions.len() >= a.limits.subscriptions {
             return LIMIT;
         }
         let handle = a.next_subscription.max(1);
@@ -1449,31 +1720,28 @@ unsafe extern "C" fn unsubscribe(ctx: *mut c_void, handle: i32) -> i32 {
 }
 
 pub(crate) fn emit(kind: u32, data: *const c_void, data_size: u32) {
+    let lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(manager) = lock.as_ref() else { return };
+    if !manager.addons.iter().any(|a| a.state == State::Active && a.subscriptions.iter().any(|s| s.kind == kind)) { return; }
+    if data_size as usize > MAX_EVENT_PAYLOAD || (data_size > 0 && data.is_null()) { return; }
+    let cap = manager.limits.events;
+    let bytes = if data_size == 0 { Vec::new() }
+        else { unsafe { std::slice::from_raw_parts(data.cast::<u8>(), data_size as usize) }.to_vec() };
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let mut queue = PENDING_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+    if queue.len() < cap { queue.push_back(OwnedEvent { kind, time, data: bytes }); }
+}
+fn dispatch_event(owned: &OwnedEvent) {
     let callbacks = {
         let lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
         let Some(m) = lock.as_ref() else { return };
-        m.addons
-            .iter()
-            .filter(|a| matches!(a.state, State::Active))
-            .flat_map(|a| a.subscriptions.iter())
-            .filter(|s| s.kind == kind)
-            .map(|s| (s.callback, s.user))
-            .collect::<Vec<_>>()
+        m.addons.iter().filter(|a| a.state == State::Active).flat_map(|a| a.subscriptions.iter()
+            .filter(move |s| s.kind == owned.kind)
+            .map(move |s| ((&**a) as *const Addon as *mut Addon, s.callback, s.user))).collect::<Vec<_>>()
     };
-    let event = Event {
-        size: std::mem::size_of::<Event>() as u32,
-        kind,
-        time: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64()),
-        data,
-        data_size,
-    };
-    for (callback, user) in callbacks {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            callback(user, &event)
-        }));
-    }
+    let event = Event { size:std::mem::size_of::<Event>() as u32, kind:owned.kind, time:owned.time,
+        data:if owned.data.is_empty(){std::ptr::null()}else{owned.data.as_ptr().cast()}, data_size:owned.data.len().min(u32::MAX as usize) as u32 };
+    for (ptr, callback, user) in callbacks { guarded(ptr, "event", || unsafe { callback(user, &event) }); }
 }
 unsafe extern "C" fn menu_clear(ctx: *mut c_void, menu: u32) -> i32 {
     unsafe {
@@ -1498,7 +1766,7 @@ unsafe extern "C" fn item_set_description(ctx: *mut c_void, item: u32, desc: *co
         addon(ctx)
             .and_then(|a| item_mut(a, item))
             .map_or(BAD_ARG, |i| {
-                i.description = cstr(desc);
+                i.description = clip(desc, MAX_DESCRIPTION);
                 OK
             })
     }
@@ -1535,7 +1803,7 @@ unsafe extern "C" fn add_data(
         Err(()) => return BAD_ARG,
     };
     let rows = &mut addon.data[kind as usize];
-    if rows.len() >= MAX_ADDON_DATA {
+    if rows.len() >= addon.limits.data {
         return LIMIT;
     }
     let line = catalog_row(kind, &category, &name, key);
@@ -1575,7 +1843,7 @@ unsafe extern "C" fn add_location(
         Err(()) => return BAD_ARG,
     };
     let rows = &mut addon.data[3];
-    if rows.len() >= MAX_ADDON_DATA {
+    if rows.len() >= addon.limits.data {
         return LIMIT;
     }
     let id = addon.next_location;
@@ -1594,7 +1862,7 @@ unsafe extern "C" fn add_header(ctx: *mut c_void, menu: u32, label: *const c_cha
                 Item {
                     handle: 0,
                     kind: ItemKind::Header,
-                    label: cstr(label),
+                    label: clip(label, MAX_LABEL),
                     description: String::new(),
                     right: String::new(),
                     visible: true,
@@ -1629,8 +1897,8 @@ unsafe extern "C" fn add_text_input(
                 Item {
                     handle: 0,
                     kind: ItemKind::Text,
-                    label: cstr(label),
-                    description: cstr(desc),
+                    label: clip(label, MAX_LABEL),
+                    description: clip(desc, MAX_DESCRIPTION),
                     right: cstr(initial),
                     visible: true,
                     badge: 0,
@@ -1640,13 +1908,14 @@ unsafe extern "C" fn add_text_input(
                     target: 0,
                     text: None,
                     saved: false,
-                    prompt: cstr(prompt),
+                    prompt: clip(prompt, MAX_LABEL),
                 },
             )
         })
     }
 }
 fn persist_saved(a: &Addon, page_index: usize, item_index: usize) {
+    if !a.limits.save_values { return; }
     let (Some(p), Some(i)) = (
         a.pages.get(page_index),
         a.pages
@@ -1767,7 +2036,7 @@ unsafe extern "C" fn item_set_text(ctx: *mut c_void, item: u32, text: *const c_c
         if !matches!(i.value, Value::Text(_)) {
             return BAD_ARG;
         }
-        let value = cstr(text).chars().take(MAX_TEXT).collect::<String>();
+        let value = clip(text, MAX_TEXT);
         i.value = Value::Text(value.clone());
         i.right = value;
         persist_saved(a, page_index, item_index);
@@ -1806,13 +2075,11 @@ pub(crate) fn set_text(
         persist_saved(a, page_index, item_index);
         (invocation, a.name.clone(), label)
     };
-    if let Some(invocation) = invocation {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            invocation.call()
-        }));
-        if result.is_err() {
-            return format!("{addon_name}: {}", tr("addon callback panicked"));
-        }
+    if invocation
+        .as_ref()
+        .is_some_and(|i| !i.call(owner(addon_index)))
+    {
+        return format!("{addon_name}: {}", tr("addon callback faulted"));
     }
     format!("{addon_name}: {label}")
 }
@@ -1841,14 +2108,14 @@ unsafe extern "C" fn item_set_saved(ctx: *mut c_void, item: u32, saved: i32) -> 
         let title = a.pages[page_index].title.clone();
         let label = a.pages[page_index].items[item_index].label.clone();
         let key = format!("{title}/{label}");
-        let stored = fs::read_to_string(a.data_dir.join("values.ini"))
+        let stored = a.limits.save_values.then(|| fs::read_to_string(a.data_dir.join("values.ini"))
             .ok()
             .and_then(|text| {
                 text.lines()
                     .filter_map(|line| line.split_once('='))
                     .find(|(k, _)| k.trim() == key)
                     .map(|(_, v)| v.trim().to_owned())
-            });
+            })).flatten();
         let invocation = {
             let Some(i) = a
                 .pages
@@ -1870,6 +2137,25 @@ unsafe extern "C" fn item_set_saved(ctx: *mut c_void, item: u32, saved: i32) -> 
 }
 
 pub(crate) fn tick() {
+    let events = {
+        let mut queue = PENDING_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        queue.drain(..).collect::<Vec<_>>()
+    };
+    for event in &events { dispatch_event(event); }
+    {
+        let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = lock.as_mut() {
+            let mut dirty = false;
+            for a in &m.addons {
+                if a.state == State::Failed && a.faults.len() >= a.limits.fault_count {
+                    dirty |= m.disabled.insert(a.id.clone());
+                }
+            }
+            if dirty {
+                persist_settings(m);
+            }
+        }
+    }
     let addons = {
         let lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
         let Some(m) = lock.as_ref() else { return };
@@ -1890,6 +2176,7 @@ pub(crate) fn tick() {
             });
             let jobs_count = a.jobs.len().min(jobs_left);
             let jobs = a.jobs.drain(..jobs_count).collect::<Vec<_>>();
+            release_jobs(jobs_count);
             jobs_left -= jobs_count;
             let restore_count = a.restore.len().min(restores_left);
             let restore = a.restore.drain(..restore_count).collect::<Vec<_>>();
@@ -1897,18 +2184,13 @@ pub(crate) fn tick() {
             (tick, jobs, restore)
         };
         for invocation in restore {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                invocation.call()
-            }));
+            invocation.call(ptr);
         }
         if let Some((f, user, dt)) = tick {
-            let _ =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { f(user, dt) }));
+            guarded(ptr, "tick", || unsafe { f(user, dt) });
         }
         for job in jobs {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                (job.callback)(job.user)
-            }));
+            guarded(ptr, "job", || unsafe { (job.callback)(job.user) });
         }
     }
 }
@@ -1917,8 +2199,11 @@ pub(crate) fn shutdown() {
     let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut m) = lock.take() else { return };
     for a in m.addons.drain(..) {
+        release_jobs(a.jobs.len());
         if let Some(f) = a.shutdown {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { f() }));
+            guarded((&*a) as *const Addon as *mut Addon, "shutdown", || unsafe {
+                f()
+            });
         }
         unsafe { FreeLibrary(a.module) };
     }
@@ -1965,7 +2250,7 @@ pub(crate) fn page_items(addon: usize, page: usize) -> Vec<ItemView> {
     };
     let values = infos
         .into_iter()
-        .map(|(handle, f, user)| (handle, text_value(f, user)))
+        .map(|(handle, f, user)| (handle, text_value(owner(addon), f, user)))
         .collect::<Vec<_>>();
     let mut lock = MANAGER.lock().unwrap_or_else(|e| e.into_inner());
     let Some(a) = lock.as_mut().and_then(|m| m.addons.get_mut(addon)) else {
@@ -2102,15 +2387,11 @@ pub(crate) fn activate(addon: usize, page: usize, item: usize, direction: i32) -
             }
             _ => {}
         }
+        persist_saved(a, page, item);
         (invocation, label, addon_name)
     };
-    if let Some(invocation) = invocation {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            invocation.call()
-        }));
-        if outcome.is_err() {
-            return format!("{addon_name}: {}", tr("addon callback panicked"));
-        }
+    if invocation.as_ref().is_some_and(|i| !i.call(owner(addon))) {
+        return format!("{addon_name}: {}", tr("addon callback faulted"));
     }
     format!("{addon_name}: {label}")
 }
@@ -2123,17 +2404,17 @@ enum Invocation {
     Text(StringFn, *mut c_void, String),
 }
 impl Invocation {
-    unsafe fn call(self) {
+    fn call(&self, a: *mut Addon) -> bool {
         match self {
-            Self::Action(f, u) => unsafe { f(u) },
-            Self::Toggle(f, u, v) => unsafe { f(u, v) },
-            Self::Int(f, u, v) => unsafe { f(u, v) },
-            Self::Float(f, u, v) => unsafe { f(u, v) },
-            Self::Text(f, u, ref v) => {
-                let Ok(value) = std::ffi::CString::new(v.as_bytes()) else {
-                    return;
+            Self::Action(f, u) => guarded(a, "action", || unsafe { f(*u) }).is_some(),
+            Self::Toggle(f, u, v) => guarded(a, "toggle", || unsafe { f(*u, *v) }).is_some(),
+            Self::Int(f, u, v) => guarded(a, "int", || unsafe { f(*u, *v) }).is_some(),
+            Self::Float(f, u, v) => guarded(a, "float", || unsafe { f(*u, *v) }).is_some(),
+            Self::Text(f, u, v) => {
+                let Ok(text) = std::ffi::CString::new(v.as_bytes()) else {
+                    return false;
                 };
-                unsafe { f(u, value.as_ptr()) }
+                guarded(a, "text", || unsafe { f(*u, text.as_ptr()) }).is_some()
             }
         }
     }
@@ -2197,6 +2478,8 @@ mod tests {
             api: api(std::ptr::null_mut()),
             state: State::Active,
             last_error: String::new(),
+            faults: Vec::new(),
+            last_slow: None,
             pages: Vec::new(),
             tick: None,
             jobs: Vec::new(),
@@ -2210,6 +2493,12 @@ mod tests {
             data: std::array::from_fn(|_| Vec::new()),
             next_location: 1,
             path: PathBuf::new(),
+            limits: Limits::default(),
+            limit_messages: HashSet::new(),
+            notify_at: None,
+            log_window: Instant::now(),
+            log_count: 0,
+            log_dropped: 0,
         });
         let context = (&mut *addon as *mut Addon).cast();
         addon.api = api(context);
@@ -2242,6 +2531,7 @@ mod tests {
             title: "Fixture".into(),
             visible: true,
             items: Vec::new(),
+            slots_added: 0,
         });
         addon.tick = Some((test_tick, std::ptr::null_mut()));
 

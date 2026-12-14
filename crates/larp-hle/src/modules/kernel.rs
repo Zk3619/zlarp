@@ -53,10 +53,7 @@ pub extern "system" fn GetModuleFileNameW(module: *mut c_void, out: *mut u16, si
         return host::get_module_file_name_w(module, out, size);
     };
     let wide: Vec<u16> = path.encode_utf16().collect();
-    // SAFETY: the title passes a buffer of `size` characters.
-    copy_truncated(&wide, unsafe {
-        std::slice::from_raw_parts_mut(out, size as usize)
-    })
+    copy_truncated(&wide, title_buffer(out, size))
 }
 
 /// See [`GetModuleFileNameW`].
@@ -64,10 +61,17 @@ pub extern "system" fn GetModuleFileNameA(module: *mut c_void, out: *mut u8, siz
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_a(module, out, size);
     };
-    // SAFETY: the title passes a buffer of `size` bytes.
-    copy_truncated(path.as_bytes(), unsafe {
-        std::slice::from_raw_parts_mut(out, size as usize)
-    })
+    copy_truncated(path.as_bytes(), title_buffer(out, size))
+}
+
+/// Returns an empty slice for null pointers and zero lengths, for which Rust
+/// does not permit constructing a raw slice (even when its length is zero).
+fn title_buffer<'a, T>(out: *mut T, size: u32) -> &'a mut [T] {
+    if out.is_null() || size == 0 {
+        return &mut [];
+    }
+    // SAFETY: the title supplies a non-null buffer of `size` elements.
+    unsafe { std::slice::from_raw_parts_mut(out, size as usize) }
 }
 
 fn title_path(module: *mut c_void) -> Option<String> {
@@ -81,7 +85,7 @@ fn title_path(module: *mut c_void) -> Option<String> {
 
 /// `GetModuleFileName`'s contract: copy with a NUL; if it does not fit,
 /// truncate to the buffer, report `ERROR_INSUFFICIENT_BUFFER` and return
-/// the buffer size.
+/// the buffer size. A complete name clears the last error.
 fn copy_truncated<T: Copy + Default>(text: &[T], out: &mut [T]) -> u32 {
     let Some(room) = out.len().checked_sub(1) else {
         host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
@@ -94,6 +98,7 @@ fn copy_truncated<T: Copy + Default>(text: &[T], out: &mut [T]) -> u32 {
         host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
         return out.len() as u32;
     }
+    host::set_last_error(ERROR_SUCCESS);
     n as u32
 }
 
@@ -107,12 +112,10 @@ pub extern "system" fn LoadLibraryExA(
     file: *mut c_void,
     flags: u32,
 ) -> *mut c_void {
-    if !name.is_null()
-        && let Some(handle) = find_module(&narrow(name), runs_code(flags))
-    {
-        return handle;
+    if name.is_null() {
+        return host::load_null_library(file, flags);
     }
-    host::load_library_ex_a(name, file, flags)
+    load_host(&narrow(name), file, flags)
 }
 
 /// See [`LoadLibraryExA`].
@@ -121,12 +124,53 @@ pub extern "system" fn LoadLibraryExW(
     file: *mut c_void,
     flags: u32,
 ) -> *mut c_void {
-    if !name.is_null()
-        && let Some(handle) = find_module(&wide(name), runs_code(flags))
-    {
+    if name.is_null() {
+        return host::load_null_library(file, flags);
+    }
+    load_host(&wide(name), file, flags)
+}
+
+fn load_host(path: &str, file: *mut c_void, flags: u32) -> *mut c_void {
+    if let Some(handle) = find_module(path, runs_code(flags)) {
         return handle;
     }
-    host::load_library_ex_w(name, file, flags)
+    if !is_allowed_host_path(path) {
+        refuse(path);
+        host::set_last_error(ERROR_MOD_NOT_FOUND);
+        return std::ptr::null_mut();
+    }
+    crate::host::load_system_library(&dll_file(path), file, flags)
+}
+
+/// The file name a module path selects; a name without an extension means a
+/// DLL to the Windows loader.
+fn dll_file(path: &str) -> String {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    if file.contains('.') {
+        file.to_owned()
+    } else {
+        format!("{file}.dll")
+    }
+}
+
+/// Host DLLs may be loaded by bare name or by an explicit path directly in
+/// System32. The host loader then constrains the actual search to System32.
+fn is_allowed_host_path(path: &str) -> bool {
+    if crate::host::is_bare_dll_name(path) {
+        return true;
+    }
+    let normalized = path.replace('/', "\\");
+    let Some((dir, file)) = normalized.rsplit_once('\\') else {
+        return false;
+    };
+    if !crate::host::is_bare_dll_name(file) {
+        return false;
+    }
+    let system_root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let system32 = format!("{}\\system32", system_root.trim_end_matches(['\\', '/']));
+    dir.eq_ignore_ascii_case(&system32)
 }
 
 /// False for loads as data or resources (`DONT_RESOLVE_DLL_REFERENCES`,
@@ -460,6 +504,42 @@ pub extern "C" fn _register_thread_local_exe_atexit_callback(_callback: usize) {
 
 const ERROR_MOD_NOT_FOUND: u32 = 126;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
+const ERROR_SUCCESS: u32 = 0;
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::{dll_file, is_allowed_host_path, title_buffer};
+
+    #[test]
+    fn module_name_loads_are_limited_to_bare_names_or_system32() {
+        let system_root = std::env::var("SystemRoot")
+            .or_else(|_| std::env::var("WINDIR"))
+            .unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let system32 = format!(r"{}\System32", system_root.trim_end_matches(['\\', '/']));
+        let kernel = format!(r"{system32}\kernel32.dll");
+        let ntdll = format!("{}/ntdll.dll", system32.replace('\\', "/"));
+        assert_eq!(dll_file("kernel32"), "kernel32.dll");
+        assert_eq!(dll_file(&kernel), "kernel32.dll");
+        assert!(is_allowed_host_path("kernel32.dll"));
+        assert!(is_allowed_host_path(&kernel));
+        assert!(is_allowed_host_path(&ntdll));
+        assert!(!is_allowed_host_path(r".\kernel32.dll"));
+        assert!(!is_allowed_host_path(r"..\kernel32.dll"));
+        assert!(!is_allowed_host_path(r"C:\Temp\kernel32.dll"));
+        assert!(!is_allowed_host_path(&format!(
+            r"{system32}\sub\kernel32.dll"
+        )));
+        assert!(!is_allowed_host_path(r"\\evil\share\kernel32.dll"));
+        assert!(!is_allowed_host_path(""));
+    }
+
+    #[test]
+    fn null_or_zero_length_module_filename_buffers_are_empty_slices() {
+        assert!(title_buffer::<u16>(std::ptr::null_mut(), 0).is_empty());
+        assert!(title_buffer::<u8>(std::ptr::null_mut(), 16).is_empty());
+        assert!(title_buffer::<u16>(1usize as *mut u16, 0).is_empty());
+    }
+}
 
 pub(crate) fn module() -> HleModule {
     HleModule {
@@ -513,7 +593,7 @@ mod host {
     use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
     use windows_sys::Win32::System::LibraryLoader::{
         DisableThreadLibraryCalls, GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA,
-        GetModuleHandleW, GetProcAddress, LoadLibraryExA, LoadLibraryExW,
+        GetModuleHandleW, GetProcAddress, LoadLibraryExW,
     };
     use windows_sys::Win32::System::Threading::TerminateProcess;
 
@@ -552,18 +632,9 @@ mod host {
         unsafe { SetLastError(code) }
     }
 
-    pub(super) fn load_library_ex_a(name: *const u8, file: *mut c_void, flags: u32) -> *mut c_void {
-        // SAFETY: see above.
-        unsafe { LoadLibraryExA(name, file, flags) }
-    }
-
-    pub(super) fn load_library_ex_w(
-        name: *const u16,
-        file: *mut c_void,
-        flags: u32,
-    ) -> *mut c_void {
-        // SAFETY: see above.
-        unsafe { LoadLibraryExW(name, file, flags) }
+    pub(super) fn load_null_library(file: *mut c_void, flags: u32) -> *mut c_void {
+        // SAFETY: forwarding a null name preserves the host loader's semantics.
+        unsafe { LoadLibraryExW(std::ptr::null(), file, flags) }
     }
 
     pub(super) fn get_proc_address(module: *mut c_void, name: *const u8) -> *mut c_void {

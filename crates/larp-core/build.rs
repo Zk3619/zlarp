@@ -122,7 +122,18 @@ impl<'a> Parser<'a> {
             if b < 0x20 {
                 return Err(format!("unescaped control byte 0x{b:02X} in string"));
             }
-            let rest = std::str::from_utf8(&self.src[self.pos..])
+            // Decode one scalar, rather than validating the entire remaining
+            // catalog for every character (quadratic on large translations).
+            let width = match b {
+                0x00..=0x7f => 1,
+                0xc2..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf4 => 4,
+                _ => return Err(format!("invalid UTF-8 at byte {}", self.pos)),
+            };
+            let bytes = self.src.get(self.pos..self.pos + width)
+                .ok_or("truncated UTF-8 scalar")?;
+            let rest = std::str::from_utf8(bytes)
                 .map_err(|e| format!("invalid UTF-8: {e}"))?;
             let ch = rest.chars().next().unwrap();
             out.push(ch);

@@ -28,6 +28,12 @@ mod ime;
 
 pub(crate) use ime::set as set_block_ime;
 
+/// Reveal (or restore hiding of) the OS cursor while an optional panel owns
+/// the mouse. Called from the window-message path on the window thread.
+pub fn set_panel_pointer(on: bool) {
+    cursor::set_panel_pointer(on);
+}
+
 /// Lets the Windows input method attach while a text field is open, and
 /// detaches it again when the field closes. Call from the window thread.
 pub fn allow_text_input(on: bool) {
@@ -221,6 +227,28 @@ mod close_message_tests {
 const SUSPEND_DEADLINE: Duration = Duration::from_secs(1);
 
 const ERROR_INVALID_PARAMETER: u32 = 87;
+
+static ORDERLY_SHUTDOWN_HOOKS: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
+
+/// Registers host cleanup for an orderly title close or relaunch.
+pub fn on_orderly_shutdown(hook: Box<dyn FnOnce() + Send>) {
+    ORDERLY_SHUTDOWN_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(hook);
+}
+
+/// Runs cleanup before the title's forced process exit bypasses Rust destructors.
+pub fn run_orderly_shutdown_hooks() {
+    let hooks = std::mem::take(
+        &mut *ORDERLY_SHUTDOWN_HOOKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+    for hook in hooks {
+        hook();
+    }
+}
 
 pub extern "system" fn RegisterAppStateChangeNotification(
     routine: Option<Routine>,
@@ -586,6 +614,7 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
     if ENDING.swap(true, Ordering::SeqCst) {
         return;
     }
+    run_orderly_shutdown_hooks();
     tracing::info!("title: constraining then suspending ({why})");
     // Whoever comes first (the routines or the deadline) runs `then`; the
     // other waits for it, so the process never ends halfway through.

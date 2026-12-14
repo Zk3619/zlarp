@@ -680,14 +680,15 @@ impl Synthetic {
             offset,
             encoding: Encoding::Vop1,
             opcode: 0,
-            words: vec![
+            words: [
                 VNOP,
                 MARK,
                 kind,
                 self.site,
                 u32::from(self.spare),
                 u32::from(self.fields),
-            ],
+            ]
+            .into(),
         }
     }
 

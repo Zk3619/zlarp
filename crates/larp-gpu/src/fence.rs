@@ -198,10 +198,16 @@ impl Fence {
         let waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(test)]
         self.blocked.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "diagnostics")]
+        let profile_wait = crate::dispatch_profile::on().then(std::time::Instant::now);
         let _waiters = self
             .changed
             .wait_while(waiters, |_| self.value.load(Ordering::Acquire) < value)
             .unwrap_or_else(|e| e.into_inner());
+        #[cfg(feature = "diagnostics")]
+        if let Some(start) = profile_wait {
+            crate::dispatch_profile::fence_wait(start.elapsed());
+        }
         #[cfg(test)]
         self.blocked.fetch_sub(1, Ordering::Relaxed);
         S_OK

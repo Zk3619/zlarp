@@ -1,5 +1,9 @@
 # zlarp 整合说明
 
+## 当前社区 main 覆盖状态（2026-12-13）
+
+社区 `larpcity/larp` 当前复核锚点为 `d951c502431b375af64004b2dd7a458cd4943c01`。固定历史锚点至该版本的累计规模为 1,826 个提交、579 个路径；这些差异尚未逐项全部评估和整合。各批次接入和延期项见 [社区 main 兼容复核](community-main-1ecdb2e3-compat-2026-12-13.zh-CN.md)；此前各节只代表对应锚点与功能范围，不是当前 main 的全量覆盖证明。
+
 ## VODKA 负载旋钮 + 安全 CPU + GPU 评估（2026-12-11）
 
 对照本地 VODKA `8c65543`（v0.5.5），在 zlarp 工作树做选择性兼容，**未**整文件覆盖 GPU/shader，未提交或推送。画面安全：密度与合成视距默认 **100%**。
@@ -71,7 +75,7 @@ DelusionFix v1.7.2 的 8 GB 显存看护阈值修正未移植：zlarp 当前没�
 
 明确不改的本地行为：
 
-- Streamline 帧生成默认仍用单位相机轴，运动向量无效值仍是 `f32::MAX`。社区 #3838 的标题相机做成显式选项：`LARP_SLFG_CAMERA=real`（或 `title`），社区开关 `LARP_SLFG_NO_CAMERA` 在被设置时优先（`1` 单位轴，`0` 标题相机）。两者都不设时保持单位轴。首帧日志带 `camera=`。
+- Streamline 帧生成默认向 SDK 提供可用的标题相机及相邻帧变换，以减少镜头移动时的残影；`LARP_SLFG_CAMERA=identity`（或 `unit`）可显式退回单位轴，社区开关 `LARP_SLFG_NO_CAMERA` 在被设置时优先（`1` 单位轴，`0` 标题相机）。运动向量无效值仍是 `f32::MAX`。首帧日志带 `camera=`。
 - 替换着色器的 DXC 已改为一个池，按源文件从大到小开工。`LARP_DXC_JOBS` 默认仍是 `min(cores, 4)`，`1` 则整池一个一个编译，上限仍是 16。依据是同一套源、同一 `dxc`（Windows SDK 10.0.26100.0）下两轮 180/180 个 DXIL 哈希一致：超过 150 KiB 先串行时 130.7s / 123.3s、峰值约 253–254 MiB；单池 36.9s / 35.2s、峰值约 897–901 MiB。着色器替换源文件没有改。
 - 与社区 `f9d8aee` 的 `shaders/replace` 相比，7 个已有 HLSL 的 DXIL 不同：6 个把 `rt_count` 的原子加收进 `LARP_REPLACEMENT_RT_COUNTS`（默认不定义，DXIL 大约少 1.0–1.8 KiB），`191ecaed66eea3b1` 把 tile list 改成 `RWBuffer<uint>`（`-O3` DXIL 少 48 字节）。另有 3 个社区没有的重建 compute（`776d835da5ffa646`、`8bbcbda6008eaa37`、`915ed81ea580a276`）和一份 `926c46bab3b86bd6` 的采样器接口。这些会改变命中对应程序时的运行时代码；本次没有重跑 4K 原生固定路线探针，所以不报帧时间。
 - 不接入社区 Radicle CI，也不恢复 `docs/launchers` 的 bat（本地启动是 `scripts/runtime/launch.ps1`）。
@@ -199,3 +203,9 @@ cargo test --workspace --lib --bins
 - **社区文档：不照搬功能承诺。** 新增的说明对应上述缓存类切换行为；本地待接入该行为后再决定是否更新用户文档。
 
 验证：`cargo test -p larp-hle --lib` 通过（395 项通过、9 项忽略、0 失败），并通过 `cargo test -p larp-hle blank_environment_value_is_treated_as_unset`、`cargo check -p larp-hle --features diagnostics` 与 `git diff --check`。本轮未运行全工作区测试、游戏实机或控制器硬件验证。
+
+## 2026-12-13：larpcity/main 续评
+本轮又刷新至社区 `0c0e7088`。已按本地模型适配 DLL 搜索路径保护、`GetModuleFileName` 空缓冲防护、超宽数值环境变量饱和处理、DirectStorage 解压失败的文件身份诊断，并部分适配 shadow idle sweep 的锁外预算查询。保留本地 HostList/队列、pager 预算与释放模型、输入路由、GPU barrier 生命周期及 Windows 打包链；这些社区路径仍需逐项复核或目标硬件验证。累计历史差异远大于本轮审查范围，本轮不宣称全量社区差异完成。详情见 [本轮续评报告](community-main-1ecdb2e3-compat-2026-12-13.zh-CN.md)。`cargo check -p larp-gpu --lib` 与 `cargo check -p larp-hle --lib` 通过；GPU 定向测试仍被工作树中并行测试源码编译错误阻断。未提交或推送。
+继续处理 `13c76577` 评估清单：社区 #3438 的 ownerless descriptor 再次请求第二机会已按本地只追加 backing file 和有界 RAM 驻留缓存适配，旧 ID 仍可从文件恢复；#6004 录制线程优先级确认本地已有等价且更完整的开关、F10 设置与 A/B 相位；#6124 BLAS slab hold 去重已按本地 FastSet 接入，逐 BLAS 的 range/offset 保持不变；#5928 warm manifest 已确认由本地完整 exe BLAKE3 指纹等输入覆盖；#6190 的误报 Wine UMA 启发式不符合本地策略，未移植。#3784 BCPack 快速解码评估后暂缓切换，因当前未跟踪的本地 SIMD/参考解码文件需先保留并完成 GDK 差分。待继续审查的 GPU 核心组为 #6200、#6195、#5982 三项；GPU 定向测试受工作树中并行源码的编译错误阻塞，结果见 [本轮续评报告](community-main-1ecdb2e3-compat-2026-12-13.zh-CN.md)。未提交或推送。
+
+社区 main 已继续刷新到 `d951c502`。本轮把 D3D12 纹理维度、数组和 mip 上限，SGD5 长/非 ASCII 名称的边界安全解析，以及 PR patch-id 工具的原始字节处理接入本地；PresentX 跨队列 wait 行为因核心语义和本地 GPU 测试布局不同，先保留为待适配项。PlacedRT 分类测试不适配本地 manifest 结构，未把测试清单视为运行时功能。纹理 18 项、SGD5 8 项和 PR 工具 17 项定向测试通过。累计社区差异仍未全部评估，细目见 [最新社区兼容复核](community-main-1ecdb2e3-compat-2026-12-13.zh-CN.md)。本轮未提交或推送。

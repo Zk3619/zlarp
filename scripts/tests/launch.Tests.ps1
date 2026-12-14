@@ -33,9 +33,28 @@ try {
     }
     $env:LARP_CARD_TIMES = 'stages'
     $env:LARP_CPU_TIMES = '1'
+    $env:LARP_DISPATCH_PROFILE = '1'
     $selection = & "$work\scripts\runtime\launch.ps1" -ValidateOnly
     Assert ([string]::IsNullOrEmpty($selection.CardTimes)) 'Inherited stage instrumentation reached an ordinary launch'
     Assert ([string]::IsNullOrEmpty($selection.CpuTimes)) 'Inherited CPU instrumentation reached an ordinary launch'
+    Assert ([string]::IsNullOrEmpty($selection.DispatchProfile)) 'Inherited dispatch profiling reached an ordinary launch'
+    $env:LARP_CARD_TIMES = 'stages'
+    $env:LARP_CPU_TIMES = '1'
+    $env:LARP_DISPATCH_PROFILE = '1'
+    $env:LARP_FRAME_RATE = '60'
+    $selection = & "$work\scripts\runtime\launch.ps1" -InheritLarpEnvironment -ValidateOnly
+    Assert ($selection.CardTimes -eq 'stages') 'Opt-in inheritance lost GPU timestamp mode'
+    Assert ($selection.CpuTimes -eq '1') 'Opt-in inheritance lost CPU timing'
+    Assert ($selection.DispatchProfile -eq '1') 'Opt-in inheritance lost dispatch profiling'
+    Assert ($selection.InheritLarpEnvironment) 'Validation did not report environment inheritance'
+    Assert ($selection.Cache -eq "$work\cache") 'Inherited environment replaced the package cache path'
+    Assert ([string]::IsNullOrEmpty($selection.FrameRate)) 'Inherited frame cap overrode the F10 setting'
+    $env:LARP_CARD_TIMES = 'stages'
+    $env:LARP_CPU_TIMES = '1'
+    $env:LARP_DISPATCH_PROFILE = '1'
+    $selection = & "$work\scripts\runtime\launch.ps1" -InheritLarpEnvironment -CpuTimes -ValidateOnly
+    Assert ($selection.CpuTimes -eq '1') 'Explicit launcher option failed under inherited environment'
+    Assert ($selection.CardTimes -eq 'stages') 'An unrelated inherited instrumentation option was lost'
     $selection = & "$work\scripts\runtime\launch.ps1" -CpuTimes -ValidateOnly
     Assert ($selection.CpuTimes -eq '1') 'CPU capture was not enabled'
     Assert ($selection.Filter -eq 'info') 'CPU reports would be hidden by the logging filter'

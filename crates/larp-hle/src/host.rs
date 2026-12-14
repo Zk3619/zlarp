@@ -58,6 +58,14 @@ impl Default for HostPolicy {
     }
 }
 
+/// True for a DLL name that cannot select a path or escape its directory.
+pub(crate) fn is_bare_dll_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && !name.contains(['\\', '/', ':', '\0'])
+        && !name.contains("..")
+}
+
 impl HostPolicy {
     /// No pass-through at all: shows the full surface a title needs.
     pub fn none() -> Self {
@@ -65,6 +73,9 @@ impl HostPolicy {
     }
 
     pub fn allows(&self, dll: &str) -> bool {
+        if !is_bare_dll_name(dll) {
+            return false;
+        }
         let dll = dll.to_ascii_lowercase();
         self.allow
             .iter()
@@ -92,18 +103,46 @@ pub(crate) fn function(dll: &str, name: &str) -> Option<usize> {
     imp::resolve(dll, &name)
 }
 
+/// Loads a host library by bare name from System32 only, regardless of the
+/// caller's search-order flags.
+pub(crate) fn load_system_library(
+    dll: &str,
+    file: *mut std::ffi::c_void,
+    flags: u32,
+) -> *mut std::ffi::c_void {
+    imp::load_system_library(dll, file, flags)
+}
+
 mod imp {
     use std::collections::HashMap;
-    use std::ffi::CString;
+    use std::ffi::{CString, c_void};
     use std::sync::{LazyLock, Mutex};
 
     use larp_pe::ImportSymbol;
     use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExA,
+        GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        LOAD_LIBRARY_SEARCH_USER_DIRS, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
     };
+
+    const UNSAFE_SEARCH_FLAGS: u32 = LOAD_WITH_ALTERED_SEARCH_PATH
+        | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+        | LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+        | LOAD_LIBRARY_SEARCH_USER_DIRS
+        | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
 
     /// Module handles by lower-case DLL name (stored as usize: Send + Sync).
     static MODULES: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
+
+    pub(super) fn load_system_library(dll: &str, file: *mut c_void, flags: u32) -> *mut c_void {
+        if !super::is_bare_dll_name(dll) {
+            return std::ptr::null_mut();
+        }
+        let wide: Vec<u16> = dll.encode_utf16().chain([0]).collect();
+        let flags = (flags & !UNSAFE_SEARCH_FLAGS) | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        // SAFETY: NUL-terminated bare name, with lookup constrained to System32.
+        unsafe { LoadLibraryExW(wide.as_ptr(), file, flags) }
+    }
 
     pub(super) fn resolve(dll: &str, symbol: &ImportSymbol) -> Option<usize> {
         let module = module(dll)?;
@@ -121,20 +160,45 @@ mod imp {
 
     fn module(dll: &str) -> Option<usize> {
         let key = dll.to_ascii_lowercase();
+        if !super::is_bare_dll_name(&key) {
+            return None;
+        }
         let mut cache = MODULES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&m) = cache.get(&key) {
             return Some(m);
         }
-        let name = CString::new(key.as_str()).ok()?;
         // System32 only: never pick up a same-named DLL from the current folder or PATH.
         // SAFETY: NUL-terminated DLL name; only allow-listed system DLLs get here.
-        let handle = unsafe {
-            LoadLibraryExA(
-                name.as_ptr().cast(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        } as usize;
+        let handle = load_system_library(&key, std::ptr::null_mut(), 0) as usize;
         (handle != 0).then(|| *cache.entry(key).or_insert(handle))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use larp_pe::ImportSymbol;
+
+    #[test]
+    fn host_policy_rejects_path_and_traversal_names() {
+        let policy = HostPolicy::default();
+        let symbol = ImportSymbol::Name {
+            hint: 0,
+            name: "GetCurrentProcessId".into(),
+        };
+        for bad in [
+            r"api-ms-win-core-..\..\evil.dll",
+            r"kernel32\..\evil.dll",
+            "kernel32/../evil.dll",
+            r"C:\Windows\System32\kernel32.dll",
+            "kernel32.dll\0evil.dll",
+            "..",
+            "",
+        ] {
+            assert!(!policy.allows(bad), "policy accepted {bad:?}");
+            assert_eq!(policy.resolve(bad, &symbol), None);
+            assert!(load_system_library(bad, std::ptr::null_mut(), 0).is_null());
+        }
+        assert!(policy.allows("kernel32.dll"));
     }
 }

@@ -40,6 +40,7 @@ fn inline_comment(line: &str) -> Option<&str> {
 pub(super) fn section(page: Page) -> &'static str {
     match page {
         Page::Picture => "picture",
+        Page::Subtitle => "subtitle",
         Page::Performance => "performance",
         Page::Untested => "untested",
     }
@@ -92,6 +93,21 @@ impl File {
     /// at the end of the file. The replaced line's inline comment stays
     /// after the new value.
     pub(super) fn set(&mut self, key: &str, value: &str, page: Page) {
+        self.set_with_comments(key, value, page, &[]);
+    }
+
+    /// Set a key, and for a newly added key write the same `; label. about`
+    /// and `; Values: ...` comments a fresh `default_text()` would. Tools
+    /// that read the file (the F10 menu and the SixM launcher) need those
+    /// lines to offer a switch, a choice list or a number box instead of a
+    /// bare text box. An existing key keeps its own comments untouched.
+    pub(super) fn set_with_comments(
+        &mut self,
+        key: &str,
+        value: &str,
+        page: Page,
+        comments: &[String],
+    ) {
         let line = format!("{key} = {value}");
         if let Some(i) = self
             .lines
@@ -116,11 +132,18 @@ impl File {
                     .rev()
                     .find(|&i| entry(&self.lines[i]).is_some())
                     .unwrap_or(start);
-                self.lines.insert(after + 1, line);
+                let at = after + 1;
+                self.lines.splice(
+                    at..at,
+                    comments.iter().map(|c| format!("; {c}")).chain(std::iter::once(line)),
+                );
             }
             None => {
                 self.lines.push(String::new());
                 self.lines.push(header);
+                for comment in comments {
+                    self.lines.push(format!("; {comment}"));
+                }
                 self.lines.push(line);
             }
         }
@@ -209,11 +232,27 @@ fn localize_start_reason(why: &str) -> &str {
             "setting.start_reason.gpu_upload"
         }
         "intro movies are selected before the title starts" => "setting.start_reason.intro",
+        "the display is told to the title, and the swap chain's colour space chosen, once at start" => {
+            "setting.start_reason.hdr_output"
+        }
+        "the display is told to the title once, at start" => "setting.start_reason.hdr_peak",
         "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
         "switching to or from XeFG changes the swap chain" => "setting.start_reason.xefg",
         _ => return why,
     };
     larp_core::i18n::text(key)
+}
+
+/// The two comment lines that describe an option in the file, without the
+/// leading `; `. Shared by a fresh file and by `fill_added_defaults` so a key
+/// added to an older install is just as readable to the F10 menu and to the
+/// launcher as one written on the first start.
+pub(super) fn setting_comments(setting: &Setting) -> Vec<String> {
+    let mut tail = format!("Values: {}. {}", values(setting), when(setting.when));
+    if let Some(var) = setting.env {
+        tail.push_str(&format!(" {var} wins over it."));
+    }
+    vec![format!("{}. {}", setting.label, setting.about), tail]
 }
 
 /// The file as it is written when there is none: every option at its
@@ -230,10 +269,18 @@ pub(super) fn default_text() -> String {
 ; reported in the log and ignored.
 ",
     );
-    for page in [Page::Picture, Page::Performance, Page::Untested] {
+    for page in [
+        Page::Picture,
+        Page::Subtitle,
+        Page::Performance,
+        Page::Untested,
+    ] {
         out.push('\n');
         match page {
             Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
+            Page::Subtitle => out.push_str(
+                "; Subtitles: language, speakers, the two bands and the lyric list.\n",
+            ),
             Page::Performance => out.push_str(
                 "; CPU and scheduling performance options; a restart is often required.\n",
             ),
@@ -245,12 +292,9 @@ pub(super) fn default_text() -> String {
         out.push_str(&format!("[{}]\n", section(page)));
         for s in SETTINGS.iter().filter(|s| s.page == page) {
             out.push('\n');
-            out.push_str(&format!("; {}. {}\n", s.label, s.about));
-            let mut tail = format!("Values: {}. {}", values(s), when(s.when));
-            if let Some(var) = s.env {
-                tail.push_str(&format!(" {var} wins over it."));
+            for comment in setting_comments(s) {
+                out.push_str(&format!("; {comment}\n"));
             }
-            out.push_str(&format!("; {tail}\n"));
             out.push_str(&format!("{} = default\n", s.key));
         }
     }
@@ -341,6 +385,20 @@ mod tests {
                 ("reflex", "off"),
                 ("sharpening", "0.2")
             ]
+        );
+    }
+
+    #[test]
+    fn hdr_restart_reasons_are_localized() {
+        assert_eq!(
+            localize_start_reason("the display is told to the title once, at start"),
+            larp_core::i18n::text("setting.start_reason.hdr_peak")
+        );
+        assert_eq!(
+            localize_start_reason(
+                "the display is told to the title, and the swap chain's colour space chosen, once at start"
+            ),
+            larp_core::i18n::text("setting.start_reason.hdr_output")
         );
     }
 }

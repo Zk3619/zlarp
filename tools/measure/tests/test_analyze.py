@@ -695,12 +695,12 @@ class AnalyzeTests(unittest.TestCase):
         from unittest import mock
         result = mock.Mock(returncode=0, stdout="AMD Ryzen 7 5800X 8-Core Processor\n")
         with mock.patch.object(analyze.subprocess, "run", return_value=result):
-            self.assertEqual(analyze._cpu_name(), "AMD Ryzen 7 5800X 8-Core Processor")
+            self.assertEqual(analyze._host_hardware()[0], "AMD Ryzen 7 5800X 8-Core Processor")
 
     def test_cpu_name_falls_back_on_error(self):
         from unittest import mock
         with mock.patch.object(analyze.subprocess, "run", side_effect=OSError("no powershell")):
-            self.assertEqual(analyze._cpu_name(), analyze.platform.processor() or None)
+            self.assertEqual(analyze._host_hardware()[0], analyze.platform.processor() or None)
 
     # -- schema ---------------------------------------------------------------------
 

@@ -341,7 +341,9 @@ mod windows_gdi {
                     .get_or_init(|| installed(&["Microsoft YaHei UI", "Microsoft YaHei", "SimHei"]))
             }
         } else {
-            LATIN.get_or_init(|| installed(&["Consolas", "Segoe UI", "Tahoma"]))
+            // The F10 panels draw Latin text in Verdana; subtitles follow suit
+            // so a cue reads like the rest of the program.
+            LATIN.get_or_init(|| installed(&["Verdana", "Segoe UI", "Tahoma"]))
         }
     }
 

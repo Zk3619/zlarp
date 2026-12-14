@@ -6,7 +6,7 @@ exclude = ["crates/translations"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "GPL-3.0-or-later"
 publish = false
 
@@ -23,6 +23,7 @@ larp-pipeline = { path = "crates/larp-pipeline" }
 larp-game = { path = "crates/larp-game" }
 larp-tracy = { path = "crates/larp-tracy" }
 larp-trainer = { path = "crates/larp-trainer" }
+larp-subtitles = { path = "crates/larp-subtitles" }
 
 # External crates
 anyhow = "1.0.104"
@@ -35,6 +36,12 @@ windows-sys = "0.61.2"
 windows = "0.62.2"
 windows-core = "0.62.2"
 blake3 = "1.8.7"
+sha2 = "0.10.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustfft = "6.4.1"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+ruzstd = "0.9.1"
 memchr = "2.8.3"
 # x86-64 instruction decoding, for the loader's search of title code (MIT).
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
@@ -69,7 +76,7 @@ undocumented_unsafe_blocks = "allow"
 opt-level = 2
 
 [profile.release]
-debug = "line-tables-only"
+debug = false
 # Across crates: every title call enters `larp-hle` and crosses into
 # `larp-gpu`, and without this nothing is inlined over that line.
 lto = "thin"

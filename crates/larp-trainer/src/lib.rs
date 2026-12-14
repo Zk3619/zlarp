@@ -1,7 +1,71 @@
 #![allow(dead_code)]
 
-pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| {
+/// Whether the trainer should do nothing but watch. `inert.ini` beside the trainer's own files, holding the single
+/// line `inert=1`, stops the per-frame pipeline at the top of the tick: no module runs, no native is called, no
+/// memory is read or written — except the car watch, which keeps logging stops so the run still answers the
+/// question it was started for.
+///
+/// It exists for one comparison, and it is the only one left: the car stops dead at the end of a normal frame with
+/// its whole frame's travel behind it, nothing within reach, the road streamed in, no damage, no script write and no
+/// long frame. Every one of those has been ruled out by measurement. What has not been ruled out is the trainer
+/// merely being present. Two runs of the same road — one with this file, one without — settle it, and nothing else
+/// does.
+pub(crate) fn inert() -> bool {
+    static INERT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INERT.get_or_init(|| {
+        crate::log::beside("inert.ini")
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|text| text.lines().any(|l| l.trim() == "inert=1"))
+    })
+}
+
+/// Whether the tick's module `part` runs. `parts.ini` beside the trainer's own files, holding one line
+/// `run=toggles,car`, runs those modules of the tick and nothing else; without the file, or with an empty
+/// `run=`, every module runs, which is the normal case.
+///
+/// It exists because [`inert`] answered its question and left a narrower one: with the whole pipeline off the car
+/// no longer stops dead, so a module of the tick is what takes its speed away at the end of a frame, and the log
+/// cannot say which — the car's velocity is set to zero between two of our own passes, and the natives that could
+/// do it are called by nine modules. Bisecting by rebuild would be nine runs and nine builds. This is nine runs of
+/// one edited text file: name half the modules, drive until a stop appears, then name the half of that half.
+pub(crate) fn runs(part: &str) -> bool {
+    // The car watch is the instrument the narrowing is for, so it runs whatever `parts.ini` says: a narrowed run
+    // that logged no `car stop` would be read as "not the culprit" when it only meant the watch was off. It is
+    // already proven innocent — `inert=1` runs it alone and the car does not stop dead.
+    if part == "motion" {
+        return true;
+    }
+    match narrowed_parts() {
+        None => true,
+        Some(names) => names.iter().any(|name| name == part),
+    }
+}
+
+/// The modules `parts.ini` names, lower-cased, or `None` when it names none (the whole tick runs).
+pub(crate) fn narrowed_parts() -> Option<&'static [String]> {
+    static PARTS: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
+    PARTS
+        .get_or_init(|| {
+            let text = std::fs::read_to_string(crate::log::beside("parts.ini")?).ok()?;
+            let mut names: Vec<String> = Vec::new();
+            for line in text.lines() {
+                // `;` starts a comment, as in the other ini files here.
+                let line = line.split(';').next().unwrap_or("").trim();
+                let Some(list) = line.strip_prefix("run=") else {
+                    continue;
+                };
+                names.extend(
+                    list.split(',')
+                        .map(|name| name.trim().to_ascii_lowercase())
+                        .filter(|name| !name.is_empty()),
+                );
+            }
+            (!names.is_empty()).then_some(names)
+        })
+        .as_deref()
+}
+
+pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R {    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| {
         static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
         let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
         if !seen.contains(&what) {
@@ -17,17 +81,25 @@ pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R 
     })
 }
 
+mod bindings;
+mod bodyguards;
+mod remember;
 mod addons;
 mod animals;
+mod backend_hud;
 mod body;
 mod build;
 mod car;
+mod car_reach;
 mod character;
+mod cpp_backend;
 mod esp;
+mod feature_menu;
 mod game;
 mod gamethread;
 mod garage;
 mod hotkey;
+mod input;
 mod jiggle;
 mod lang;
 mod locate;
@@ -37,12 +109,31 @@ mod map_reveal;
 mod mem;
 mod menu;
 mod mission;
+mod motion;
+pub mod panel_mouse;
 mod multiplayer;
 mod natives;
 mod outfit;
 mod people;
 mod player;
+mod abilities;
+mod director;
+mod speedometer;
+mod visuals;
+mod heat;
+mod world_controls;
+mod autodrive;
+mod vehmods;
+mod vehicle_brake;
+mod vehicle_custom;
+mod vehicle_fuel;
+mod vehicle_shop;
+mod vehicle_saved;
+mod vehicle_spawn;
+mod vehicle_archive;
 mod positions;
+mod preview;
+mod progress;
 mod props;
 mod scenarios;
 mod scriptspawn;
@@ -58,17 +149,33 @@ mod vmhook;
 mod wallet;
 mod wanted;
 mod weapons;
+mod weather;
 mod world;
 
+pub use multiplayer::LocalVehicle as MultiplayerLocalVehicle;
 pub use multiplayer::Player as MultiplayerPlayer;
+pub use multiplayer::SharedVehicle as MultiplayerVehicle;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
+mod appearance;
+mod inspector;
+mod wardrobe;
+mod inventory;
+mod wearlook;
+mod bodyshape;
+mod bookmarks;
 pub mod config;
+mod foreign;
+mod metaped;
+mod posehook;
+mod teleport;
+mod asplayer;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -143,10 +250,17 @@ impl Runtime {
             return Err("trainer: a runtime was already started in this process".into());
         }
         log::init(directory.to_owned());
+        preview::init(directory);
         let mods_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|p| p.join("mods")));
-        addons::load(directory, mods_dir.as_deref());
+        cpp_backend::init(&g, directory)?;
+        progress::init(&g);
+        weather::init(g.base);
+        bodyshape::init(g, directory);
+        if !cpp_backend::enabled() {
+            addons::load(directory, mods_dir.as_deref());
+        }
         settings::load_preferences();
         STOP.store(false, Ordering::Release);
         gamethread::install(&g);
@@ -162,6 +276,7 @@ impl Runtime {
             Ok(worker) => worker,
             Err(e) => {
                 ACTIVE.store(false, Ordering::Release);
+                let _ = scriptthread::call(teleport::shutdown);
                 scriptthread::remove();
                 gamethread::remove();
                 return Err(format!("trainer worker: {e}"));
@@ -185,13 +300,17 @@ impl Drop for Runtime {
         addons::shutdown();
         settings::save();
         guard("trainer shutdown", || {
+            vehicle_fuel::shutdown();
             wallet::restore();
             toggles::shutdown();
             toggles::vignette_off();
             spawn::release_all();
             outfit::release_kits();
         });
+        let _ = scriptthread::call(teleport::shutdown);
         scriptthread::remove();
+        bodyshape::shutdown();
+        cpp_backend::stop();
         gamethread::remove();
         jiggle::remove();
         vmhook::remove();
@@ -211,6 +330,10 @@ pub fn after_game_tick() {
 /// ped rendering. Server input is data only; native calls remain local and fixed.
 pub fn sync_multiplayer_players(players: Vec<MultiplayerPlayer>) {
     multiplayer::publish(players);
+}
+
+pub fn sync_multiplayer_vehicles(vehicles: Vec<MultiplayerVehicle>) {
+    multiplayer::sync_vehicles(vehicles);
 }
 
 /// Gate all multiplayer-only model and remote-ped behavior on an authenticated session.
@@ -238,15 +361,71 @@ pub fn multiplayer_local_player() -> Option<MultiplayerPlayer> {
     multiplayer::local_player()
 }
 
+/// Current local game vehicle sample, if the player's ped is seated.
+pub fn multiplayer_local_vehicle() -> Option<multiplayer::LocalVehicle> {
+    multiplayer::local_vehicle()
+}
+
+pub fn multiplayer_shared_vehicle_id(handle: [u64; 2]) -> Option<u16> {
+    multiplayer::shared_vehicle_id(handle)
+}
+
 /// Queue the server-selected character model for application on the game script thread.
 pub fn request_multiplayer_model(model: u64) {
     multiplayer::request_local_model(model);
+}
+
+/// Queue the online panel's character choice as a look: a protagonist wears
+/// the selected model's outfit (Match Body may switch Jason/Lucia first), but
+/// the selected model is still what the server and the other players see.
+pub fn request_multiplayer_look(model: u64) {
+    multiplayer::request_local_look(model);
+}
+
+/// Whether the selected model's look is on a protagonist now. The online panel
+/// uses this instead of comparing the local ped's model: after a look the ped
+/// is Jason or Lucia while the replicated model remains the selected one.
+pub fn look_applied(model: u64) -> bool {
+    wearlook::wearing(model)
+}
+
+/// Pick a ped model from the game's own table for a headless test player, so
+/// every simulated player shows up as a different in-game character. The
+/// server only has six default models; the game table is the wider source.
+/// Returns `None` when the table is unavailable (no game data installed).
+pub fn random_test_player_model() -> Option<u64> {
+    let models = crate::people::models();
+    if models.is_empty() {
+        return None;
+    }
+    static SEED: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let known: Vec<u64> = models
+        .iter()
+        .filter(|(_, name)| name != "?")
+        .map(|(model, _)| *model)
+        .collect();
+    if known.is_empty() {
+        return None;
+    }
+    let mut x = now ^ SEED.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+    x |= 1;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    Some(known[(x as usize) % known.len()])
 }
 
 /// Sync SixM online panel open state with host input (same role as F10's
 /// `menu_open`: open ⇒ feed+block, closed ⇒ neither).
 pub fn set_online_panel_open(open: bool) {
     menu::set_online_input_capture(open);
+    if !open {
+        panel_mouse::clear(panel_mouse::Panel::Online);
+    }
 }
 
 /// Whether the SixM online panel is open and owns keyboard like F10.
@@ -348,6 +527,9 @@ pub fn blocks_input(keys: &[u8]) -> bool {
     if OPEN_KEY.take() {
         menu::toggle_open_from_host();
     }
+    let was_capturing=bindings::capturing();
+    if !cpp_backend::enabled(){bindings::observe(keys);}
+    if was_capturing||bindings::capturing(){return true}
     menu::feed_host_keys(keys);
     menu::feed_online_host_keys(keys);
     // Apply nav on this poll (F10-style) — do not wait for the worker.
@@ -418,26 +600,58 @@ fn run(g: locate::Game) {
     let mut mods_loaded = false;
     let mut fp = false;
     while nap(Duration::from_millis(if menu::is_open() { 8 } else { 50 })) {
+        // Every step is timed so a worker pass that stalls for seconds names the module that stalled it
+        // (see `scriptthread::note_worker_step` and the pace line); `multiplayer` runs last and used to be
+        // starved by whoever before it blocked.
+        macro_rules! step {
+            ($name:literal, $work:expr) => {{
+                let at = std::time::Instant::now();
+                $work;
+                crate::scriptthread::note_worker_step($name, at.elapsed());
+            }};
+        }
+        let worker_at = std::time::Instant::now();
         guard("worker tick", || {
-            menu::tick(&g);
+            step!("menu", menu::tick(&g));
+            if cpp_backend::enabled() {
+                step!("multiplayer", multiplayer::tick(&g));
+                return;
+            }
+            step!("bodyshape", bodyshape::flush());
+            step!("wardrobe", wardrobe::tick(g));
+            step!("wearlook", wearlook::tick(g));
+            step!("swap", swap::tick(g));
+            step!("inspector", inspector::tick(g));
+            step!("heat", heat::tick());
+            step!("world_controls", world_controls::worker(g));
+            step!("autodrive", autodrive::worker(g));
+            step!("vehicle_custom", vehicle_custom::worker());
+            step!("vehicle_brake", vehicle_brake::tick());
+            step!("vehicle_fuel", vehicle_fuel::tick());
+            step!("vehicle_shop", vehicle_shop::tick());
+            step!("director", director::worker());
+            step!("bindings", bindings::worker(g));
+            step!("bodyguards", bodyguards::worker());
+            step!("car", car::poll_input());
             // While the menu is open, skip world/mod ticks so nav on the host
             // poll is not fighting worker hitch (F10 settings does the same).
             if mods_loaded && !menu::is_open() {
-                addons::tick();
-                esp::tick(&g);
-                garage::tick(&g);
-                wanted::tick(&g);
-                wallet::tick(&g);
-                toggles::run_tick(&g);
-                animals::tick(&g);
-                world::traffic_tick(&g);
-                world::chaos_tick(&g);
-                player::tick(&g);
-                multiplayer::tick(&g);
-                settings::save();
+                step!("addons", addons::tick());
+                step!("esp", esp::tick(&g));
+                step!("garage", garage::tick(&g));
+                step!("wanted", wanted::tick(&g));
+                step!("wallet", wallet::tick(&g));
+                step!("animals", animals::tick(&g));
+
+                step!("traffic", world::traffic_tick(&g));
+                step!("chaos", world::chaos_tick(&g));
+                step!("player", player::tick(&g));
+                step!("multiplayer", multiplayer::tick(&g));
+                step!("settings", settings::save());
             }
         });
-        if !mods_loaded {
+        crate::scriptthread::note_worker_pass(worker_at.elapsed());
+        if !mods_loaded && !cpp_backend::enabled() {
             if player_ready(&g) {
                 steady = steady.saturating_add(1);
             } else {
@@ -535,3 +749,39 @@ mod input_tests {
         assert!(latch.take());
     }
 }
+
+/// Unfiltered host controller snapshot (XInput layout; sticks up-positive).
+/// Feed panel-mouse navigation actions into the active overlay's key queue.
+/// Called from the host's window-message path when panel mouse is enabled.
+pub fn feed_mouse_actions(actions: &[panel_mouse::Action]) {
+    menu::feed_mouse_actions(actions);
+}
+
+/// Turn optional overlay mouse control on/off and persist the choice in
+/// `trainer.ini`. Used by the F10 Controls row and by the startup preference.
+pub fn set_panel_mouse(on: bool) {
+    panel_mouse::set_enabled(Some(on));
+    settings::save();
+}
+
+/// Current state of optional overlay mouse control.
+pub fn panel_mouse_enabled() -> bool {
+    panel_mouse::enabled()
+}
+
+pub fn feed_controller(buttons: u16, axes: Option<[f32; 6]>) {
+    input::feed(axes.map(|a| input::Pad {
+        buttons,
+        lt: (a[0].clamp(0., 1.) * 255.) as u8,
+        rt: (a[1].clamp(0., 1.) * 255.) as u8,
+        lx: (a[2].clamp(-1., 1.) * 32767.) as i16,
+        ly: (a[3].clamp(-1., 1.) * 32767.) as i16,
+        rx: (a[4].clamp(-1., 1.) * 32767.) as i16,
+        ry: (a[5].clamp(-1., 1.) * 32767.) as i16,
+    }));
+}
+pub fn trainer_blocks_key(vk: u8) -> bool {
+    (cpp_backend::enabled() && cpp_backend::blocked_key(vk)) || (!cpp_backend::enabled() && (director::blocks_key(vk)||bindings::blocks_key(vk)))
+}
+
+pub(crate) fn host_game()->Option<locate::Game>{*HOST_GAME.lock().unwrap_or_else(|e|e.into_inner())}

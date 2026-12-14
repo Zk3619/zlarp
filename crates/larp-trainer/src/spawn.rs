@@ -3,6 +3,7 @@ use crate::locate::Game;
 use crate::log;
 use crate::mem::{ptr_ok, read};
 use std::sync::Mutex;
+use std::time::Duration;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 const OBJECT_POOL: u64 = 4;
@@ -862,17 +863,44 @@ pub fn ensure_loaded(g: &Game, model: u32) -> bool {
     }
     let gg = *g;
     let t = std::time::Instant::now();
+    // Fifteen seconds, not five. A model the run has not used yet comes off the disk while the world streams around
+    // it, and the log that asked for this has an Emerus whose request was live for the whole five-second wait and
+    // which finished streaming one second after the wait gave up — the next try then found it ready in three
+    // milliseconds. Nothing withdraws the request (there is no `SET_MODEL_AS_NO_LONGER_NEEDED` here), so a longer
+    // wait only ever costs the worker thread the menu already shows as busy; it never leaves the model streaming
+    // for nothing.
+    const GIVE_UP: Duration = Duration::from_secs(15);
+    // A request that never reached the game (the queue refused it, or the tick did not take it) is a different
+    // fault from a stream that is merely slow, and only the counts tell them apart: the line every five seconds
+    // says which one this is.
+    let (mut asked, mut reached, mut said) = (0u32, 0u32, 0u64);
     while !model_loaded(g, model) {
-        crate::gamethread::call(move || request_model_full(&gg, model, 5, 1));
-        if t.elapsed() > std::time::Duration::from_secs(5)
-            || !crate::nap(std::time::Duration::from_millis(100))
-        {
+        asked += 1;
+        if crate::gamethread::call(move || request_model_full(&gg, model, 5, 1)).is_some() {
+            reached += 1;
+        }
+        let waited = t.elapsed();
+        if waited.as_secs() / 5 > said {
+            said = waited.as_secs() / 5;
+            log::action(&format!(
+                "spawn: model {model:#x} is still streaming after {} s ({reached} of {asked} requests reached the game)",
+                waited.as_secs()
+            ));
+        }
+        if waited > GIVE_UP || !crate::nap(Duration::from_millis(50)) {
             let hash = model_info(g, model)
                 .and_then(|mi| read::<u64>(mi + 0x60))
                 .unwrap_or(0);
-            log!("spawn: model {model:#x} ({hash:#018x}) failed to stream within 5 s");
+            log!("spawn: model {model:#x} ({hash:#018x}) failed to stream within {} s ({reached} of {asked} requests reached the game)", GIVE_UP.as_secs());
             return false;
         }
+    }
+    if t.elapsed() > Duration::from_secs(2) {
+        // How long the first use of a model really takes, so the next log says whether the wait above is sized right.
+        log::action(&format!(
+            "spawn: model {model:#x} streamed in {} ms ({reached} of {asked} requests reached the game)",
+            t.elapsed().as_millis()
+        ));
     }
     true
 }
@@ -903,15 +931,23 @@ pub fn spawn_vehicle(
         if veh == 0 {
             return 0;
         }
-        let set_model: unsafe extern "system" fn(u64, u32) =
-            std::mem::transmute(read::<u64>(read::<u64>(veh).unwrap_or(0) + 0x48).unwrap_or(0));
+        let Some(vtable) = read::<u64>(veh).filter(|&p| ptr_ok(p)) else {
+            log!("spawn: vehicle factory returned an object without a valid vtable");
+            return 0;
+        };
+        let Some(set_model_at) = read::<u64>(vtable + 0x48).filter(|&p| ptr_ok(p)) else {
+            log!("spawn: vehicle model setter is unavailable; aborting this internal spawn path");
+            return 0;
+        };
+        let set_model: unsafe extern "system" fn(u64, u32) = std::mem::transmute(set_model_at);
         set_model(veh, model);
-        let mgr = read::<u64>(g.base + 0x099a_ad30).unwrap_or(0);
-        if ptr_ok(mgr) {
-            let register: unsafe extern "system" fn(u64, u64) =
-                std::mem::transmute(g.base + 0x00f3_dfb0);
-            register(mgr, veh);
-        }
+        let Some(mgr) = read::<u64>(g.base + 0x099a_ad30).filter(|&p| ptr_ok(p)) else {
+            log!("spawn: vehicle entity manager is unavailable; aborting this internal spawn path");
+            return 0;
+        };
+        let register: unsafe extern "system" fn(u64, u64) =
+            std::mem::transmute(g.base + 0x00f3_dfb0);
+        register(mgr, veh);
         let n = dir[0].hypot(dir[1]).max(1e-3);
         let d = [dir[0] / n, dir[1] / n];
         #[repr(C, align(16))]
@@ -1103,9 +1139,9 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
     crate::gamethread::call(move || request_archetype(&g, model));
     if !vehicle_model_ready(&g, model) {
         let t = std::time::Instant::now();
-        while !vehicle_model_ready(&g, model) && t.elapsed() < std::time::Duration::from_secs(20) {
+        while !vehicle_model_ready(&g, model) && t.elapsed() < std::time::Duration::from_secs(2) {
             crate::gamethread::call(move || request_archetype(&g, model));
-            if !crate::nap(std::time::Duration::from_millis(500)) {
+            if !crate::nap(std::time::Duration::from_millis(100)) {
                 break;
             }
         }
@@ -1124,18 +1160,27 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
             .and_then(read::<u64>)
             .is_some_and(|p| p != 0)
     };
-    if !ready(mi) {
-        crate::gamethread::call(move || unsafe {
-            let setup: unsafe extern "system" fn(u64) =
-                std::mem::transmute(read::<u64>(read::<u64>(mi).unwrap_or(0) + 0xd0).unwrap_or(0));
+    let setup_ok = if !ready(mi) {
+        let setup_ready = crate::gamethread::call(move || unsafe {
+            let Some(root) = read::<u64>(mi).filter(|&p| ptr_ok(p)) else {
+                return false;
+            };
+            let Some(setup_at) = read::<u64>(root + 0xd0).filter(|&p| ptr_ok(p)) else {
+                return false;
+            };
+            let setup: unsafe extern "system" fn(u64) = std::mem::transmute(setup_at);
             setup(mi);
-        });
-        log!("spawn: vehicle model {model:#x} set up: {}", ready(mi));
-        if !ready(mi) {
-            journal(&format!("ok {hash:016x}"));
-            return None;
-        }
-    }
+            true
+        })
+        .unwrap_or(false);
+        log!(
+            "spawn: vehicle model {model:#x} setup invoked: {setup_ready}, ready: {}",
+            ready(mi)
+        );
+        setup_ready && ready(mi)
+    } else {
+        true
+    };
     #[repr(C, align(32))]
     struct Desc([u8; 0x800]);
     let desc_at = Box::leak(Box::new(Desc([0; 0x800]))).0.as_mut_ptr() as u64;
@@ -1149,7 +1194,10 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
         PRESET.store(0, std::sync::atomic::Ordering::Relaxed);
         log!("spawn: preset {chosen:#x} is not in the preset registry; not used");
     }
-    let v = crate::gamethread::call(move || unsafe {
+    let fixed_preset = spawn_def.is_some()
+        || (chosen != 0 && PRESET.load(std::sync::atomic::Ordering::Relaxed) == chosen);
+    let v = if setup_ok {
+        crate::gamethread::call(move || unsafe {
         let pp = desc_at as *mut u8;
         let old = OLD_PARAMS.load(std::sync::atomic::Ordering::Relaxed);
         if old {
@@ -1276,14 +1324,21 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
             }
             log!("spawn: item def {def:#x} installed before setup (component {comp:#x})");
         }
-        let mgr = read::<u64>(g.base + 0x099a_ad30).unwrap_or(0);
+        let Some(mgr) = read::<u64>(g.base + 0x099a_ad30).filter(|&p| ptr_ok(p)) else {
+            log!("spawn: vehicle setup manager is unavailable; falling back to the game vehicle task");
+            return 0;
+        };
         let queue: unsafe extern "system" fn(u64, u64, *mut u8, i32) -> u8 =
             std::mem::transmute(g.base + 0x00a7_e7e0);
         let q = queue(mgr, veh, p, -1);
         log!("spawn: queued for setup: {q}");
         veh
-    })
-    .filter(|&veh| is_live_vehicle(&g, veh));
+        })
+        .filter(|&veh| is_live_vehicle(&g, veh))
+    } else {
+        log!("spawn: model setup unavailable; using the game vehicle task");
+        None
+    };
     if v.is_none() {
         log!(
             "spawn: internal vehicle creation failed for model {model:#x} ({hash:#018x}); trying the game vehicle task"
@@ -1303,7 +1358,7 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
             if let Some(veh) = veh {
                 log!("spawn: game vehicle task created {veh:#x} for model {model:#x}");
                 crate::vehicle_key::watch_spawn(g.base, veh);
-                crate::vehicle_tracker::watch_spawn(&g, veh);
+                crate::vehicle_tracker::watch_spawn_mode(&g, veh, false);
                 LAST_VEHICLE.store(veh, std::sync::atomic::Ordering::Relaxed);
                 SPAWNED_VEHICLES.lock().unwrap().push(veh);
                 journal(&format!("ok {hash:016x}"));
@@ -1330,7 +1385,7 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
     let spawned = v.filter(|&v| v != 0);
     if let Some(entity) = spawned {
         crate::vehicle_key::watch_spawn(g.base, entity);
-        crate::vehicle_tracker::watch_spawn(&g, entity);
+        crate::vehicle_tracker::watch_spawn_mode(&g, entity, fixed_preset);
     }
     spawned
 }
@@ -1988,17 +2043,9 @@ pub fn palette(g: &Game, veh: u64, vs: u64) -> Vec<u32> {
     .unwrap_or_default()
 }
 
-pub fn apply_vehicle_preset(g: &Game, veh: u64, name: u32) -> usize {
-    let Some(&o) = preset_objects(g).get(&name) else {
-        log!("vehicle preset {name:#x}: no object");
-        return 0;
-    };
-    let n = read::<u32>(o + 0x24).unwrap_or(0).min(512);
-    let list = read::<u64>(o + 0x28).unwrap_or(0);
-    let items: Vec<u32> = (0..u64::from(n))
-        .filter_map(|k| read::<u32>(list + 4 * k))
-        .collect();
-    install_items(g, veh, &items)
+pub fn apply_vehicle_preset(g: &Game, veh:u64, name:u32)->usize {
+    let base=g.base;let h=crate::scriptthread::call(move||crate::scriptthread::handle_of(base,veh)).unwrap_or([0;2]);
+    usize::from(h!=[0;2]&&crate::vehmods::apply_preset(h,name))
 }
 
 pub fn delete_one(g: &Game, veh: u64) {
@@ -2014,6 +2061,101 @@ pub fn delete_one(g: &Game, veh: u64) {
         let del: unsafe extern "system" fn(u64, u32) = std::mem::transmute(g.base + 0x009e_a7e0);
         del(veh, 0);
     });
+}
+
+/// A delete that keeps trying (Kerosene 0.11.1, from pull request #112: "Couldn't delete" seen in game with the car you
+/// were in). The game won't delete a vehicle someone still sits in, and clearing ped tasks doesn't always get you out in
+/// the same frame: everyone is taken out first (you are put beside it if you were still in), then the delete is tried
+/// for up to a second.
+pub fn delete_vehicle(g: &Game, veh: u64) -> bool {
+    if !is_live_vehicle(g, veh) {
+        return true;
+    }
+    let base = g.base;
+    let (occupants, mine) = crate::scriptthread::call(move || {
+        let h = crate::scriptthread::handle_of(base, veh);
+        let n = crate::scriptthread::native;
+        let seats = n(0xEA19_D1F9_563A_A0E3, &h).map_or(3, |r| r[0] as i32).clamp(0, 8);
+        let me = n(0x6471_F11F_F69D_8A77, &[]).map_or([0u64; 2], |r| [r[0], r[1]]);
+        let mut list = Vec::new();
+        let mut mine = false;
+        for seat in -1..seats {
+            let Some(p) = n(0x8F49_AC99_44BF_22DD, &[h[0], h[1], seat as u32 as u64]) else {
+                continue;
+            };
+            let ped = [p[0], p[1]];
+            if n(0xD1F0_E988_2BD4_2914, &ped).is_some_and(|r| r[0] & 0xff != 0) {
+                mine |= ped == me;
+                list.push(ped);
+            }
+        }
+        (list, mine)
+    })
+    .unwrap_or_default();
+    if !occupants.is_empty() {
+        let list = occupants.clone();
+        crate::scriptthread::call(move || {
+            for p in list {
+                crate::scriptthread::native(0x834C_DF67_555C_B075, &[p[0], p[1], 0, 0]);
+            }
+        });
+    }
+    if mine {
+        crate::nap(Duration::from_millis(150));
+        if let Some(at) = crate::game::world_position(veh) {
+            crate::teleport::go(*g, [at[0] + 2.5, at[1], at[2] + 0.5], None, false, false);
+        }
+    }
+    // Up to a second of tries: the game won't delete a vehicle someone still sits in, and clearing the seats doesn't
+    // always land in the same frame (Kerosene 0.11.1, #112).
+    let mut tries = 0;
+    for _ in 0..10 {
+        tries += 1;
+        delete_one(g, veh);
+        let mut waited = true;
+        for _ in 0..20 {
+            if !is_live_vehicle(g, veh) {
+                break;
+            }
+            if !crate::nap(Duration::from_millis(5)) {
+                waited = false;
+                break;
+            }
+        }
+        if !is_live_vehicle(g, veh) {
+            if tries > 1 {
+                crate::log!("vehicles: deleted on try {tries}");
+            }
+            return true;
+        }
+        if !waited {
+            break;
+        }
+    }
+    let base = g.base;
+    let (taken, still) = crate::scriptthread::call(move || {
+        let h = crate::scriptthread::handle_of(base, veh);
+        let n = crate::scriptthread::native;
+        let me = n(0x6471_F11F_F69D_8A77, &[]).map_or([0u64; 2], |r| [r[0], r[1]]);
+        let mut taken = 0;
+        let mut still = false;
+        for seat in -1..8 {
+            let Some(p) = n(0x8F49_AC99_44BF_22DD, &[h[0], h[1], seat as u32 as u64]) else {
+                continue;
+            };
+            if n(0xD1F0_E988_2BD4_2914, &[p[0], p[1]]).is_some_and(|r| r[0] & 0xff != 0) {
+                taken += 1;
+                still |= [p[0], p[1]] == me;
+            }
+        }
+        (taken, still)
+    })
+    .unwrap_or_default();
+    crate::log!(
+        "vehicles: still there after {tries} tries ({taken} seat(s) taken, you {} in it)",
+        if still { "still" } else { "not" }
+    );
+    false
 }
 
 pub fn script_delete(g: &Game, veh: u64) -> bool {
@@ -2367,6 +2509,45 @@ pub fn has_item_here(g: &Game, veh: u64, item: u32) -> bool {
 
 pub const ADVANCED_TRACKER: u32 = 0xbcd8_a25f;
 
+/// Vehicle parts treated as trackers by the game's vehicle scripts.  The
+/// slot check below covers newly discovered tracker item hashes as well.
+const TRACKER_ITEMS: [u32; 5] = [
+    0x8BC8_BE8D,
+    0x3A40_2C7E,
+    ADVANCED_TRACKER,
+    0x6CFD_DD3E,
+    0x2147_F71C,
+];
+
+pub fn has_tracker(g: &Game, veh: u64) -> bool {
+    installed(g, veh)
+        .into_iter()
+        .any(|(item, slot)| slot == TRACKER_SLOT || TRACKER_ITEMS.contains(&item))
+}
+
+/// Pick the first complete preset for this model that contains no tracker
+/// item.  This is the ordinary-spawn fallback used when the game's remove
+/// part call is ignored or the tracker slot cannot be read yet.
+pub fn tracker_free_preset(g: &Game, model_hash: u64) -> Option<u32> {
+    presets_all(g, model_hash)
+        .into_iter()
+        .map(|(preset, _)| preset)
+        .find(|&preset| {
+            if crate::vehmods::bodyless(preset){return false}
+            let Some(&object) = preset_objects(g).get(&preset) else {
+                return false;
+            };
+            let n = read::<u32>(object + 0x24).unwrap_or(0).min(512);
+            let list = read::<u64>(object + 0x28).unwrap_or(0);
+            !(0..u64::from(n)).any(|i| {
+                let Some(item) = read::<u32>(list + 4 * i) else {
+                    return false;
+                };
+                TRACKER_ITEMS.contains(&item) || item_slots(g).get(&item) == Some(&TRACKER_SLOT)
+            })
+        })
+}
+
 pub fn clear_slot(g: &Game, veh: u64, slot: u32) -> usize {
     let slots = item_slots(g);
     let g = *g;
@@ -2537,7 +2718,58 @@ pub fn vehicles_near(g: &Game, at: [f32; 2], r: f32) -> Vec<u64> {
         .collect()
 }
 
+/// Return a nearby point with enough room for a newly created entity.  The
+/// candidates are deterministic so repeated spawns form a small parking row,
+/// while vehicles and peds already in the world keep the point occupied.
+pub fn clear_spawn_point(g: &Game, origin: [f32; 2], forward: [f32; 2], spacing: f32) -> [f32; 2] {
+    let n = forward[0].hypot(forward[1]).max(1e-3);
+    let f = [forward[0] / n, forward[1] / n];
+    let r = [f[1], -f[0]];
+    let gap = spacing.max(2.5);
+    let candidates = [
+        (0.0, gap),
+        (gap, gap),
+        (-gap, gap),
+        (2.0 * gap, gap),
+        (-2.0 * gap, gap),
+        (0.0, 2.0 * gap),
+        (gap, 2.0 * gap),
+        (-gap, 2.0 * gap),
+        (0.0, -gap),
+    ];
+    for (side, ahead) in candidates {
+        let at = [
+            origin[0] + r[0] * side + f[0] * ahead,
+            origin[1] + r[1] * side + f[1] * ahead,
+        ];
+        if vehicles_near(g, at, gap).is_empty() {
+            let me = crate::game::player_ped(g).ok();
+            if me.is_none_or(|player| {
+                crate::people::peds_near(g, player, [at[0], at[1], 0.0], gap).is_empty()
+            }) {
+                return at;
+            }
+        }
+    }
+    [
+        origin[0] + f[0] * (2.0 * gap),
+        origin[1] + f[1] * (2.0 * gap),
+    ]
+}
+
 pub fn nearest_vehicle(g: &Game, r: f32) -> Option<u64> {
+    nearest_vehicle_by(g, r, false)
+}
+
+/// The nearest vehicle measured to its **body**, not to its origin. A car's origin sits between its wheels, so a
+/// player standing at the bonnet of a long car — or at the door of a tall one — can be three or four metres from the
+/// origin while touching the body. That is the offset that made the "locked car" hint come and go depending on which
+/// end of the car you walked up to, and made F3 answer "stand next to a car" while you were leaning on one.
+pub fn nearest_vehicle_body(g: &Game, r: f32) -> Option<u64> {
+    nearest_vehicle_by(g, r, true)
+}
+
+fn nearest_vehicle_by(g: &Game, r: f32, body: bool) -> Option<u64> {
     let p = world_position(player_ped(g).ok()?)?;
     let ptr = |x: u64| read::<u64>(x).filter(|&v| ptr_ok(v)).unwrap_or(0);
     let pool = ptr(g.base + g.build.offsets.entity_pools + 2 * 8);
@@ -2552,10 +2784,11 @@ pub fn nearest_vehicle(g: &Game, r: f32) -> Option<u64> {
         .filter(|&i| read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ)
         .map(|i| storage + i * elem)
         .map(|v| {
-            (
-                v,
-                world_position(v).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1])),
-            )
+            let d = world_position(v).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1]));
+            // The body's half-width, capped: a bus is 12 m long, but counting its whole radius would make the hint
+            // fire from across the pavement.
+            let d = if body { d - radius(v).unwrap_or(0.0).min(2.0) } else { d };
+            (v, d)
         })
         .filter(|x| x.1 < r)
         .min_by(|a, b| a.1.total_cmp(&b.1))

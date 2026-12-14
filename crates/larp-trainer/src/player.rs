@@ -10,7 +10,7 @@ const SET_PED_INFINITE_AMMO_CLIP: u64 = 0x4943_58BE_0455_E1F9;
 const SET_PED_INFINITE_AMMO_ALL_WEAPONS: u64 = 0xB974_9640_0434_A90C;
 const SET_PED_CONFIG_FLAG: u64 = 0x40BE_3B9C_E6EC_01B3;
 const SET_ENTITY_HEALTH: u64 = 0x7420_54EA_53D8_9812;
-const GET_PED_MAX_HEALTH: u64 = 0x17CD_B10C_B8FF_5BE9;
+const GET_ENTITY_MAX_HEALTH: u64 = 0x92E8_F3C3_EA28_A89F;
 const SET_VEHICLE_FIXED: u64 = 0x562E_51A9_867E_ED7D;
 const SET_VEHICLE_DIRT_LEVEL: u64 = 0x116E_A2F5_8A73_CB9F;
 const SET_CLOCK_TIME: u64 = 0x04D2_1127_C5AD_3A60;
@@ -84,8 +84,10 @@ pub fn heal(g: &Game, ped: u64) -> bool {
     let base = g.base;
     let by_cmd = crate::scriptthread::call(move || {
         let h = crate::scriptthread::handle_of(base, ped);
-        let max = crate::scriptthread::native(GET_PED_MAX_HEALTH, &h)?[0] as u32;
-        crate::scriptthread::native(SET_ENTITY_HEALTH, &[h[0], h[1], u64::from(max), 0, 0, 1, 1])
+        let max = crate::scriptthread::native(GET_ENTITY_MAX_HEALTH, &[h[0],h[1],0])?[0] as u32;
+        let result=crate::scriptthread::native(SET_ENTITY_HEALTH, &[h[0], h[1], u64::from(max), 0, 0, 0, 0]);
+        crate::abilities::fill_vitals(h);
+        result
     })
     .flatten();
     if by_cmd.is_some() {

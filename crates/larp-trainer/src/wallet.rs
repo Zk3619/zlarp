@@ -100,8 +100,18 @@ const CHARACTER_SLOTS: [u32; 2] = [0xDEA7_1BFA, 0xD07C_7F8D];
 const BANKS: u32 = 0x33D9_3B8C;
 const ACCOUNT: u32 = 0x00FC_0216;
 const BANK_SLOT: u32 = 0x9E5F_7B71;
+// The game's own balance getters: `int64 ()` out of a global each (Kerosene's `wallet.cpp`, `guardedBalance`).
+const CASH_BALANCE: u64 = 0x00B7_C9E0;
+const BANK_BALANCE: u64 = 0x00B7_C910;
+const STASH_BALANCE: u64 = 0x00B7_C990;
 
 pub static BALANCES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn balance(g: &Game, rva: u64) -> Option<i64> {
+    crate::foreign::guarded(|| unsafe {
+        std::mem::transmute::<u64, unsafe extern "system" fn() -> i64>(g.base + rva)()
+    })
+}
 
 fn character_of(all: &[crate::garage::Item], mut p: u64) -> Option<usize> {
     for _ in 0..8 {
@@ -128,21 +138,32 @@ fn bank_stacks(all: &[crate::garage::Item]) -> Vec<(u64, i64)> {
 }
 
 pub fn refresh(g: &Game) {
-    let Ok(ped) = crate::game::player_ped(g) else {
+    // The inventory walk is what tells the two leads' wallets apart, but it needs the game thread and has nothing to
+    // walk when a character has no cash item — and when it came back empty the row sat on "reading..." for good.
+    let all = match crate::game::player_ped(g) {
+        Ok(ped) => crate::garage::items(g, ped),
+        Err(_) => Vec::new(),
+    };
+    if !all.is_empty() {
+        let mut cash = [0i64; 2];
+        for i in all.iter().filter(|i| i.hash == CASH && i.slot == SLOT) {
+            if let Some(k) = character_of(&all, i.parent) {
+                cash[k] += read::<i64>(i.ptr + 0x18).unwrap_or(0);
+            }
+        }
+        let bank: i64 = bank_stacks(&all).iter().map(|x| x.1).sum();
+        *BALANCES.lock().unwrap() = format!("cash ${} / ${}, bank ${bank}", cash[0], cash[1]);
+        return;
+    }
+    // Nothing to walk: the game's own getters still answer, so the row says what the game says instead of "reading...".
+    let (Some(cash), Some(bank)) = (balance(g, CASH_BALANCE), balance(g, BANK_BALANCE)) else {
+        crate::log!("wallet: failed to read the balances (no items to walk and the game's getters faulted)");
         return;
     };
-    let all = crate::garage::items(g, ped);
-    if all.is_empty() {
-        return;
-    }
-    let mut cash = [0i64; 2];
-    for i in all.iter().filter(|i| i.hash == CASH && i.slot == SLOT) {
-        if let Some(k) = character_of(&all, i.parent) {
-            cash[k] += read::<i64>(i.ptr + 0x18).unwrap_or(0);
-        }
-    }
-    let bank: i64 = bank_stacks(&all).iter().map(|x| x.1).sum();
-    *BALANCES.lock().unwrap() = format!("cash ${} / ${}, bank ${bank}", cash[0], cash[1]);
+    *BALANCES.lock().unwrap() = match balance(g, STASH_BALANCE) {
+        Some(stash) if stash != 0 => format!("cash ${cash}, bank ${bank}, stash ${stash}"),
+        _ => format!("cash ${cash}, bank ${bank}"),
+    };
 }
 
 pub fn empty_bank(g: &Game) -> String {

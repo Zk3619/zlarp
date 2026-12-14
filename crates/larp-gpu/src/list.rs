@@ -1203,6 +1203,12 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     {
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+        #[cfg(feature = "diagnostics")]
+        crate::dispatch_profile::barriers(
+            barriers.iter().filter(|b| b.kind == 0).count() as u64,
+            barriers.iter().filter(|b| b.kind == 2).count() as u64,
+            barriers.iter().filter(|b| b.kind == 1).count() as u64,
+        );
         let mut host: Vec<Barrier> = barriers
             .iter()
             .filter_map(|b| host_barrier(list, b))
@@ -1230,6 +1236,12 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
                     host.len(),
                 )
             };
+            #[cfg(feature = "diagnostics")]
+            crate::dispatch_profile::forwarded_barriers(
+                host.iter().filter(|b| b.Type.0 == 0).count() as u64,
+                host.iter().filter(|b| b.Type.0 == 2).count() as u64,
+                host.iter().filter(|b| b.Type.0 == 1).count() as u64,
+            );
             // SAFETY: an open list and live resources.
             unsafe { list.list.ResourceBarrier(host) };
         }

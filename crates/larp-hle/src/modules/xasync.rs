@@ -38,6 +38,7 @@ const COMPLETION: u32 = 1;
 const INFINITE: u32 = u32::MAX;
 
 type Callback = extern "system" fn(*mut c_void, bool);
+type DropContext = extern "system" fn(*mut c_void);
 type MonitorCallback = extern "system" fn(*mut c_void, *const Queue, u32);
 type TerminatedCallback = extern "system" fn(*mut c_void);
 type CompletionRoutine = extern "system" fn(*mut AsyncBlock);
@@ -65,10 +66,12 @@ impl Mode {
 }
 
 /// A title callback and its context (addresses, so tasks can cross threads).
+/// An owning task's context reference is reclaimed by `on_drop` if discarded.
 #[derive(Clone, Copy)]
 struct Task {
     context: usize,
     callback: usize,
+    on_drop: usize,
 }
 
 impl Task {
@@ -76,6 +79,23 @@ impl Task {
         Task {
             context: context as usize,
             callback: callback as usize,
+            on_drop: 0,
+        }
+    }
+
+    fn owning(context: *mut c_void, callback: Callback, on_drop: DropContext) -> Self {
+        Self {
+            context: context as usize,
+            callback: callback as usize,
+            on_drop: on_drop as usize,
+        }
+    }
+
+    fn reclaim(&self) {
+        if self.on_drop != 0 {
+            // SAFETY: only `Task::owning` stores a `DropContext` here.
+            let on_drop: DropContext = unsafe { std::mem::transmute(self.on_drop) };
+            on_drop(self.context as *mut c_void);
         }
     }
 
@@ -248,9 +268,19 @@ impl ScheduledTask {
     }
 
     fn run(self, canceled: bool) {
-        let Self { task, work } = self;
+        let mut this = std::mem::ManuallyDrop::new(self);
+        // The callback takes the owned context reference back.
+        this.task.on_drop = 0;
+        let task = this.task;
         task.run(canceled);
-        drop(work);
+        // SAFETY: do not drop `this` a second time; release only its work guard.
+        unsafe { std::ptr::drop_in_place(&mut this.work) };
+    }
+}
+
+impl Drop for ScheduledTask {
+    fn drop(&mut self) {
+        self.task.reclaim();
     }
 }
 
@@ -452,9 +482,11 @@ impl Queue {
 
     fn submit(self: &Arc<Self>, port: u32, delay_ms: u32, task: Task) -> HRESULT {
         if port > COMPLETION {
+            task.reclaim();
             return E_INVALIDARG;
         }
         let Some(work) = self.accounting.try_acquire_work() else {
+            task.reclaim();
             return E_ABORT;
         };
         let scheduled = ScheduledTask { task, work };
@@ -788,6 +820,7 @@ struct Call {
     provider: Provider,
     context: usize,
     identity: usize,
+    block: usize,
     state: Mutex<CallState>,
     finished: Condvar,
 }
@@ -847,6 +880,7 @@ pub fn XAsyncBegin(
         provider,
         context: context as usize,
         identity: identity as usize,
+        block: block as usize,
         state: Mutex::default(),
         finished: Condvar::new(),
     });
@@ -870,27 +904,46 @@ pub fn XAsyncBegin(
 
 /// Queues the provider's `DoWork` on the block's work port.
 pub fn XAsyncSchedule(block: *mut AsyncBlock, delay_ms: u32) -> HRESULT {
-    extern "system" fn work(block: *mut c_void, canceled: bool) {
-        let block = block.cast::<AsyncBlock>();
-        let Some(call) = call(block) else { return };
+    extern "system" fn work(context: *mut c_void, canceled: bool) {
+        // SAFETY: this is the reference transferred by `Arc::into_raw` below;
+        // the queue runs each accepted task at most once.
+        let scheduled = unsafe { Arc::from_raw(context.cast::<Call>()) };
+        let block = scheduled.block as *mut AsyncBlock;
+        let current = call(block).is_some_and(|current| Arc::ptr_eq(&current, &scheduled));
+        if !current || lock(&scheduled.state).completing {
+            return;
+        }
         let hr = if canceled {
             E_ABORT
         } else {
-            call.provider(OP_DO_WORK, block, 0, std::ptr::null_mut())
+            scheduled.provider(OP_DO_WORK, block, 0, std::ptr::null_mut())
         };
         if hr != E_PENDING {
-            XAsyncComplete(block, hr, 0);
+            complete_call(scheduled, block, hr, 0);
         }
     }
-    if block.is_null() || call(block).is_none() {
+    extern "system" fn drop_call(context: *mut c_void) {
+        // SAFETY: this is the reference transferred by `Arc::into_raw` below;
+        // a discarded task reclaims it exactly once.
+        drop(unsafe { Arc::from_raw(context.cast::<Call>()) });
+    }
+    if block.is_null() {
         return E_INVALIDARG;
     }
+    let Some(call) = call(block) else {
+        return E_INVALIDARG;
+    };
     // SAFETY: a block in flight is valid.
     let handle = unsafe { (*block).queue };
-    match queue(handle) {
-        Some(queue) => queue.submit(WORK, delay_ms, Task::new(block.cast(), work)),
-        None => E_INVALIDARG,
-    }
+    let Some(queue) = queue(handle) else {
+        return E_INVALIDARG;
+    };
+    let context = Arc::into_raw(call);
+    queue.submit(
+        WORK,
+        delay_ms,
+        Task::owning(context.cast_mut().cast(), work, drop_call),
+    )
 }
 
 /// Records the result (the first one wins), wakes waiters and queues the
@@ -1431,11 +1484,130 @@ mod tests {
     use super::*;
     use std::sync::Barrier;
 
+    static OLD_SCHEDULED_WORK: AtomicUsize = AtomicUsize::new(0);
+    static NEW_SCHEDULED_WORK: AtomicUsize = AtomicUsize::new(0);
+
+    extern "system" fn old_scheduled_provider(op: u32, data: *const ProviderData) -> HRESULT {
+        match op {
+            OP_BEGIN => XAsyncSchedule(unsafe { (*data).block }, 0),
+            OP_DO_WORK => {
+                OLD_SCHEDULED_WORK.fetch_add(1, Ordering::SeqCst);
+                S_OK
+            }
+            _ => S_OK,
+        }
+    }
+
+    extern "system" fn new_scheduled_provider(op: u32, data: *const ProviderData) -> HRESULT {
+        match op {
+            OP_BEGIN => XAsyncSchedule(unsafe { (*data).block }, 0),
+            OP_DO_WORK => {
+                NEW_SCHEDULED_WORK.fetch_add(1, Ordering::SeqCst);
+                S_OK
+            }
+            _ => S_OK,
+        }
+    }
+
     fn manual_queue() -> *const Queue {
         let mut q = std::ptr::null();
         assert_eq!(XTaskQueueCreate(0, 0, &mut q), S_OK);
         assert!(!q.is_null());
         q
+    }
+
+    #[test]
+    fn scheduled_work_stays_bound_to_the_call_that_queued_it() {
+        OLD_SCHEDULED_WORK.store(0, Ordering::SeqCst);
+        NEW_SCHEDULED_WORK.store(0, Ordering::SeqCst);
+        let q = manual_queue();
+        let mut block = Box::new(AsyncBlock {
+            queue: q,
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        });
+        let block_ptr = &mut *block as *mut AsyncBlock;
+
+        assert_eq!(
+            XAsyncBegin(
+                block_ptr,
+                std::ptr::null_mut(),
+                1usize as *const c_void,
+                std::ptr::null(),
+                Some(old_scheduled_provider)
+            ),
+            S_OK
+        );
+        // Cancel and reuse the same address before the queued work is dispatched.
+        XAsyncCancel(block_ptr);
+        assert_eq!(XAsyncGetStatus(block_ptr, false), E_ABORT);
+        assert_eq!(
+            XAsyncBegin(
+                block_ptr,
+                std::ptr::null_mut(),
+                2usize as *const c_void,
+                std::ptr::null(),
+                Some(new_scheduled_provider)
+            ),
+            S_OK
+        );
+
+        while XTaskQueueDispatch(q, WORK, 0) {}
+        assert_eq!(OLD_SCHEDULED_WORK.load(Ordering::SeqCst), 0);
+        assert_eq!(NEW_SCHEDULED_WORK.load(Ordering::SeqCst), 1);
+        assert_eq!(XAsyncGetStatus(block_ptr, false), S_OK);
+        XTaskQueueCloseHandle(q);
+    }
+
+    static RECLAIMED_SCHEDULE_CONTEXTS: AtomicUsize = AtomicUsize::new(0);
+
+    extern "system" fn consume_scheduled_context(context: *mut c_void, _: bool) {
+        RECLAIMED_SCHEDULE_CONTEXTS.fetch_add(1, Ordering::SeqCst);
+        drop(unsafe { Box::from_raw(context.cast::<u8>()) });
+    }
+
+    extern "system" fn reclaim_scheduled_context(context: *mut c_void) {
+        RECLAIMED_SCHEDULE_CONTEXTS.fetch_add(1, Ordering::SeqCst);
+        drop(unsafe { Box::from_raw(context.cast::<u8>()) });
+    }
+
+    #[test]
+    fn rejected_scheduled_tasks_reclaim_their_owned_context() {
+        RECLAIMED_SCHEDULE_CONTEXTS.store(0, Ordering::SeqCst);
+        let q = manual_queue();
+        let context = Box::into_raw(Box::new(1u8)).cast();
+        assert_eq!(
+            queue(q).unwrap().submit(
+                WORK,
+                0,
+                Task::owning(
+                    context,
+                    consume_scheduled_context,
+                    reclaim_scheduled_context
+                )
+            ),
+            S_OK
+        );
+        assert_eq!(RECLAIMED_SCHEDULE_CONTEXTS.load(Ordering::SeqCst), 0);
+        assert!(XTaskQueueDispatch(q, WORK, 0));
+        assert_eq!(RECLAIMED_SCHEDULE_CONTEXTS.load(Ordering::SeqCst), 1);
+
+        let context = Box::into_raw(Box::new(2u8)).cast();
+        assert_eq!(
+            queue(q).unwrap().submit(
+                COMPLETION + 1,
+                0,
+                Task::owning(
+                    context,
+                    consume_scheduled_context,
+                    reclaim_scheduled_context
+                )
+            ),
+            E_INVALIDARG
+        );
+        assert_eq!(RECLAIMED_SCHEDULE_CONTEXTS.load(Ordering::SeqCst), 2);
+        XTaskQueueCloseHandle(q);
     }
 
     #[test]

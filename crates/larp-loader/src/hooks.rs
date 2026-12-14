@@ -107,6 +107,21 @@ const KNOWN_ENDS: &[KnownEnd] = &[
         cause: "the title's 30-second watchdog ended the run because its main loop stood still (usually pipelines compiling for the first time, or a slow disk)",
         what_helps: "start again: pipelines compiled so far are kept. LARP_STACKS_AT_KILL=1 shows what stood still; LARP_TITLE_WATCHDOG=0 tells the watchdog to quit",
     },
+    KnownEnd {
+        rvas: &[0x29e0880],
+        cause: "the title's 30-second watchdog ended the run by writing 0x4d795ee1 to address 0: its frame loop had not advanced for 30 s (the other form of the same kill, +0x23cf683)",
+        what_helps: "start again: pipelines compiled so far are kept. The stacks printed with this exception name what stood still; LARP_TITLE_WATCHDOG=0 tells the watchdog to quit",
+    },
+    KnownEnd {
+        rvas: &[0x22106e0],
+        cause: "a title worker thread reached the title's own assertion stub while the process was already being torn down by its watchdog: this breakpoint follows the kill (+0x2215c35, +0x23cf683 or +0x29e0880) in the same crashes.log, and is not what ended the run",
+        what_helps: "read the exception listed before this one in crashes.log: it names what actually ended the run",
+    },
+    KnownEnd {
+        rvas: &[0x1e1d3a7],
+        cause: "the title's resource allocation came back empty (the host refused the memory) and the title's own check trapped",
+        what_helps: "make room: close memory-heavy applications, and give the page file space on a drive that has it (Windows commit was the limit in the reported case; see docs/troubleshooting-and-crashes.md)",
+    },
 ];
 
 /// Match only the known title image build and an exact documented RVA.

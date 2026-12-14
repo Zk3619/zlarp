@@ -532,6 +532,8 @@ fn retained_cap_reads_megabytes_with_a_default() {
     assert_eq!(retained_cap(Some(" 16 ")), 16 << 20);
     assert_eq!(retained_cap(Some("0")), 0);
     assert_eq!(retained_cap(Some(&u64::MAX.to_string())), u64::MAX);
+    assert_eq!(retained_cap(Some("18446744073709551616")), u64::MAX);
+    assert_eq!(retained_cap(Some("-1")), RETAINED_MB_DEFAULT << 20);
 }
 
 #[test]

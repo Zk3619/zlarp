@@ -15,6 +15,7 @@ larp-hle.workspace = true
 larp-trainer.workspace = true
 larp-shader = { workspace = true, features = ["host"] }
 larp-game.workspace = true
+larp-subtitles.workspace = true
 # Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
 larp-gpu.workspace = true
 mimalloc.workspace = true
@@ -27,9 +28,15 @@ walkdir.workspace = true
 larp-tracy.workspace = true
 tracing.workspace = true
 sixm-client = { path = "../../../../SixM/crates/sixm-client" }
+sixm-launcher-core = { path = "../../../../SixM/crates/sixm-launcher-core" }
+opus-pure.workspace = true
+cpal = "0.15.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28.0"
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,

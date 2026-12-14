@@ -162,7 +162,14 @@ pub(crate) fn pipeline_mark(list: &HostList, p: &HostPipeline) {
     if !on() {
         return;
     }
-    if scopes() && !(p.compute && scope_compute()) {
+    if p.compute && scope_compute() && crate::dispatch_profile::gpu_timing() {
+        let hash = p
+            .stages
+            .first()
+            .map_or("unknown", |stage| stage.shader.hash.as_str());
+        let key = u64::from_str_radix(hash, 16).unwrap_or(p.pso.as_raw() as u64);
+        mark(list, key, || Cow::Owned(format!("compute shader {hash}")));
+    } else if scopes() && !(p.compute && scope_compute()) {
         let (key, name) = if p.compute {
             (2, "dispatches")
         } else {

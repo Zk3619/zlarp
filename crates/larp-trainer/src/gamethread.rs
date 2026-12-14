@@ -47,14 +47,27 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option
     if !OPEN.load(Ordering::SeqCst) {
         return None;
     }
-    let (tx, rx) = mpsc::channel();
-    let mut queue = QUEUE.try_lock().ok()?;
-    if !OPEN.load(Ordering::Acquire) || queue.len() >= MAX_QUEUED_JOBS {
-        return None;
+    // Called from the script thread's tick, which runs inside the game update: this queue is drained after
+    // the update returns (`after_game_tick`), so a job left here would time out instead of running, and the
+    // update would sit still for the whole wait. Kerosene's worker fiber calls the same game functions from
+    // inside the update, so running it here is the tested place for it.
+    if crate::scriptthread::in_tick() {
+        return Some(f());
     }
-    queue.push_back(Box::new(move || {
-        let _ = tx.send(f());
-    }));
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut queue = QUEUE.try_lock().ok()?;
+        if !OPEN.load(Ordering::Acquire) || queue.len() >= MAX_QUEUED_JOBS {
+            return None;
+        }
+        queue.push_back(Box::new(move || {
+            let _ = tx.send(f());
+        }));
+        // The lock must be released before waiting: `on_tick` drains the queue with `try_lock`, so holding it
+        // across `recv_timeout` meant the job could never run and every call sat out its full five seconds.
+        // That was the leftover stall: `garage::items`/`inventory`, `wallet::refresh` and everything behind them
+        // took five seconds a call, which held each worker pass to 5–10 s and starved `multiplayer`'s sampler.
+    }
     rx.recv_timeout(Duration::from_secs(5)).ok()
 }
 

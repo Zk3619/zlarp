@@ -15,6 +15,8 @@ pub(crate) static ENABLED: AtomicBool = AtomicBool::new(true);
 struct Job {
     game: crate::locate::Game,
     entity: u64,
+    fixed_preset: bool,
+    fallback_applied: bool,
     attempt: usize,
     due: Instant,
 }
@@ -22,11 +24,16 @@ struct Job {
 static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 
 pub(crate) fn watch_spawn(game: &crate::locate::Game, entity: u64) {
+    watch_spawn_mode(game, entity, false);
+}
+
+pub(crate) fn watch_spawn_mode(game: &crate::locate::Game, entity: u64, fixed_preset: bool) {
     if !ENABLED.load(Ordering::Relaxed) || entity == 0 {
         return;
     }
     let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
-    if jobs.iter().any(|job| job.entity == entity) {
+    if let Some(job) = jobs.iter_mut().find(|job| job.entity == entity) {
+        job.fixed_preset |= fixed_preset;
         return;
     }
     if jobs.len() >= MAX_JOBS {
@@ -35,6 +42,8 @@ pub(crate) fn watch_spawn(game: &crate::locate::Game, entity: u64) {
     jobs.push(Job {
         game: *game,
         entity,
+        fixed_preset,
+        fallback_applied: false,
         attempt: 0,
         due: Instant::now(),
     });
@@ -76,9 +85,30 @@ pub(crate) fn tick() {
             break;
         }
         if crate::scriptthread::handle_of(job.game.base, job.entity) != [0, 0]
-            && crate::spawn::clear_slot(&job.game, job.entity, crate::spawn::TRACKER_SLOT) > 0
+            // Read the slot before removing anything (Kerosene's `look`): a vehicle that simply has no
+            // tracker is nothing to take off. Every removal is a game call made inside the game update,
+            // and the first look comes on the spawn's own tick, before the parts are set up — so this
+            // stays a plain read and the retry schedule below covers the late ones.
+            && crate::spawn::has_tracker(&job.game, job.entity)
         {
-            continue;
+            let removed =
+                crate::spawn::clear_slot(&job.game, job.entity, crate::spawn::TRACKER_SLOT);
+            if removed > 0 {
+                continue;
+            }
+            // A few builds ignore the remove-part call.  Ordinary spawns can
+            // then move to the first clean preset of the same model; a
+            // requested police/captured preset is intentionally preserved.
+            if !job.fixed_preset
+                && !job.fallback_applied
+                && let Some(model) = crate::spawn::vehicle_model_hash(job.entity)
+                && let Some(preset) = crate::spawn::tracker_free_preset(&job.game, model)
+            {
+                job.fallback_applied = true;
+                let _ = crate::spawn::apply_vehicle_preset(&job.game, job.entity, preset);
+                let _ = crate::spawn::clear_slot(&job.game, job.entity, crate::spawn::TRACKER_SLOT);
+                continue;
+            }
         }
         job.attempt += 1;
         if job.attempt >= RETRIES.len() {

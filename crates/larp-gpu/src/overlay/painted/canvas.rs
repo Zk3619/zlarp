@@ -20,13 +20,16 @@ pub(crate) struct Canvas {
     pub k: f32,
 }
 
-/// A text's face: Segoe UI, or Windows' own Bahnschrift, semibold and a little narrow (Segoe UI
-/// where Windows has not got it).
+/// A text's face: the same three Windows faces the F10 menu uses — Verdana for
+/// Latin words, Microsoft YaHei UI for Chinese, Bahnschrift semibold condensed
+/// for figures and headings (each falls back to Verdana where Windows lacks it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Face {
     #[default]
     Plain,
     Names,
+    /// The menu's Chinese face, so subtitles read like the rest of the program.
+    Chinese,
 }
 
 impl Face {
@@ -35,6 +38,7 @@ impl Face {
         match self {
             Face::Plain => "Verdana",
             Face::Names => "Bahnschrift SemiBold Condensed",
+            Face::Chinese => "Microsoft YaHei UI",
         }
     }
 }
@@ -151,7 +155,7 @@ impl Canvas {
 
 /// Whether this thread's GDI draws `face` in one of Bahnschrift's.
 fn narrow_here(face: Face) -> bool {
-    face != Face::Plain
+    face == Face::Names
         && GDI.with(|g| {
             g.borrow()
                 .as_ref()
@@ -171,16 +175,24 @@ fn tabular(weight: i32, wide: &[u16]) -> bool {
         && !wide.iter().any(|u| (0xD800..0xE000).contains(u))
 }
 
-/// Coverage of `text` in Verdana at `size` pixels, the face the panels use for words.
-/// `(width, height, row-major mask)`. `None` when GDI cannot draw it.
+/// Coverage of `text` at `size` pixels in the program's own face: Microsoft
+/// YaHei UI when the line carries Chinese (the F10 menu's Chinese face), else
+/// Verdana. `(width, height, row-major mask)`. `None` when GDI cannot draw it.
 pub(super) fn text_coverage(text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
     if text.is_empty() || !size.is_finite() || size < 1.0 {
         return None;
     }
+    // A line may mix Latin and Chinese; the menu commits to its Chinese face
+    // whenever the text has a full-width character, so subtitles do the same.
+    let face = if text.chars().any(|c| larp_core::i18n::char_width(c) == 2) {
+        Face::Chinese
+    } else {
+        Face::Plain
+    };
     GDI.with(|g| {
         let mut g = g.borrow_mut();
         let g = g.get_or_insert_with(Gdi::new);
-        g.choose(Face::Plain);
+        g.choose(face);
         let found = g.cached(size, 400, text)?;
         Some((found.0, found.1, found.2.clone()))
     })
@@ -372,9 +384,23 @@ impl Gdi {
         if self.dc.is_null() || self.bits.is_null() || text.is_empty() {
             return None;
         }
-        let times = self.times(size);
-        self.font(size.round() * times as f32, weight);
         let wide: Vec<u16> = text.encode_utf16().collect();
+        // Measure at the base size first: how many times the text is drawn before
+        // being averaged down has to be limited by the *width* as well as the
+        // height, or a long line is drawn wider than the DIB and the mask comes
+        // back silently clipped at `bw / times`.
+        self.font(size.round(), weight);
+        let mut base = windows_sys::Win32::Foundation::SIZE::default();
+        // SAFETY: our DC, the string and its length.
+        unsafe { GetTextExtentPoint32W(self.dc, wide.as_ptr(), wide.len() as i32, &mut base) };
+        let base_width = base.cx.max(1) as u32;
+        // Slack for hinting and the extra columns the mask adds.
+        let room = self.bw.saturating_sub(64).max(1);
+        let times = self
+            .times(size)
+            .min((room / base_width).max(1))
+            .clamp(1, 4);
+        self.font(size.round() * times as f32, weight);
         let mut sz = windows_sys::Win32::Foundation::SIZE::default();
         // SAFETY: our DC, its DIB's memory (bw x bh x 4 bytes), the string and its length.
         unsafe {
@@ -385,7 +411,8 @@ impl Gdi {
                 sz.cx = *total as i32;
             }
             // The picture's size once brought down (a little room right and under for what
-            // reaches past the text's own), and the large one that gives it.
+            // reaches past the text's own), and the large one that gives it. `times` was
+            // capped by the measured width, so this never truncates the text.
             let (w, h) = (
                 ((sz.cx.max(1) as u32).div_ceil(times) + 4).min(self.bw / times),
                 ((sz.cy.max(1) as u32).div_ceil(times) + 2).min(self.bh / times),

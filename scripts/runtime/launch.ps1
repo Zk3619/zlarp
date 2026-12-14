@@ -69,6 +69,9 @@ param(
     [ValidateSet('auto', 'mnk', 'xbox', 'playstation')][string]$InputProfile = 'auto',
     [ValidateRange(0, 1000)][int]$PipelineWaitMs = 0,
     [ValidateRange(0, 3600)][int]$StallSeconds,
+    # Explicitly inherit all LARP_* values from the launching shell; command-line
+    # switches below take precedence, while package-owned paths remain fixed.
+    [switch]$InheritLarpEnvironment,
     [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -114,17 +117,25 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
     throw "${ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
 }
 
-# Only these switches: none taken over from the shell this is started in.
+# Keep the default isolated so stale experiment variables cannot affect ordinary
+# runs. Opt-in inheritance supports the full LARP_* surface without adding one
+# launcher parameter for every runtime variable.
+$inheritedLarp = @{}
+if ($InheritLarpEnvironment) {
+    Get-ChildItem env:LARP_* | Where-Object Name -ne 'LARP_FRAME_RATE' |
+        ForEach-Object { $inheritedLarp[$_.Name] = $_.Value }
+}
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
+$inheritedLarp.GetEnumerator() | ForEach-Object { Set-Item "env:$($_.Key)" $_.Value }
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'
 $env:LARP_DATA_DIR = Join-Path $here 'data'
-# F10/settings.ini owns the cap; inherited overrides were cleared above.
+# F10/settings.ini owns the frame-rate cap, including in inheritance mode.
 $env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
 $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
 $env:LARP_SHADER_REPLACE = Join-Path $bin 'shader-replace'
-$env:LARP_DS_TRIGGERS = '1'
-$env:LARP_PROMPTS = 'auto'
-$env:LARP_TRAINER = '1'
+if (-not $env:LARP_DS_TRIGGERS) { $env:LARP_DS_TRIGGERS = '1' }
+if (-not $env:LARP_PROMPTS) { $env:LARP_PROMPTS = 'auto' }
+if (-not $env:LARP_TRAINER) { $env:LARP_TRAINER = '1' }
 if ($DescriptorEager) { $env:LARP_DESCRIPTOR_EAGER = '1' }
 if ($CeilingSkipBind) {
     # After clearing inherited LARP_*: picture-invalid ceiling for bind-tax bound (§10.6).
@@ -290,6 +301,8 @@ if ($ValidateOnly) {
         DescriptorEager = [bool]$DescriptorEager
         ReflexSleep = $env:LARP_REFLEX_SLEEP
         DriverBackgroundWork = $env:LARP_D3D12_BACKGROUND_WORK
+        DispatchProfile = $env:LARP_DISPATCH_PROFILE
+        InheritLarpEnvironment = [bool]$InheritLarpEnvironment
     }
     return
 }
@@ -307,6 +320,8 @@ if ($ValidateOnly) {
       "LARP_DESCRIPTOR_EAGER: $env:LARP_DESCRIPTOR_EAGER",
       "LARP_REFLEX_SLEEP: $env:LARP_REFLEX_SLEEP",
       "LARP_D3D12_BACKGROUND_WORK: $env:LARP_D3D12_BACKGROUND_WORK",
+      "LARP_DISPATCH_PROFILE: $env:LARP_DISPATCH_PROFILE",
+      "LARP_ENVIRONMENT_INHERITED: $([bool]$InheritLarpEnvironment)",
       "PipelineWait: $(if ($PipelineWaitMs -gt 0) { "$PipelineWaitMs ms (experimental; may skip draws)" } else { 'default (no experimental budget)' })"
     ) | Set-Content -LiteralPath "$log.settings.txt" -Encoding UTF8
 Set-Location -LiteralPath $here

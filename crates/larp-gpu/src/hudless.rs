@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT, D3D12_RESOURCE_DESC,
+    D3D12_RESOURCE_DESC,
     D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
     ID3D12Resource,
 };
@@ -285,8 +285,11 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<Arc<ID3D12Resourc
         let mut ours = desc;
         ours.Format = format;
         ours.Flags = D3D12_RESOURCE_FLAG_NONE;
-        // 64 KiB: Streamline may clone HUDLess with RT flags (SL #27 / 4 KiB).
-        ours.Alignment = u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+        // 0 is D3D12's default (a committed texture is placed at 64 KiB
+        // anyway). Streamline's cloneResource only accepts 0: a stated
+        // 65536 makes it log that the alignment is unsupported and override
+        // it to 0, so naming it bought nothing and warned on every enable.
+        ours.Alignment = 0;
         // Grow on demand up to HUDLESS_SLOTS — allocating all twelve full-res
         // copies up front burned hundreds of MiB and contended the heap.
         *slot = Some(HudlessTextures {
@@ -405,12 +408,15 @@ pub(crate) fn presented_for_xefg(shown: &ID3D12Resource) -> Option<Arc<ID3D12Res
             .store(shown_addr, Ordering::Relaxed);
     }
     let mut submitted = lock(&HUD_SUBMITTED);
-    let first = submitted
+    // Several submitted composites may target the same title buffer before
+    // it is presented. Its contents are from the last submission, so the
+    // matching HUDLess must also be the last one, not an older scene copy.
+    let latest = submitted
         .iter()
-        .position(|c| c.target == shown_addr)
+        .rposition(|c| c.target == shown_addr)
         .map(|i| submitted.remove(i));
     submitted.retain(|c| c.target != shown_addr);
-    if first.is_some() {
+    if latest.is_some() {
         HUD_COUNTS[HUD_TAGGED].fetch_add(1, Ordering::Relaxed);
     } else if wanted() {
         HUD_COUNTS[HUD_MISSING].fetch_add(1, Ordering::Relaxed);
@@ -434,7 +440,7 @@ pub(crate) fn presented_for_xefg(shown: &ID3D12Resource) -> Option<Arc<ID3D12Res
             "frame generation: hudless copies, last ten seconds"
         );
     }
-    first.map(|c| c.texture.clone())
+    latest.map(|c| c.texture)
 }
 
 #[cfg(test)]

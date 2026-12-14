@@ -10,6 +10,8 @@ pub(crate) const VEHICLE_TASK: u64 = 0xB160_382E_3F59_FF92;
 const CREATE_VEHICLE: u64 = 0xE964_9529_58DE_F7B3;
 
 static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static VEHICLE_TASK_LAUNCHED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 static BASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -90,6 +92,32 @@ fn resolve(handle: u32) -> u64 {
 
 pub fn vehicle(g: &Game, key: u64, pos: [f32; 3], heading: f32) -> Option<[u64; 2]> {
     create(g, move || key, pos, heading).map(|(h, _)| h)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleAttempt {
+    Unavailable,
+    StartedWithoutResult,
+    Completed([u64; 2]),
+}
+
+/// Unlike `vehicle`, preserves whether the game accepted a task that has not
+/// reported completion yet. Callers must not start a second creation path in
+/// that case: the original task may still create the vehicle later.
+pub fn vehicle_attempt(
+    g: &Game,
+    key: u64,
+    pos: [f32; 3],
+    heading: f32,
+) -> VehicleAttempt {
+    VEHICLE_TASK_LAUNCHED.store(false, std::sync::atomic::Ordering::Release);
+    match create(g, move || key, pos, heading) {
+        Some((h, _)) => VehicleAttempt::Completed(h),
+        None if VEHICLE_TASK_LAUNCHED.swap(false, std::sync::atomic::Ordering::AcqRel) => {
+            VehicleAttempt::StartedWithoutResult
+        }
+        None => VehicleAttempt::Unavailable,
+    }
 }
 
 pub fn probe() -> bool {
@@ -185,13 +213,35 @@ pub fn run_task(
 ) -> Option<([u64; 2], u64)> {
     let base = g.base;
     BASE.store(base, std::sync::atomic::Ordering::Relaxed);
-    let started = st::call_in(0, want, Duration::from_secs(5), move || {
+    let bounded_vehicle_task = ty == VEHICLE_TASK;
+    if bounded_vehicle_task {
+        // Treat a timed out enqueue as ambiguous too: the script tick may
+        // already have taken the callback even if its reply missed the wait.
+        VEHICLE_TASK_LAUNCHED.store(true, std::sync::atomic::Ordering::Release);
+    }
+    let started = st::call_in(
+        0,
+        want,
+        if bounded_vehicle_task { Duration::from_millis(250) } else { Duration::from_secs(5) },
+        move || {
         let token = token_for(ty);
         if token == 0 {
+            if bounded_vehicle_task {
+                VEHICLE_TASK_LAUNCHED.store(false, std::sync::atomic::Ordering::Release);
+            }
             return Err("no such task type in this script program");
         }
         let c = cells(token);
-        let task = native(id, &c).ok_or("command not bound")?[0];
+        let Some(command) = native(id, &c) else {
+            if bounded_vehicle_task {
+                VEHICLE_TASK_LAUNCHED.store(false, std::sync::atomic::Ordering::Release);
+            }
+            return Err("command not bound");
+        };
+        if bounded_vehicle_task {
+            VEHICLE_TASK_LAUNCHED.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let task = command[0];
         if read::<u64>(task).is_none() {
             return Err("the create command gave no task");
         }
@@ -215,8 +265,15 @@ pub fn run_task(
             return None;
         }
     };
-    for _ in 0..300 {
-        let done = st::call_in(thread, want, Duration::from_secs(5), move || {
+    let deadline = std::time::Instant::now()
+        + if bounded_vehicle_task { Duration::from_secs(8) } else { Duration::from_secs(1500) };
+    while std::time::Instant::now() < deadline {
+        let wait = if bounded_vehicle_task {
+            deadline.saturating_duration_since(std::time::Instant::now()).min(Duration::from_millis(250))
+        } else {
+            Duration::from_secs(5)
+        };
+        let done = st::call_in(thread, want, wait, move || {
             let at = resolve(holder[0] as u32);
             let q = crate::mem::read_bytes(at, 0x40)?;
             LAST.store(
@@ -249,8 +306,10 @@ pub fn run_task(
         }
     }
     let l = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    // A task that has not reported is left pinned, as Kerosene's `vspawn::finish` does: releasing one that is
+    // still running corrupted the heap in ViceHook's own tests. Only the path that sees status 5 unpins.
     log!(
-        "scriptspawn: {id:x} not done in time (task {:#x} status {})",
+        "scriptspawn: {id:x} not done in time (task {:#x} status {}), left pinned",
         l >> 8,
         l & 0xff
     );

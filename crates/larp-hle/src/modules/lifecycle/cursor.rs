@@ -2,6 +2,7 @@
 //! of relative camera input. The map draws its own cursor after releasing look.
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
@@ -13,6 +14,23 @@ const MENU: u8 = 2;
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<usize, Cursor>> = RefCell::new(HashMap::new());
+}
+
+/// Set while an optional zlarp panel owns the mouse. The OS cursor must stay
+/// visible so the user can point at rows, so [`Cursor::refresh`] reveals it
+/// instead of hiding it for camera look.
+static PANEL_POINTER: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_panel_pointer(on: bool) {
+    if PANEL_POINTER.swap(on, Ordering::Release) != on {
+        // Re-evaluate every tracked window on change so the arrow appears at
+        // once even with no mouse movement.
+        WINDOWS.with_borrow_mut(|windows| {
+            for (hwnd, cursor) in windows.iter_mut() {
+                cursor.refresh(&mut Window(*hwnd as HWND));
+            }
+        });
+    }
 }
 
 #[derive(Default)]
@@ -48,6 +66,15 @@ impl Cursor {
     }
 
     fn refresh(&mut self, host: &mut impl Host) {
+        // An optional panel wants a visible pointer: reveal and stop hiding.
+        if PANEL_POINTER.load(Ordering::Acquire) {
+            if self.timer {
+                host.stop_timer();
+                self.timer = false;
+            }
+            self.reveal(host);
+            return;
+        }
         let active = !self.inactive && self.suspended == 0 && host.focused();
         if active && !self.timer {
             self.timer = host.start_timer();

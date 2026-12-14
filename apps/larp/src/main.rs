@@ -15,6 +15,7 @@ mod hooks;
 mod host_name;
 mod hud_virtual;
 mod inspect;
+mod localization;
 mod mips;
 mod mods;
 #[cfg(windows)]
@@ -23,6 +24,7 @@ mod pieces;
 mod recommend;
 mod resolution;
 mod run;
+mod safe_mode;
 mod shader;
 mod sixm;
 mod sixm_draw;
@@ -30,6 +32,7 @@ mod subrender;
 mod timing;
 mod tintfix;
 mod translate;
+mod voice;
 mod weather;
 mod ziplogs;
 
@@ -148,6 +151,14 @@ enum Command {
         /// programs share, or to run as a smaller card.
         #[arg(long, value_name = "MB", value_parser = parse_budget_mb)]
         card_budget: Option<u64>,
+        /// Recover from a crash with mods and frame generation disabled.
+        /// Also enabled by `LARP_SAFE_MODE=1`.
+        #[arg(long)]
+        safe: bool,
+        /// `--safe` plus no upscaler or replacement shaders.
+        /// Also enabled by `LARP_SAFE_STRICT=1`.
+        #[arg(long)]
+        safe_strict: bool,
         /// Arguments for the title, after `--` (it reads the whole command
         /// line; a title that relaunches itself passes some).
         #[arg(last = true)]
@@ -186,7 +197,7 @@ enum Unimplemented {
     Zero,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Console {
     SeriesX,
     SeriesS,
@@ -259,6 +270,8 @@ fn main() -> Result<()> {
             console,
             stream_budget,
             card_budget,
+            safe,
+            safe_strict,
             title_args,
         } => {
             // The log's first lines: which larp this is and what it runs on.
@@ -271,6 +284,42 @@ fn main() -> Result<()> {
                 card_budget,
                 title_args.len(),
             ));
+            let cache_dir = larp_core::Config::load()?.cache_dir;
+            let marker = execute
+                .then(|| safe_mode::CrashMarker::new(&cache_dir, &exe))
+                .flatten();
+            let previous_crash = marker
+                .as_ref()
+                .is_some_and(safe_mode::CrashMarker::take_previous);
+            let (env_safe, env_strict) = safe_mode::from_env();
+            // A leftover marker also follows Task Manager / debugger stops.
+            // Report it, but only an explicit request may override settings.
+            let safe_requested = safe || safe_strict || env_safe || env_strict;
+            let strict_requested = safe_strict || env_strict;
+            if previous_crash && !safe_requested {
+                tracing::warn!(
+                    "the previous run did not exit cleanly; keeping configured settings (use --safe to request recovery mode)"
+                );
+            }
+            let (console, stream_budget, card_budget) = if safe_requested {
+                let mut plan = safe_mode::plan(
+                    safe_requested,
+                    strict_requested,
+                    &cache_dir,
+                    safe_mode::Given {
+                        console,
+                        stream_budget,
+                        card_budget,
+                    },
+                );
+                if previous_crash {
+                    plan = plan.from_previous_crash();
+                }
+                safe_mode::apply(&plan);
+                (plan.console, plan.stream_budget, plan.card_budget)
+            } else {
+                (console, stream_budget, card_budget)
+            };
             // Save the real executable path, then apply the mod alias before
             // querying the driver. Loading `nvapi64.dll` can pull in a
             // `winmm.dll` proxy beside larp.exe as its own dependency.
@@ -292,7 +341,10 @@ fn main() -> Result<()> {
                 advisor::check(read.and_then(|(mb, same_profile)| same_profile.then_some(mb)));
                 mods::load_all(host);
             }
-            run::run(
+            if let Some(marker) = &marker {
+                marker.arm_for_run();
+            }
+            let result = run::run(
                 &exe,
                 unimplemented,
                 strict,
@@ -301,7 +353,11 @@ fn main() -> Result<()> {
                 stream_budget,
                 card_budget,
                 &title_args,
-            )
+            );
+            if let Some(marker) = &marker {
+                marker.clear();
+            }
+            result
         }
         Command::Recommend { exe, apply } => {
             #[cfg(windows)]

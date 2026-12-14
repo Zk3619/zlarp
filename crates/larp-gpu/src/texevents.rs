@@ -936,6 +936,23 @@ impl Late {
     }
 }
 
+/// Finish a read and return its upload-byte reservation if a release made
+/// the bytes unusable while the read was in progress. A drain starts a new
+/// accounting epoch, so an old read cannot subtract bytes reserved later.
+fn settle_reading(late: &Late, to: Bytes, reserved: u64, by_drain: bool, epoch: u64) -> bool {
+    let mut state = late.state();
+    let kept = matches!(*state, Bytes::Reading);
+    if kept {
+        *state = to;
+    }
+    drop(state);
+    late.settled.notify_all();
+    if !kept && !by_drain {
+        with_queue(|q| q.unreserve(epoch, reserved));
+    }
+    kept
+}
+
 /// Reads and detiles `late`'s bytes unless that is done, being done by the
 /// other reader (a drain then waits for it) or of no use any more.
 /// `by_drain`: a drain reads what the texture thread has not reached; the
@@ -999,16 +1016,19 @@ fn read_late(late: &Late, by_drain: bool) {
     let memory = footprints.and_then(|f| {
         upload_then(
             f.total,
-            |q| by_drain || q.bytes == 0 || q.bytes + f.total <= BOUND,
+            |q| {
+                matches!(*late.state(), Bytes::Reading)
+                    && (by_drain || q.bytes == 0 || q.bytes + f.total <= BOUND)
+            },
             |q, cut| {
                 if !by_drain {
                     q.bytes += f.total;
                 }
-                cut
+                (cut, q.epoch)
             },
         )
     });
-    let (Some(f), Some((buffer, offset, at))) = (footprints, memory) else {
+    let (Some(f), Some(((buffer, offset, at), epoch))) = (footprints, memory) else {
         // No upload memory: the drain's turn, which goes without the copy.
         settle(if by_drain {
             Bytes::Read(None, 0)
@@ -1036,7 +1056,13 @@ fn read_late(late: &Late, by_drain: bool) {
         },
     );
     let counted = if by_drain { 0 } else { f.total };
-    if !settle(Bytes::Read(detiled.then_some((buffer, offset)), counted)) {
+    if !settle_reading(
+        late,
+        Bytes::Read(detiled.then_some((buffer, offset)), counted),
+        f.total,
+        by_drain,
+        epoch,
+    ) {
         // Released while it was read: the bytes may be anything.
         add(READ_RELEASED, 1);
         return;
@@ -1140,6 +1166,9 @@ struct Queue {
     unbind: Vec<(u64, Arc<Hosted>)>,
     /// Upload bytes waiting.
     bytes: u64,
+    /// Raised when a drain takes the queue and clears `bytes`. A read may
+    /// finish later; its reservation belongs only to the epoch that made it.
+    epoch: u64,
     arena: Option<Arena>,
     /// Uploads into title texture objects' host copies (the video planes),
     /// in event order, their bytes taken at the event ([`take_objects`]).
@@ -1188,6 +1217,20 @@ fn make_upload(want: Want) -> Option<Made> {
 }
 
 impl Queue {
+    /// Return a reservation only while it still belongs to the active batch.
+    fn unreserve(&mut self, epoch: u64, bytes: u64) {
+        if self.epoch == epoch {
+            self.bytes = self.bytes.saturating_sub(bytes);
+        }
+    }
+
+    /// A drain took the queued uploads, so prior reservations are no longer
+    /// part of the amount waiting for the next drain.
+    fn taken(&mut self) {
+        self.bytes = 0;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
     /// `len` bytes of upload memory on [`PLACEMENT`], cut from the arena, or
     /// what must be made first. `made`, memory made for an earlier `Want` of
     /// the same `len`: a buffer of its own is taken; an arena replaces the
@@ -4132,7 +4175,7 @@ pub(crate) fn take() -> Option<Drained> {
             if q.uploads.is_empty() && q.mirrors.is_empty() && q.unbind.is_empty() {
                 return Some(None);
             }
-            q.bytes = 0;
+            q.taken();
             Some(Some((
                 std::mem::take(&mut q.uploads),
                 std::mem::take(&mut q.mirrors),
@@ -4174,6 +4217,30 @@ pub(crate) fn take() -> Option<Drained> {
         uploads,
         mirrors,
     })
+}
+
+#[cfg(test)]
+mod upload_accounting_tests {
+    use super::Queue;
+
+    #[test]
+    fn a_late_release_does_not_subtract_uploads_from_a_newer_drain_epoch() {
+        let mut queue = Queue {
+            bytes: 16_384,
+            ..Queue::default()
+        };
+        let old_epoch = queue.epoch;
+
+        queue.taken();
+        queue.bytes = 4_096;
+        queue.unreserve(old_epoch, 16_384);
+        assert_eq!(queue.bytes, 4_096);
+
+        // A reservation released before another drain is returned exactly.
+        let current_epoch = queue.epoch;
+        queue.unreserve(current_epoch, 2_048);
+        assert_eq!(queue.bytes, 2_048);
+    }
 }
 
 /// The host state of the registry's textures after a drain.

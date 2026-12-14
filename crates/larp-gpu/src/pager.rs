@@ -540,6 +540,35 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The shortest time between two ERROR lines of refused commits.
+const COMMIT_REFUSAL_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// When the last line about a refused commit was said (`None` before the
+/// first), and how many refusals were passed over since.
+static COMMIT_REFUSALS: Mutex<(Option<std::time::Instant>, u64)> = Mutex::new((None, 0));
+
+/// Whether a refused commit is to be said now, and how many were passed over
+/// since the last line: the first of a run, then at most one a
+/// [`COMMIT_REFUSAL_EVERY`]. A host out of commit room refuses every hand-out
+/// of every frame, and a line for each is the log growing while the title
+/// starves (2,628 of them in 80 s of one run, with the arena's own room never
+/// short — the numbers in the line say which of the two ran out).
+fn say_commit_refusal() -> Option<u64> {
+    let now = std::time::Instant::now();
+    let mut said = COMMIT_REFUSALS.lock().unwrap_or_else(|e| e.into_inner());
+    match said.0 {
+        Some(at) if now.duration_since(at) < COMMIT_REFUSAL_EVERY => {
+            said.1 += 1;
+            None
+        }
+        _ => {
+            let passed = std::mem::replace(&mut said.1, 0);
+            said.0 = Some(now);
+            Some(passed)
+        }
+    }
+}
+
 impl State {
     fn new(base: usize, pages: u32) -> State {
         State {
@@ -621,12 +650,23 @@ impl State {
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
         add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
         if done.is_null() {
-            tracing::error!(
-                at = format_args!("{at:#x}"),
-                len = format_args!("{len:#x}"),
-                error = std::io::Error::last_os_error().to_string(),
-                "streamed memory: the host refused to commit pages of the arena; the hand-out is refused"
-            );
+            let error = std::io::Error::last_os_error();
+            if let Some(passed) = say_commit_refusal() {
+                tracing::error!(
+                    at = format_args!("{at:#x}"),
+                    len = format_args!("{len:#x}"),
+                    error = error.to_string(),
+                    "streamed memory: the host refused to commit pages of the arena; the hand-out is \
+                     refused, and {passed} more since the last line{}. The host is out of commit room, \
+                     which the RAM and the page file make together (a page file the drive has no room to \
+                     grow into makes this come early), and not out of the arena's; the title asks again, \
+                     so its streamed models and textures stay missing until it has room",
+                    crate::host::commit_fields(
+                        crate::host::private_bytes(),
+                        crate::host::system_commit()
+                    ),
+                );
+            }
             return false;
         }
         add(COMMITS, 1);

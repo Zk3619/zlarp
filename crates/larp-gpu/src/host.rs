@@ -7879,6 +7879,32 @@ pub(crate) fn settle_for_suspend() {
     settle_now(WHY_SYNC);
 }
 
+/// A title render-target reset can precede the next Host::present. Drain the
+/// worker as well as the host queues before releasing Streamline's old inputs.
+pub(crate) fn release_fg_for_frame_reset() {
+    let Some(host) = host_if_initialized() else {
+        return;
+    };
+    let mut presenter = host.presenter.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = presenter.as_mut() {
+        reap_window_calls(p, 0, 0);
+    }
+    if let Some(own) = crate::present_queue::get() {
+        own.idle();
+    }
+    settle_now(WHY_SYNC);
+    if let Err(e) = host.idle_for_fg() {
+        tracing::error!(error = %e, "Streamline: GPU drain failed before frame reset");
+        return;
+    }
+    if !crate::slfg::disable_now() {
+        tracing::error!("Streamline: could not release FG before the title frame reset");
+        return;
+    }
+    crate::dlssfg::release_for_swapchain_rebuild();
+    crate::hudless::release_pool();
+}
+
 /// For tests: marks the line as being landed (a settle then waits), or
 /// done and tells the waiters, as the thread that lands flights does. The
 /// line is the process's: a settle in another test running meanwhile waits
@@ -9497,7 +9523,9 @@ impl Host {
         }
         // SAFETY: our queue and the copy queue's fence, at a value whose
         // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
+        if let Err(e) = crate::dispatch_profile::wait(|| unsafe {
+            self.queues[queue].Wait(&self.copy_fence, value)
+        }) {
             fail(format_args!(
                 "a host queue could not be told to wait for the copy queue ({e})"
             ));
@@ -11479,9 +11507,9 @@ impl Host {
         }
         // SAFETY: our queue and the other queue's fence, at a value whose
         // signal is on that queue.
-        if let Err(e) =
-            unsafe { self.queues[queue].Wait(&self.fences[crate::queues::other(queue)], value) }
-        {
+        if let Err(e) = crate::dispatch_profile::wait(|| unsafe {
+            self.queues[queue].Wait(&self.fences[crate::queues::other(queue)], value)
+        }) {
             fail(format_args!(
                 "a host queue could not be told to wait for the other ({e})"
             ));
@@ -11625,7 +11653,9 @@ impl Host {
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(lists) };
+            crate::dispatch_profile::execute(lists.len(), || unsafe {
+                self.queues[queue].ExecuteCommandLists(lists)
+            });
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -11663,7 +11693,9 @@ impl Host {
         for &end in ends {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            crate::dispatch_profile::execute(end - start, || unsafe {
+                self.queues[queue].ExecuteCommandLists(&lists[start..end])
+            });
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
             start = end;
@@ -12640,7 +12672,7 @@ impl Host {
             if let Some(behind) =
                 crate::copyback::behind(self, runs, this_submission, &mut noted.moves)
             {
-                lists.push(Some(behind));
+                lists.push(Some(behind.list));
             }
         }
         crate::submitzones::to(crate::submitzones::Place::Flush);
@@ -16719,6 +16751,9 @@ pub(super) fn retire_presenter<T>(
 struct Presenter {
     // Empty while retrying XeFG destruction after releasing the proxy reference.
     swap_chain: Option<IDXGISwapChain3>,
+    /// FG request used to create this chain, even if proxy creation failed.
+    /// Comparing intent avoids retrying a failed proxy on every present.
+    sl_proxy_requested: bool,
     xefg: Option<std::sync::Arc<std::sync::Mutex<crate::xefg::Presentation>>>,
     width: u32,
     height: u32,
@@ -17366,8 +17401,9 @@ fn apply_window_call(p: &mut Presenter, value: WindowCallResult, frame: u64) {
                             "swap chain: ResizeBuffers OOM while enabling Streamline FG — turning FG off to avoid process crash"
                         );
                         crate::dlssfg::ask(0);
-                        crate::slfg::disable_now();
-                        FG_SWAP_REBUILD.store(false, Ordering::Release);
+                        // Keep ask(0)'s rebuild request. SetOptions Off alone
+                        // leaves the proxy chain and its copy/sync path alive.
+                        // The next safe boundary drains work and recreates native.
                         p.resize_oom_streak = 0;
                     }
                 } else {
@@ -17834,6 +17870,8 @@ impl Meter {
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::cardzones::frame();
+        #[cfg(feature = "diagnostics")]
+        crate::dispatch_profile::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -18810,43 +18848,72 @@ impl Host {
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         // FG on/off must remake the swap chain (proxy ↔ native). Do this before
         // the dead-window path so both share the same teardown.
+        // Reconcile both edges even if a toggle raced chain creation or its
+        // one-shot rebuild request. Record intent, not proxy success, so an
+        // unavailable/failed proxy does not cause an endless rebuild loop.
+        let want_sl_proxy = !crate::dlssfg::xefg_requested()
+            && (crate::dlssfg::streamline_requested_count() != 0 || crate::dlssfg::asked_dynamic());
+        if presenter
+            .as_ref()
+            .is_some_and(|p| p.sl_proxy_requested != want_sl_proxy)
+            || (crate::slfg::live() && !want_sl_proxy)
+        {
+            FG_SWAP_REBUILD.store(true, Ordering::Release);
+        }
+        if FG_SWAP_REBUILD.load(Ordering::Acquire) {
+            if let Some(p) = presenter.as_mut() {
+                // Apply completed display/Present results before consuming the
+                // request: a failed resize can itself turn FG Off and request it.
+                reap_window_calls(p, frame, 0);
+            }
+        }
         let fg_rebuild = FG_SWAP_REBUILD.swap(false, Ordering::AcqRel);
         if fg_rebuild {
             if let Some(p) = presenter.as_mut() {
                 // Finish any in-flight Present before destroying the chain.
-                while let Some(pending) = p.window_calls.pop_front() {
-                    let _ = pending.wait();
-                }
-                if let Some(own) = crate::present_queue::get() {
-                    own.idle();
-                }
-                // Drain GPU work that may still sample the proxy/native chain.
-                // Dropping the COM without this raced ahead submits (DEVICE_REMOVED
-                // 0x887A0005 on FG on/off).
-                settle_now(WHY_SYNC);
-                // SetOptions is not thread-safe. Run it only after all Present
-                // jobs and their GPU work have drained, while the Streamline
-                // proxy is still live; settings-thread shutdown used to race
-                // Present and release its input textures early.
-                crate::slfg::disable_now();
-                // Free before remake: FG colour/depth/MV copies + HUDLess pool
-                // were still alive across CreateSwapChain/ResizeBuffers and
-                // peaked 4K VRAM into LLVM OOM (exit 0xC0000409).
-                crate::dlssfg::release_for_swapchain_rebuild();
-                crate::hudless::release_pool();
-                crate::dlssnr::before_resize();
+                reap_window_calls(p, frame, 0);
+            }
+            if let Some(own) = crate::present_queue::get() {
+                own.idle();
+            }
+            // Drain GPU work that may still sample the proxy/native chain.
+            // Dropping the COM without this raced ahead submits (DEVICE_REMOVED
+            // 0x887A0005 on FG on/off).
+            settle_now(WHY_SYNC);
+            if let Err(e) = self.idle_for_fg() {
+                tracing::error!(error = %e, "Streamline: GPU drain failed before FG rebuild");
+                FG_SWAP_REBUILD.store(true, Ordering::Release);
+                return None;
+            }
+            // SetOptions is not thread-safe. Run it only after all Present
+            // jobs and their GPU work have drained, while the Streamline
+            // proxy is still live; settings-thread shutdown used to race
+            // Present and release its input textures early.
+            if !crate::slfg::disable_now() {
+                // Do not stack a new SDK instance on an unreleased one.
+                FG_SWAP_REBUILD.store(true, Ordering::Release);
+                return None;
+            }
+            // These are process-wide FG owners, so release them even when a
+            // failed/dead-window transition already retired the Presenter.
+            // Otherwise the next proxy can allocate alongside the old feature,
+            // picture sets, and captured inputs and exhaust memory at startup.
+            crate::dlssfg::release_for_swapchain_rebuild();
+            crate::hudless::release_pool();
+            crate::dlssnr::before_resize();
+            if let Some(p) = presenter.as_mut() {
                 disarm_sl_overlap(p, "fg_rebuild");
                 clear_back_buffers(p);
                 p.ahead.clear();
                 p.retiring_nr.clear();
                 p.swap_chain = None;
-                // Proxy COM is released; stop live() tagging. Plugin load/unload
-                // happens in presenter() only after this teardown (§18).
-                crate::slfg::swap_chain_dropped();
-                // Second settle so destroys finish before the new chain allocates.
-                settle_now(WHY_SYNC);
-                self.log_video_memory("after FG swap-chain free, before remake");
             }
+            // The proxy COM is gone (or the presenter had already retired);
+            // stop live() tagging before presenter() reloads the plugin.
+            crate::slfg::swap_chain_dropped();
+            // Second settle so destroys finish before the new chain allocates.
+            settle_now(WHY_SYNC);
+            self.log_video_memory("after FG swap-chain free, before remake");
         }
         // The window the swap chain was made for can be destroyed after it
         // (#1325: the title's first window went at frame 3 and another took
@@ -18897,6 +18964,19 @@ impl Host {
                 crate::dlssfg::before_resize();
                 crate::dlssnr::before_resize();
                 crate::slfg::resizing();
+                // A chain remade for a dead window kept what still named the
+                // old one: the pacer's presenting object (a COM reference to
+                // the retired chain and its picture sets, at the old size) and
+                // the HUDLess pool's captures of it. The first frames on the
+                // new chain were then generated from the old chain's pictures —
+                // a residual image, and a hitch until they were replaced. The
+                // FG-rebuild path above always released these; this one did
+                // not.
+                crate::dlssfg::release_for_swapchain_rebuild();
+                crate::hudless::release_pool();
+                if let Some(own) = crate::present_queue::get() {
+                    own.idle();
+                }
                 SHOWN_IN.store(0, Ordering::Release);
                 OUTPUT_SIZE.store(0, Ordering::Relaxed);
                 Some(())
@@ -18956,6 +19036,12 @@ impl Host {
             wanted_in_flight
         };
         reap_window_calls(p, frame, in_flight);
+        if FG_SWAP_REBUILD.load(Ordering::Acquire) {
+            // Reaping may have requested Off (e.g. resize OOM), or settings
+            // changed while waiting. Do not submit another frame on the old
+            // chain; the next present enters the full teardown above.
+            return None;
+        }
         let request = DISPLAY_REQUEST.load(Ordering::Acquire);
         let size_changed = (p.width, p.height, p.format) != (width, height, format);
         // Focus / exclusive counters bump the request word without changing the
@@ -19023,6 +19109,13 @@ impl Host {
                 }
                 p.retiring_nr.clear();
                 crate::slfg::resizing();
+                // The HUDLess captures are of the buffers about to be resized:
+                // kept, the pool handed the first frames at the new size a
+                // colour of the old one (they are filtered by size, so the
+                // stale slots only leaked the old buffers' memory and cost a
+                // rebuild). The FG-rebuild path released them; a plain resize
+                // did not.
+                crate::hudless::release_pool();
                 if let Some(xefg) = p.xefg.as_ref() {
                     let mut xefg = xefg.lock().unwrap_or_else(|e| e.into_inner());
                     if !xefg.before_resize_buffers() {
@@ -19105,7 +19198,7 @@ impl Host {
         crate::dlssnr::poll_config();
         let nr_wanted = !read_now && crate::dlssnr::active();
         let nr_inputs = if nr_wanted {
-            crate::dlssfg::submitted_inputs_for_nr(streamline)
+            crate::dlssfg::submitted_inputs_for_nr(streamline, reflex.frame())
         } else {
             None
         };
@@ -19645,6 +19738,20 @@ impl Host {
         }
     }
 
+    /// Present may enqueue SL waits after the last host Flight's fence. Append
+    /// fresh fences so draining Flights alone cannot release SDK inputs early.
+    /// Used only for teardown/reset, never for ordinary frames.
+    fn idle_for_fg(&self) -> windows::core::Result<()> {
+        let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        for queue in 0..self.queues.len() {
+            let value = self.signal(&mut submitted, queue)?;
+            // SAFETY: the submission lock serializes the shared event and fences.
+            unsafe { self.fences[queue].SetEventOnCompletion(value, self.event) }?;
+            wait_card(self.event, "Streamline FG teardown");
+        }
+        Ok(())
+    }
+
     fn presenter(
         &self,
         width: u32,
@@ -19693,6 +19800,18 @@ impl Host {
             copy.close();
             let queue = &self.queues[crate::queues::GRAPHICS];
             let requested_xefg = crate::dlssfg::xefg_requested();
+            let want_sl_proxy = !requested_xefg
+                && (crate::dlssfg::streamline_requested_count() != 0
+                    || crate::dlssfg::asked_dynamic());
+            // §18: the old chain and its GPU work are gone before this call.
+            // Off must also unhook DLSS-G; retaining the plugin across chains
+            // left its allocations/pacer alive and made re-On exceed VRAM.
+            let sl_plugin_ready = crate::slfg::set_dlssg_plugin_loaded(want_sl_proxy);
+            if !want_sl_proxy && !sl_plugin_ready {
+                return Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_FAIL,
+                ));
+            }
             let xefg_created = if requested_xefg {
                 crate::xefg::Presentation::create(
                     &factory,
@@ -19712,17 +19831,8 @@ impl Host {
                     Some(std::sync::Arc::new(std::sync::Mutex::new(presenter))),
                 )
             } else {
-                // §18: remake native vs proxy by whether FG is asked. Keep the
-                // DLSS-G *plugin* loaded for the whole run — unloading on Off
-                // while any GPU work remained caused device-removed; reloading
-                // on On hit Present ~600ms and left Off→On worse than first On.
-                // Manual hooking + no factory upgrade still yields a true native
-                // chain while FG is Off (no off-screen copy / queue sync).
-                let want_sl_proxy = crate::dlssfg::streamline_requested_count() != 0
-                    || crate::dlssfg::asked_dynamic();
-                // With Streamline's frame generation: through its factory proxy
-                // and on its queue proxy, so the swap chain is its proxy.
-                let proxied = if requested_xefg || !want_sl_proxy {
+                // Upgrade only after the plugin and its entry points are ready.
+                let proxied = if requested_xefg || !want_sl_proxy || !sl_plugin_ready {
                     None
                 } else {
                     crate::slfg::swap_chain_factory(&factory)
@@ -19837,6 +19947,7 @@ impl Host {
             self.log_video_memory("right after the swap chain is made");
             let mut presenter = Presenter {
                 swap_chain: Some(swap_chain),
+                sl_proxy_requested: want_sl_proxy,
                 xefg,
                 width,
                 height,

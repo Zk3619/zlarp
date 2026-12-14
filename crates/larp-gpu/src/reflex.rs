@@ -226,7 +226,12 @@ fn api() -> Option<&'static Api> {
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
     }
-    if ACTIVE.load(Relaxed) {
+    // Streamline Sleep/PCL calls are required even with Low Latency Off.
+    if ACTIVE.load(Relaxed)
+        || API
+            .get()
+            .is_some_and(|api| api.as_ref().is_ok_and(|a| a.streamline))
+    {
         API.get()?.as_ref().ok()
     } else {
         None
@@ -251,7 +256,7 @@ fn give(wanted: u8) {
 fn apply_sleep_mode(wanted: u8) -> bool {
     let on = wanted != Mode::Off as u8;
     // Off with NVAPI never loaded: nothing to tell the driver.
-    let api = if on {
+    let api = if on || crate::slfg::reflex_ready() {
         Some(API.get_or_init(load))
     } else {
         API.get()
@@ -423,6 +428,13 @@ fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The Reflex frame whose title work is currently being submitted.
+/// Queue submissions for one rendered frame share this identity; the
+/// corresponding Present carries it through `Present::frame`.
+pub(crate) fn submission_frame() -> Option<u64> {
+    submitting().current.map(|(frame, _)| frame)
+}
+
 /// Since the last line: sleeps, their microseconds and the longest; presents
 /// that carried a tick's number and those that carried their own; built
 /// frames the render thread did not begin and posted ones the submit thread
@@ -466,52 +478,35 @@ fn parse_sleep_override(value: &str) -> Option<bool> {
 
 /// Whether [`tick_begin`] invokes the driver's pre-tick sleep.
 ///
-/// - `LARP_REFLEX_SLEEP=0/1` forces off/on.
-/// - Unset: **off while Streamline FG is asked**, on otherwise.
-///
-/// play.log evidence (series-x, same scene): FG off → sleep ~18ms / ~30fps;
-/// FG 2x on → sleep ~55ms / ~15fps while title GPU work stays a few ms. Sleep
-/// trains on FG-inflated present times and halves native ticks. Markers + Low
-/// Latency stay either way (required by DLSS-G). Swap-chain latency is left to
-/// Streamline (§12.1); do not pair this with `SetMaximumFrameLatency` on the
-/// proxy.
+/// Streamline requires slReflexSleep on every tick, even with Low Latency Off
+/// (ProgrammingGuideReflex §4–5). Markers alone do not replace this call.
+/// The environment override and FG-off cooldown apply only to native NVAPI.
 fn sleep_enabled() -> bool {
+    if crate::slfg::reflex_ready() {
+        return true;
+    }
     static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
     let over = *OVERRIDE.get_or_init(|| {
         let raw = std::env::var("LARP_REFLEX_SLEEP").ok();
         let parsed = raw.as_deref().and_then(parse_sleep_override);
         if let Some(false) = parsed {
             tracing::info!(
-                "Reflex: pre-tick CPU sleep disabled (LARP_REFLEX_SLEEP=0); Streamline Reflex & PCL markers remain active for frame generation"
-            );
-        } else if parsed.is_none() {
-            tracing::info!(
-                "Reflex: pre-tick CPU sleep stays off while Streamline Reflex is active (set LARP_REFLEX_SLEEP=1 to force sleep)"
+                "Reflex: native NVAPI pre-tick CPU sleep disabled (LARP_REFLEX_SLEEP=0)"
             );
         }
         parsed
     });
     match over {
         Some(v) => v,
-        None => {
-            // Streamline Reflex path: never call slReflexSleep. play.log showed
-            // sleep ~20–55ms after FG Off (and with FG On) while title GPU was
-            // a few ms — sleep trains on proxy/FG Present times and pins native
-            // near half rate for seconds. Markers + Low Latency stay active.
-            if crate::slfg::reflex_ready() {
-                return false;
-            }
-            if crate::dlssfg::streamline_requested_count() != 0 || sleep_suppressed() {
-                return false;
-            }
-            true
-        }
+        None => !sleep_suppressed(),
     }
 }
 
-/// Env-forced sleep preference for Streamline buffer defaults (FG auto-skip is
-/// dynamic and must not shrink the flip queue at process start).
+/// Sleep preference for swap-chain buffer defaults.
 pub(crate) fn sleep_is_enabled() -> bool {
+    if crate::slfg::reflex_ready() {
+        return true;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         match std::env::var("LARP_REFLEX_SLEEP")

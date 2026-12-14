@@ -1182,17 +1182,33 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
         // A worker took it ([`claim`] saw it taken, and [`Queue::pop`] set
         // its maker under the same lock): it runs below normal, this thread
-        // does not, so it is raised for as long as it makes it.
+        // does not, so it is raised for as long as it makes it — to this
+        // thread's own priority, not merely to normal ([`escalate_maker`]).
+        let mine = waiting_priority();
         boost_maker(p);
+        escalate_maker(p, mine);
         let _waiter = DoneWaiter::enter();
         let (lock, done) = &DONE;
-        let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
         while p.made.get().is_none() {
-            held = done
-                .wait_timeout(held, Duration::from_secs(1))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+            // One [`RECHECK`] slice, the lock let go of before anything else
+            // is done: the maker is raised outside `DONE`'s lock, as in
+            // [`until_made`], so a worker finishing another pipeline is never
+            // made to wait for a priority call.
+            {
+                let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = done
+                    .wait_timeout(held, RECHECK)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            if p.made.get().is_none() {
+                // A worker that took it after this thread began to wait, or
+                // one that gave it up to another, is raised here: the maker
+                // is read again each time, never held from the first look.
+                // The wait is taken in [`RECHECK`] slices only for this.
+                boost_maker(p);
+                escalate_maker(p, mine);
+            }
             if started.elapsed() >= said {
                 said *= 2;
                 tracing::warn!(
@@ -1251,6 +1267,13 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
 /// A wait for a pipeline long enough to be seen as a hitch.
 const LONG_WAIT: Duration = Duration::from_millis(250);
 
+/// How long a thread waiting for a pipeline sleeps before it looks at the
+/// maker again: short enough that a worker that takes the pipeline after the
+/// wait began, or gives it up to another, is raised while it still matters
+/// ([`escalate_maker`]), long enough to cost nothing. Waiting threads are
+/// asleep between these, so it is one wakeup each.
+const RECHECK: Duration = Duration::from_millis(25);
+
 /// Whether a wait of `waited` is said in the log ([`wait_for`]): a long one
 /// once the title has its input (while it is held at its menu every draw
 /// waits for the pipelines being made, and the count across the top says so).
@@ -1286,6 +1309,8 @@ fn end_episode() {
             blocked_ms_total = format_args!("{:.3}", blocked_ms()),
             waits = e.waits,
             longest_s = format_args!("{:.1}", e.longest.as_secs_f64()),
+            worker_priority_boosts = BOOSTS.load(Ordering::Relaxed),
+            worker_priority_escalations = ESCALATIONS.load(Ordering::Relaxed),
             still_being_made = waiting(),
             "pipelines: title threads waited for pipelines being made"
         );
@@ -1548,19 +1573,22 @@ static KEPT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Waits until `p` is made or `left` has passed. At each wake the worker
-/// making it, once one has taken it, is raised to normal priority
-/// ([`boost_maker`]), outside `DONE`'s lock; `made` is looked at under the
-/// lock before each wait, and set before the lock is taken to notify, so no
-/// notification is missed. A pipeline still queued when the wait begins has
-/// no maker to raise, and the next wake may be its own completion: the
-/// worker that takes it raises itself then, the ask being made before
-/// ([`boost_on_pop`]).
+/// making it, once one has taken it, is raised to this thread's own priority
+/// ([`boost_maker`], [`escalate_maker`]), outside `DONE`'s lock; `made` is
+/// looked at under the lock before each wait, and set before the lock is
+/// taken to notify, so no notification is missed. A pipeline still queued
+/// when the wait begins has no maker to raise, and the next wake may be its
+/// own completion: the worker that takes it raises itself then, the ask being
+/// made before ([`boost_on_pop`]). The wait is taken in [`RECHECK`] slices so
+/// that a maker which changes under it is raised too.
 fn until_made(p: &Pending, left: Duration) {
     let started = Instant::now();
+    let mine = waiting_priority();
     let _waiter = DoneWaiter::enter();
     let (lock, done) = &DONE;
     loop {
         boost_maker(p);
+        escalate_maker(p, mine);
         let held = lock.lock().unwrap_or_else(|e| e.into_inner());
         if p.made.get().is_some() {
             break;
@@ -1570,7 +1598,7 @@ fn until_made(p: &Pending, left: Duration) {
             break;
         }
         let _ = done
-            .wait_timeout(held, rest)
+            .wait_timeout(held, rest.min(RECHECK))
             .unwrap_or_else(|e| e.into_inner());
     }
 }
@@ -2966,6 +2994,73 @@ fn boost_maker(p: &Pending) {
 /// Workers raised by a waiting thread ([`boost_maker`]), since the start.
 static BOOSTS: AtomicU64 = AtomicU64::new(0);
 
+/// This thread's own priority, as high as a worker making a pipeline it
+/// waits for is raised ([`escalate_maker`]): at least normal, at most
+/// highest. Time critical is not passed on: the title's threads run at
+/// highest at most (`LARP_OPT_RECORD_PRIORITY`), and one step above them
+/// would put a compiler ahead of the frame that needs it.
+fn waiting_priority() -> i32 {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL,
+    };
+    // SAFETY: a plain query on our own thread's pseudo handle.
+    let own = unsafe { GetThreadPriority(GetCurrentThread()) };
+    own.clamp(THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_HIGHEST)
+}
+
+/// Raises the worker making `p` to `prio`, the priority of the thread
+/// waiting for it ([`waiting_priority`]): above the normal [`boost_maker`]
+/// raises to, and it keeps raising as the maker changes under it.
+///
+/// Normal is not enough. The title's own threads run at highest with
+/// `LARP_OPT_RECORD_PRIORITY` on, so a normal worker competes for cores
+/// with every thread of a frame the title is building, and a heavy frame —
+/// a crash, a streamed-in street — leaves it with a fraction of one. In
+/// play one pipeline took **950 ms** to make that way, held on the
+/// title's render thread, while the 52 made by the waiting threads
+/// themselves in the same stretch took at most **71 ms** each: same blobs,
+/// same driver call, the only difference the thread's priority. That 950 ms
+/// was a frozen picture (`times between presents … longest 980.3`).
+///
+/// Marked as raised ([`BOOSTED`]) so the worker sets itself back after that
+/// pipeline ([`after_made`]), whichever of the two raised it. Its maker is
+/// looked at again under the worker's lock, so one that finished `p` or
+/// gave it up is left as it is.
+fn escalate_maker(p: &Pending, prio: i32) {
+    if prio <= windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL {
+        return;
+    }
+    let maker = || boost_target(p.maker.load(Ordering::SeqCst), p.made.get().is_some());
+    let Some(i) = maker() else { return };
+    let (Some(lock), Some(mark)) = (PRIORITY_LOCKS.get(i), BOOSTED.get(i)) else {
+        return;
+    };
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if maker() != Some(i) {
+        return;
+    }
+    let handle = *WORKER_HANDLES[i].lock().unwrap_or_else(|e| e.into_inner());
+    if handle == 0 {
+        return;
+    }
+    let handle = handle as windows_sys::Win32::Foundation::HANDLE;
+    // SAFETY: a live handle, used only under this worker's priority lock.
+    let raised = unsafe {
+        use windows_sys::Win32::System::Threading::{GetThreadPriority, SetThreadPriority};
+        GetThreadPriority(handle) < prio && SetThreadPriority(handle, prio) != 0
+    };
+    if raised {
+        // The worker clears this and sets itself back below normal after the
+        // pipeline it is making ([`after_made`]).
+        mark.store(BOOST_RAISED, Ordering::SeqCst);
+        ESCALATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Waits that raised the maker to their own priority ([`escalate_maker`]),
+/// since the start.
+static ESCALATIONS: AtomicU64 = AtomicU64::new(0);
+
 /// Gives up a pipeline's maker (`slot`, [`Pending::maker`]) when the worker
 /// whose id it holds (`id`, [`worker_id`]) is done with it, however
 /// [`Pending::make`] ends. Left to another worker that took it since: one
@@ -3122,7 +3217,7 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
 /// list and the blobs are on disk; the next start finds them all and its
 /// hold at the menu is short. `LARP_PRELOAD_FLUSH_S` (default 120): how long
 /// it waits at most for the blob writer before leaving.
-fn preload_done(made: u64) {
+pub fn preload_done(made: u64) {
     super::blobs::save_created();
     // The blobs are written by their own thread: until it has none left.
     let limit = Duration::from_secs(flush_limit_s(
@@ -3138,7 +3233,21 @@ fn preload_done(made: u64) {
         blobs_not_written = not_written,
         "pipelines: preload done, leaving"
     );
+    let hooks = std::mem::take(&mut *PRELOAD_DONE_HOOKS.lock().unwrap_or_else(|e| e.into_inner()));
+    for hook in hooks {
+        hook();
+    }
     std::process::exit(0);
+}
+
+static PRELOAD_DONE_HOOKS: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
+
+/// Registers host cleanup for successful preload completion only.
+pub fn on_preload_done(hook: Box<dyn FnOnce() + Send>) {
+    PRELOAD_DONE_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(hook);
 }
 
 const PRELOAD_FLUSH_S: u64 = 120;

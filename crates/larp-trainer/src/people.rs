@@ -55,18 +55,38 @@ pub const ONLINE_MODELS: [(&str, u64); 17] = [
     ("Two-headed gator", 0x16ce_7804_4eed_2b21),
 ];
 
-/// Top-level ped catalog folders, protagonists first.
+/// Top-level ped catalog folders, in Kerosene 0.12's order (`tools/gen_ped_categories.py` ORDER): protagonists and
+/// story first, then the NPC groups, the ambients, the places and trades, the missions and the animals last.
 pub(crate) fn catalog_category_rank(category: &str) -> usize {
     match category.split('/').next().unwrap_or("") {
         "Player & Protagonists" => 0,
         "Story Characters" => 1,
-        "Ambient Male" | "Ambient Female" => 2,
-        "Service & Workers" => 3,
+        "Celebrities & Cameos" => 2,
+        "Arcade Games" => 3,
         "Police & Law" => 4,
-        "Gangs" => 5,
-        "Mission & Other" => 6,
-        "Animals" => 7,
-        _ => 8,
+        "SWAT & Tactical" => 5,
+        "Military & Coast Guard" => 6,
+        "Security & Guards" => 7,
+        "Fire & Medical" => 8,
+        "Gangs" => 9,
+        "Criminals & Prisoners" => 10,
+        "Ambient Male" | "Ambient Female" => 11,
+        "Beach & Water" => 12,
+        "Sports & Fitness" => 13,
+        "Nightlife & Entertainment" => 14,
+        "Service & Workers" => 15,
+        "Shops & Retail" => 16,
+        "Food & Drink" => 17,
+        "Tattoo & Salons" => 18,
+        "Trades & Labor" => 19,
+        "Drivers & Transport" => 20,
+        "Story Missions" => 21,
+        "Random Events" => 22,
+        "Exploration & Secrets" => 23,
+        "Mission & Other" => 24,
+        "Mannequins" => 25,
+        "Animals" => 26,
+        _ => 27,
     }
 }
 
@@ -113,6 +133,7 @@ pub const GUARD_SIZES: [usize; 4] = [1, 2, 3, SQUAD];
 pub static GUARD_COUNT: AtomicUsize = AtomicUsize::new(3);
 
 static GUARDS: Mutex<(Vec<[u64; 2]>, u64)> = Mutex::new((Vec::new(), 0));
+static TRAINER_GUARDS: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 
 const WEAPONS: [u32; 8] = [
     0x6390_0E61,
@@ -203,10 +224,43 @@ fn is_story(g: &Game, key: u64) -> bool {
 }
 
 pub(crate) fn name_of(_g: &Game, key: u64) -> String {
+    name_of_key(key)
+}
+
+/// The trainer's name for a ped model, without a `Game` in hand (a page's rebuild has none).
+pub(crate) fn name_of_key(key: u64) -> String {
     models()
         .iter()
         .find(|m| m.0 == key && m.1 != "?")
         .map_or(format!("{key:016x}"), |m| m.1.clone())
+}
+
+/// Every ped model that is a character and not an animal, named as the trainer names it, with its category. This is the
+/// "Playable characters" count with the animals taken out — the Character Looks page is one row per entry, so the two
+/// agree. Protagonists first, then story characters, then the rest: the list is two thousand rows long, and the ones
+/// anyone wants to look like are the ones at the top.
+pub(crate) fn characters() -> &'static [(u64, String, &'static str)] {
+    static C: std::sync::OnceLock<Vec<(u64, String, &'static str)>> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let mut out: Vec<(u64, String, &'static str, u8)> = models()
+            .iter()
+            .filter_map(|(key, name)| {
+                let (category, display) = catalog_details(*key)?;
+                if name.as_str() == "?" || category.starts_with("Animals") {
+                    return None;
+                }
+                let rank = match category {
+                    "Player & Protagonists" => 0,
+                    "Story Characters" => 1,
+                    _ => 2,
+                };
+                let shown = if display.is_empty() { name.clone() } else { display.to_string() };
+                Some((*key, shown, category, rank))
+            })
+            .collect();
+        out.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.1.cmp(&b.1)));
+        out.into_iter().map(|(k, n, c, _)| (k, n, c)).collect()
+    })
 }
 
 pub(crate) fn adult(_g: &Game, key: u64) -> bool {
@@ -341,7 +395,7 @@ fn ped_model() -> Result<(u64, String), String> {
     }
 }
 
-fn valid_ped(key: u64) -> bool {
+pub(crate) fn valid_ped(key: u64) -> bool {
     crate::scriptthread::call(move || {
         [IS_MODEL_VALID, IS_MODEL_A_PED]
             .iter()
@@ -380,7 +434,9 @@ pub fn spawn_story(g: &Game, key: u64) -> Result<[u64; 2], String> {
     if !valid_ped(key) {
         return Err("not a valid person here".into());
     }
-    let (xy, heading) = spot(p, 0);
+    let (xy0, heading) = spot(p, 0);
+    let dir = [xy0[0] - p[0], xy0[1] - p[1]];
+    let xy = crate::spawn::clear_spawn_point(g, xy0, dir, 2.5);
     let z = crate::spawn::ground_z(g, xy[0], xy[1], p[2] + 3.0).map_or(p[2], |z| z + 1.0);
     let (ped, _) = create(g, key, [xy[0], xy[1], z], heading, |_, _| {})
         .ok_or_else(|| tr("could not make her here").to_string())?;
@@ -428,6 +484,8 @@ pub(crate) fn create(
             setup(ped, me);
         },
     );
+    crate::world_controls::remember(ped);
+    crate::addons::entity_spawned(0, model, ped);
     Some((ped, thread))
 }
 
@@ -449,7 +507,9 @@ pub fn spawn(g: &Game) -> String {
     }
     let made = (0..n)
         .filter(|&i| {
-            let (xy, heading) = spot(p, i);
+            let (xy0, heading) = spot(p, i);
+            let dir = [xy0[0] - p[0], xy0[1] - p[1]];
+            let xy = crate::spawn::clear_spawn_point(g, xy0, dir, 2.5);
             let z = crate::spawn::ground_z(g, xy[0], xy[1], p[2] + 3.0).map_or(p[2], |z| z + 1.0);
             let setup = |ped: [u64; 2], _| {
                 native(TASK_STAND_STILL, &[ped[0], ped[1], 0xffff_ffff]);
@@ -1529,6 +1589,10 @@ fn passenger_index(ped: [u64; 2], thread: u64, i: usize) {
 }
 
 pub fn tick() {
+    if let Some(g) = crate::host_game() {
+        crate::bodyguards::tick(&g);
+    }
+
     let Ok(mut ride) = RIDE.try_lock() else {
         return;
     };
@@ -1537,10 +1601,17 @@ pub fn tick() {
         return;
     }
     let Ok(gs) = GUARDS.try_lock() else { return };
-    let guards = gs.0.clone();
+    let all_guards = gs.0.clone();
+    let had_guards = !all_guards.is_empty();
     drop(gs);
+    let guards: Vec<_> = all_guards
+        .into_iter()
+        .filter(|p| !crate::bodyguards::owns(*p))
+        .collect();
     if guards.is_empty() {
-        combat_end();
+        if !had_guards {
+            combat_end();
+        }
         *ride = Ride {
             game: None,
             next: None,
@@ -1758,7 +1829,7 @@ fn escort(g: &Game, guards: &[[u64; 2]], cars: &mut Vec<Claim>) {
     }
 }
 
-fn nearest_person(g: &Game) -> Option<(u64, [u64; 2])> {
+pub(crate) fn nearest_person(g: &Game) -> Option<(u64, [u64; 2])> {
     let me = crate::game::player_ped(g).ok()?;
     let at = crate::game::world_position(me)?;
     let mut near: Vec<(f32, u64)> = peds_near(g, me, at, 10.0)
@@ -1793,6 +1864,7 @@ fn nearest_person(g: &Game) -> Option<(u64, [u64; 2])> {
 }
 
 pub fn spawn_copy(g: &Game, model: u64, outfit: u32) -> String {
+    *LAST.lock().unwrap() = None;
     let Ok(me) = crate::game::player_ped(g) else {
         return "no player".into();
     };
@@ -1818,7 +1890,9 @@ pub fn spawn_copy(g: &Game, model: u64, outfit: u32) -> String {
         return format!("{name} is not a valid person here");
     }
     let fw = read::<[f32; 2]>(me + 0x50).unwrap_or([0.0, 1.0]);
-    let (x, y) = (p[0] + fw[0] * 3.0, p[1] + fw[1] * 3.0);
+    let clear =
+        crate::spawn::clear_spawn_point(g, [p[0] + fw[0] * 3.0, p[1] + fw[1] * 3.0], fw, 2.5);
+    let (x, y) = (clear[0], clear[1]);
     let z = crate::spawn::ground_z(g, x, y, p[2] + 3.0).map_or(p[2], |z| z + 1.0);
     let heading = (p[1] - y).atan2(p[0] - x).to_degrees() - 90.0;
     let setup = |ped: [u64; 2], _| {
@@ -1839,15 +1913,26 @@ pub fn spawn_copy(g: &Game, model: u64, outfit: u32) -> String {
     }
 }
 
+pub(crate) fn last_spawned() -> Option<[u64; 2]> {
+    *LAST.lock().unwrap()
+}
+
 pub fn copy_nearest(g: &Game) -> String {
     let Some((model, h)) = nearest_person(g) else {
         return "nobody within 10 m".into();
     };
-    spawn_copy(g, model, crate::outfit::equipped(h))
+    let look = crate::appearance::capture(*g, model, h);
+    let result = spawn_copy(g, model, look.outfit);
+    if let Some(ped) = last_spawned() {
+        crate::appearance::restore(*g, ped, &look);
+    }
+    result
 }
 
 pub const SAVED_COUNT: usize = 20;
 static SAVED: Mutex<[Option<(u64, u32)>; SAVED_COUNT]> = Mutex::new([None; SAVED_COUNT]);
+static SAVED_KITS: Mutex<[Option<Vec<(u32, u32)>>; SAVED_COUNT]> =
+    Mutex::new([const { None }; SAVED_COUNT]);
 
 pub fn saved_to_settings() -> String {
     SAVED
@@ -1855,23 +1940,56 @@ pub fn saved_to_settings() -> String {
         .unwrap()
         .iter()
         .enumerate()
-        .filter_map(|(k, s)| s.map(|(m, o)| format!("person{}={m:x},{o:x}\n", k + 1)))
+        .filter_map(|(k, s)| {
+            s.map(|(m, o)| {
+                let kits = SAVED_KITS.lock().unwrap();
+                let suffix = kits[k].as_ref().map_or(String::new(), |list| {
+                    let body = list
+                        .iter()
+                        .map(|(kit, var)| format!("{kit:x}:{var:x}"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(";kits={body}")
+                });
+                format!("person{}={m:x},{o:x}{suffix}\n", k + 1)
+            })
+        })
         .collect()
 }
 
 pub fn saved_from_settings(get: &dyn Fn(&str) -> Option<String>) {
     let mut s = SAVED.lock().unwrap();
+    let mut kits = SAVED_KITS.lock().unwrap();
     for (k, slot) in s.iter_mut().enumerate() {
-        *slot = get(&format!("person{}", k + 1)).and_then(|v| parse_saved(&v));
+        let value = get(&format!("person{}", k + 1));
+        *slot = value.as_deref().and_then(parse_saved);
+        kits[k] = value.as_deref().and_then(parse_saved_kits);
     }
 }
 
 fn parse_saved(v: &str) -> Option<(u64, u32)> {
     let (m, o) = v.split_once(',')?;
+    let o = o.split(';').next()?;
     Some((
         u64::from_str_radix(m.trim(), 16).ok().filter(|&m| m != 0)?,
         u32::from_str_radix(o.trim(), 16).ok()?,
     ))
+}
+
+fn parse_saved_kits(v: &str) -> Option<Vec<(u32, u32)>> {
+    let body = v.split_once(";kits=")?.1;
+    let list = body
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|part| {
+            let (kit, var) = part.split_once(':')?;
+            Some((
+                u32::from_str_radix(kit.trim(), 16).ok()?,
+                u32::from_str_radix(var.trim(), 16).ok()?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!list.is_empty()).then_some(list)
 }
 
 pub fn saved_label(k: usize) -> String {
@@ -1891,14 +2009,24 @@ pub fn saved_label(k: usize) -> String {
 
 pub fn saved_activate(g: &Game, k: usize, over: bool) -> String {
     let saved = SAVED.lock().unwrap().get(k).copied().flatten();
+    let kits = SAVED_KITS.lock().unwrap().get(k).cloned().flatten();
     match saved {
-        Some((m, o)) if !over => spawn_copy(g, m, o),
+        Some((m, o)) if !over => {
+            let result = spawn_copy(g, m, o);
+            if let Some(kits) = kits.as_deref().filter(|v| !v.is_empty())
+                && let Some(ped) = *LAST.lock().unwrap()
+            {
+                let _ = crate::outfit::restore_kits(g, ped, kits);
+            }
+            result
+        }
         _ => {
             let Some((m, h)) = nearest_person(g) else {
                 return "nobody within 10 m to save".into();
             };
             let o = crate::outfit::equipped(h);
             SAVED.lock().unwrap()[k] = Some((m, o));
+            SAVED_KITS.lock().unwrap()[k] = Some(crate::outfit::saved_kits(g, h));
             format!("saved {} in slot {}", name_of(g, m), k + 1)
         }
     }
@@ -1926,7 +2054,8 @@ mod tests {
             catalog.len()
         );
         assert_eq!(catalog[0].0, "Player & Protagonists");
-        assert_eq!(catalog[0].1.len(), 6);
+        // 0.12.0: the two player models; the other four protagonist models moved to Story Characters.
+        assert_eq!(catalog[0].1.len(), 2);
         assert_eq!(catalog[1].0, "Story Characters");
         assert!(catalog[1].1.len() > 100);
         let total: usize = catalog.iter().map(|(_, models)| models.len()).sum();
@@ -1963,4 +2092,43 @@ mod tests {
             0
         );
     }
+}
+
+pub(crate) fn register_guard(p: [u64; 2]) {
+    {
+        let mut native = TRAINER_GUARDS.lock().unwrap();
+        if !native.contains(&p) {
+            native.push(p);
+        }
+    }
+    let mut guards = GUARDS.lock().unwrap();
+    if !guards.0.contains(&p) {
+        guards.0.push(p);
+    }
+}
+pub(crate) fn replace_guards(p: Vec<[u64; 2]>) {
+    let old = {
+        let mut native = TRAINER_GUARDS.lock().unwrap();
+        std::mem::replace(&mut *native, p.clone())
+    };
+    let mut guards = GUARDS.lock().unwrap();
+    guards.0.retain(|g| !old.contains(g));
+    for guard in p {
+        if !guards.0.contains(&guard) {
+            guards.0.push(guard);
+        }
+    }
+}
+pub(crate) fn nearby_handles(g: &Game, p: [f32; 3], r: f32, n: usize) -> Vec<(u64, [u64; 2])> {
+    let mut ps = peds_near(g, crate::game::player_ped(g).unwrap_or(0), p, r);
+    ps.sort_by(|a, b| {
+        let d = |e| {
+            crate::game::world_position(e).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1]))
+        };
+        d(*a).total_cmp(&d(*b))
+    });
+    ps.into_iter()
+        .take(n)
+        .map(|e| (e, crate::scriptthread::handle_of(g.base, e)))
+        .collect()
 }

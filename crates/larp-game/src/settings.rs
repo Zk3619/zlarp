@@ -25,6 +25,70 @@ pub enum Kind {
     F32,
 }
 
+/// One of DLSS's features whose model can be chosen before the layer starts.
+///
+/// NGX and Streamline each fix a feature's model when they initialise, so a
+/// change reaches the picture at the next start, and the choice is kept as the
+/// text of its row (`auto`, `J`, `d` …) in the settings file, where the layer's
+/// own menu reads the same key and the environment goes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Model {
+    /// Super Resolution, `LARP_DLSS_PRESET` (`larp_gpu::dlss`).
+    SuperResolution,
+    /// Frame generation, `LARP_FG_PRESET` (`larp_gpu::dlssfg`).
+    FrameGeneration,
+    /// Ray Reconstruction, `LARP_DLSS_RR_PRESET` (`larp_gpu::dlss`).
+    RayReconstruction,
+}
+
+/// One of the subtitle layout options handled by `larp_gpu::overlay`.
+/// Grouping them behind one `Target` keeps the settings parser and menu
+/// plumbing small while each key still has its own choices and i18n text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtitleLayoutField {
+    SpeakerPasserby,
+    SpeakerPolice,
+    SpeakerSwat,
+    SpeakerAir,
+    SpeakerRadio,
+    SpeakerMusic,
+    TopZone,
+    TopFilter,
+    TopMargin,
+    BottomMargin,
+    TopHeight,
+    BottomHeight,
+    LyricsSide,
+    LyricsStyle,
+    LyricsAlign,
+    LyricsFixedZone,
+    Karaoke,
+}
+
+impl SubtitleLayoutField {
+    /// The value written for a fresh settings file.
+    pub const fn layer_default(self) -> &'static str {
+        use SubtitleLayoutField::*;
+        match self {
+            SpeakerPasserby
+            | SpeakerPolice
+            | SpeakerSwat
+            | SpeakerAir
+            | SpeakerRadio
+            | SpeakerMusic => "on",
+            TopZone => "off",
+            TopFilter => "police",
+            TopMargin | BottomMargin => "4%",
+            TopHeight | BottomHeight => "18%",
+            LyricsSide => "off",
+            LyricsStyle => "scroll",
+            LyricsAlign => "center",
+            LyricsFixedZone => "bottom",
+            Karaoke => "on",
+        }
+    }
+}
+
 /// What an option sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -45,8 +109,12 @@ pub enum Target {
     /// 2 on with boost.
     Reflex,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
-    /// title's own, 1 DLSS, 2 FSR.
+    /// title's own, 1 DLSS, 2 FSR, 3 DittoSR.
     Upscaler,
+    /// DLSS Ray Reconstruction on top of DLSS Super Resolution
+    /// (`larp_gpu::dlss`): 0 off, 1 on. DLSS's denoiser, not an upscaler of
+    /// its own: it applies only while `upscaler` is DLSS.
+    DlssRr,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
@@ -80,6 +148,11 @@ pub enum Target {
     /// DLSS 5 Neural Rendering (`larp_gpu::dlssnr`) live knobs (#3157).
     DlssNr,
     DlssNrPreset,
+    /// The model one of DLSS's features uses, chosen before the layer starts
+    /// ([`Model`]). Each runtime fixes its model when it initialises, so this
+    /// is written to the settings file and read at the next start
+    /// (`apps/larp` `menu_choices`), the same key the layer's own menu uses.
+    DlssModel(Model),
     /// Legacy "edit layer" selector; look menu uses per-layer rows instead.
     DlssNrLayer,
     /// Layer 1 appearance (also legacy keys without `_l1_`).
@@ -103,6 +176,12 @@ pub enum Target {
     DlssNrDepth,
     DlssNrMvec,
     DlssNrSplit,
+    /// Where each NR pass sits in the frame: 0 after the upscaler, before the
+    /// HUD is composed (`after_sr`, the default); 1 just before Frame
+    /// Generation, with the HUD in the picture (`before_fg`).
+    DlssNrPlace,
+    /// Per-pass placement: `0` = layer 1, `1` = layer 2, `2` = layer 3.
+    DlssNrPassPlace(u8),
     /// Skip only the startup intro, selected before Bink imports are bound.
     SkipIntro,
     /// Keep the host window above other windows outside DXGI exclusive mode.
@@ -112,6 +191,20 @@ pub enum Target {
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
+    /// Translation pack for game subtitles (LocalizationPlus): 0 = zh-Hans,
+    /// 1 = zh-Hant, 2 = the untranslated original. Read at startup before the
+    /// capture thread is created; `auto` follows the layer's language.
+    SubtitleLanguage,
+    /// Whether game subtitles show the untranslated original above the
+    /// translation (`larp_gpu::overlay`): 0 off, 1 on.
+    SubtitleBilingual,
+    /// Whether game subtitles are drawn on a dark plate
+    /// (`larp_gpu::overlay`): 0 off, 1 on.
+    SubtitleBackground,
+    /// That plate's opacity as a fraction, 0 to 1.
+    SubtitleBackdrop,
+    /// Speaker labels, the second band, band geometry and lyric presentation.
+    SubtitleLayout(SubtitleLayoutField),
     /// Number of title recording workers, including its five built-in workers.
     RecordingWorkers,
     /// A size, two u32 fields of the title's settings block: the width at
@@ -144,6 +237,7 @@ impl Target {
             Target::RecordingWorkers => Some("auto"),
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
+            Target::DlssRr => Some("off"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
@@ -158,11 +252,17 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
+            Target::SubtitleLanguage => Some("auto"),
+            Target::SubtitleBilingual => Some("off"),
+            Target::SubtitleBackground => Some("on"),
+            Target::SubtitleBackdrop => Some("85%"),
+            Target::SubtitleLayout(field) => Some(field.layer_default()),
             Target::FirstPerson => Some("off"),
             Target::Fov(_) => None,
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::DlssNr => Some("off"),
             Target::DlssNrPreset => Some("B (fast)"),
+            Target::DlssModel(_) => Some("auto"),
             Target::DlssNrLayer => Some("1"),
             Target::DlssNrStyle | Target::DlssNrPassStyle(_) => Some("natural"),
             Target::DlssNrIntensity | Target::DlssNrPassIntensity(_) => Some("1.0"),
@@ -177,6 +277,7 @@ impl Target {
             Target::DlssNrDepth => Some("engine"),
             Target::DlssNrMvec => Some("engine"),
             Target::DlssNrSplit => Some("off"),
+            Target::DlssNrPlace | Target::DlssNrPassPlace(_) => Some("after_sr"),
             Target::SkipIntro | Target::WindowTopmost => Some("off"),
             Target::BlockIme => Some("on"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
@@ -192,6 +293,7 @@ impl Target {
             | Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::DlssRr
             | Target::Sharpening
             | Target::HudPlacement
             | Target::HudScale
@@ -210,6 +312,7 @@ impl Target {
             | Target::LensFlares
             | Target::DlssNr
             | Target::DlssNrPreset
+            | Target::DlssModel(_)
             | Target::DlssNrLayer
             | Target::DlssNrStyle
             | Target::DlssNrIntensity
@@ -230,10 +333,17 @@ impl Target {
             | Target::DlssNrDepth
             | Target::DlssNrMvec
             | Target::DlssNrSplit
+            | Target::DlssNrPlace
+            | Target::DlssNrPassPlace(_)
             | Target::SkipIntro
             | Target::WindowTopmost
             | Target::BlockIme
             | Target::Language
+            | Target::SubtitleLanguage
+            | Target::SubtitleBilingual
+            | Target::SubtitleBackground
+            | Target::SubtitleBackdrop
+            | Target::SubtitleLayout(_)
             | Target::RecordingWorkers
             | Target::CrowdDensity
             | Target::TrafficDensity => false,
@@ -293,6 +403,9 @@ pub enum Page {
     /// Fields whose effect was read in the title's code, and the layer's
     /// own option.
     Picture,
+    /// Subtitles: language, speakers, the two bands and the lyric list.
+    /// Sits right after the display page in the menu.
+    Subtitle,
     /// CPU, scheduling and startup performance options.
     Performance,
     /// Fields the title reads whose effect on this host is not known.
@@ -484,6 +597,245 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_LANGUAGE"),
     },
     Setting {
+        key: "game_subtitles",
+        page: Page::Subtitle,
+        label: "Game subtitles",
+        about: "Show translated subtitles for radio, NPC speech, music lyrics and police scanner (LocalizationPlus). Requires the subtitle data pack installed beside the trainer's saved data. On by default; takes effect on next start.",
+        target: Target::StartupEnv {
+            env: "LARP_SUBTITLES",
+            default_on: true,
+        },
+        choices: SWITCH,
+        when: When::Start("the audio capture thread starts before the title"),
+        env: Some("LARP_SUBTITLES"),
+    },
+    Setting {
+        key: "game_subtitle_language",
+        page: Page::Subtitle,
+        label: "Subtitle language",
+        about: "Translation pack for game subtitles: Simplified Chinese, Traditional Chinese, or the untranslated original. `auto` follows the menu language, so a Chinese game shows Chinese subtitles. Takes effect on next start. LARP_SUBTITLE_LANGUAGE overrides this.",
+        target: Target::SubtitleLanguage,
+        choices: &[
+            c("auto", 0.0),
+            c("zh-Hans", 1.0),
+            c("zh-Hant", 2.0),
+            c("original", 3.0),
+        ],
+        when: When::Start("the subtitle engine opens its translation pack before the title"),
+        env: Some("LARP_SUBTITLE_LANGUAGE"),
+    },
+    Setting {
+        key: "game_subtitle_bilingual",
+        page: Page::Subtitle,
+        label: "Bilingual subtitles",
+        about: "Show the untranslated line below the translation. Off by default: one language, the subtitle language above. Takes effect immediately.",
+        target: Target::SubtitleBilingual,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_BILINGUAL"),
+    },
+    Setting {
+        key: "game_subtitle_background",
+        page: Page::Subtitle,
+        label: "Subtitle background",
+        about: "Draw a dark plate behind game subtitles. On by default. Turn off to show the text alone. Takes effect immediately.",
+        target: Target::SubtitleBackground,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_BACKGROUND"),
+    },
+    Setting {
+        key: "game_subtitle_backdrop",
+        page: Page::Subtitle,
+        label: "Subtitle background opacity",
+        about: "How opaque that plate is. 85% by default. Takes effect immediately; no effect with the background off.",
+        target: Target::SubtitleBackdrop,
+        choices: &[
+            c("25%", 0.25),
+            c("50%", 0.50),
+            c("70%", 0.70),
+            c("85%", 0.85),
+            c("100%", 1.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_BACKDROP"),
+    },
+    Setting {
+        key: "game_subtitle_speaker_passerby",
+        page: Page::Subtitle,
+        label: "Passer-by labels",
+        about: "Prefix street dialogue with a random 'Passer-by A:' label in Veyra's label colours. On by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::SpeakerPasserby),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_SPEAKER_PASSERBY"),
+    },
+    Setting {
+        key: "game_subtitle_speaker_police",
+        page: Page::Subtitle,
+        label: "Police labels",
+        about: "Prefix police dispatch and officer lines with their role, in Veyra's role colour. On by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::SpeakerPolice),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_SPEAKER_POLICE"),
+    },
+    Setting {
+        key: "game_subtitle_speaker_swat",
+        page: Page::Subtitle,
+        label: "SWAT labels",
+        about: "Prefix tactical-unit lines with a 'SWAT' label. On by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::SpeakerSwat),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_SPEAKER_SWAT"),
+    },
+    Setting {
+        key: "game_subtitle_speaker_air",
+        page: Page::Subtitle,
+        label: "Air unit labels",
+        about: "Prefix air support and air dispatch lines with their role. On by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::SpeakerAir),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_SPEAKER_AIR"),
+    },
+    Setting {
+        key: "game_subtitle_speaker_radio",
+        page: Page::Subtitle,
+        label: "Radio labels",
+        about: "Prefix radio and podcast lines with 'Radio:', in Veyra's pink. On by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::SpeakerRadio),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_SPEAKER_RADIO"),
+    },
+    Setting {
+        key: "game_subtitle_speaker_music",
+        page: Page::Subtitle,
+        label: "Music labels",
+        about: "Prefix song lyrics with 'Music:'. On by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::SpeakerMusic),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_SPEAKER_MUSIC"),
+    },
+    Setting {
+        key: "game_subtitle_top_zone",
+        page: Page::Subtitle,
+        label: "Upper subtitle area",
+        about: "Draw a second subtitle band at the top of the screen. Off by default; the centre stays clear. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::TopZone),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_TOP_ZONE"),
+    },
+    Setting {
+        key: "game_subtitle_top_filter",
+        page: Page::Subtitle,
+        label: "Upper area filter",
+        about: "What the upper band shows: police traffic only, or every cue. Police by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::TopFilter),
+        choices: &[c("police", 0.0), c("all", 1.0)],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_TOP_FILTER"),
+    },
+    Setting {
+        key: "game_subtitle_top_margin",
+        page: Page::Subtitle,
+        label: "Upper area edge gap",
+        about: "Distance from the top edge to the upper band, as a share of screen height. 4% by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::TopMargin),
+        choices: &[c("0%", 0.0), c("2%", 0.02), c("4%", 0.04), c("6%", 0.06), c("8%", 0.08)],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_TOP_MARGIN"),
+    },
+    Setting {
+        key: "game_subtitle_bottom_margin",
+        page: Page::Subtitle,
+        label: "Lower area edge gap",
+        about: "Distance from the bottom edge to the lower band, as a share of screen height. 4% by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::BottomMargin),
+        choices: &[c("0%", 0.0), c("2%", 0.02), c("4%", 0.04), c("6%", 0.06), c("8%", 0.08)],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_BOTTOM_MARGIN"),
+    },
+    Setting {
+        key: "game_subtitle_top_height",
+        page: Page::Subtitle,
+        label: "Upper area height",
+        about: "Maximum height of the upper band, as a share of screen height. 18% by default; both bands are clamped so they never overlap. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::TopHeight),
+        choices: &[c("10%", 0.10), c("15%", 0.15), c("18%", 0.18), c("25%", 0.25), c("30%", 0.30)],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_TOP_HEIGHT"),
+    },
+    Setting {
+        key: "game_subtitle_bottom_height",
+        page: Page::Subtitle,
+        label: "Lower area height",
+        about: "Maximum height of the lower band, as a share of screen height. 18% by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::BottomHeight),
+        choices: &[c("10%", 0.10), c("15%", 0.15), c("18%", 0.18), c("25%", 0.25), c("30%", 0.30)],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_BOTTOM_HEIGHT"),
+    },
+    Setting {
+        key: "game_subtitle_lyrics_side",
+        page: Page::Subtitle,
+        label: "Side lyric list",
+        about: "A vertically centred lyric list against the left or right edge. Off by default, so the game stays clear. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::LyricsSide),
+        choices: &[c("off", 0.0), c("left", 1.0), c("right", 2.0)],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_LYRICS_SIDE"),
+    },
+    Setting {
+        key: "game_subtitle_lyrics_style",
+        page: Page::Subtitle,
+        label: "Lyric style",
+        about: "Scrolling list, split two lines, centred two lines, or a single line. The two-line and single forms sit in one horizontal band. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::LyricsStyle),
+        choices: &[
+            c("scroll", 0.0),
+            c("split duo", 1.0),
+            c("centred duo", 2.0),
+            c("single", 3.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_LYRICS_STYLE"),
+    },
+    Setting {
+        key: "game_subtitle_lyrics_align",
+        page: Page::Subtitle,
+        label: "Lyric alignment",
+        about: "Left, centre or right alignment inside the lyric band. Centre by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::LyricsAlign),
+        choices: &[c("left", 0.0), c("center", 1.0), c("right", 2.0)],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_LYRICS_ALIGN"),
+    },
+    Setting {
+        key: "game_subtitle_lyrics_fixed",
+        page: Page::Subtitle,
+        label: "Lyric band",
+        about: "Which horizontal band carries the split-duo, centred-duo and single lyric forms: the upper or lower one. Lower by default.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::LyricsFixedZone),
+        choices: &[c("top", 0.0), c("bottom", 1.0)],
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_LYRICS_FIXED"),
+    },
+    Setting {
+        key: "game_subtitle_karaoke",
+        page: Page::Subtitle,
+        label: "Karaoke fill",
+        about: "Fill the current lyric line as its cue plays, in Veyra's highlight colour. On by default. Takes effect immediately.",
+        target: Target::SubtitleLayout(SubtitleLayoutField::Karaoke),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SUBTITLE_KARAOKE"),
+    },
+    Setting {
         key: "resolution",
         page: Page::Picture,
         label: "Resolution",
@@ -557,17 +909,26 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), DittoSR (dittosr beside larp.exe, or LARP_DITTOSR_PATH), or NVIDIA DLSS Ray Reconstruction (dlss-rr: denoising too; needs nvngx_dlssd.dll in the model folder; frames without G-buffer guides or the camera hook fall back to Super Resolution for that frame, and create/evaluate failure stays on SR for the run), in place of the title's own, which renders at two thirds of the output size (off).",
+        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), or DittoSR (dittosr beside larp.exe, or LARP_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off). Ray Reconstruction is DLSS's own switch, below.",
         target: Target::Upscaler,
         choices: &[
             c("off", 0.0),
             c("dlss", 1.0),
             c("fsr", 2.0),
             c("dittosr", 3.0),
-            c("dlss-rr", 4.0),
         ],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
+    },
+    Setting {
+        key: "dlss_rr",
+        page: Page::Picture,
+        label: "Ray Reconstruction",
+        about: "NVIDIA DLSS Ray Reconstruction: DLSS's denoiser for ray-traced lighting and reflections, in place of DLSS Super Resolution's own (needs nvngx_dlssd.dll in the model folder; frames without G-buffer guides or the camera hook fall back to Super Resolution for that frame, and create/evaluate failure stays on SR for the run). Applies only while the upscaler is DLSS: with FSR, DittoSR or the title's own upscaler the switch is ignored.",
+        target: Target::DlssRr,
+        choices: SWITCH,
+        when: When::Reset,
+        env: Some("LARP_DLSS_RR"),
     },
     Setting {
         key: "upscaler_mode",
@@ -730,7 +1091,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), DittoSR's (its ini's frame_gen=1), ANR's (a separate install, using the layer's own pacing), experimental XeFG 2x on native Windows AMD (restart when switching; user-supplied Intel XeSS SDK DLLs in bin/xess), or MAKO on Linux. Each works with each upscaler except XeFG, which uses its own swap chain.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), DittoSR's (its ini's frame_gen=1), ANR's (a separate install, using the layer's own pacing), experimental Intel XeSS Frame Generation (XeFG; choose xefg) at 2x on native Windows AMD (restart when switching; user-supplied Intel XeSS SDK DLLs in bin/xess), or MAKO on Linux. Each works with each upscaler except XeFG, which uses its own swap chain.",
         target: Target::FrameGenerator,
         choices: &[
             c("dlss", 1.0),
@@ -812,7 +1173,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "dlss_nr",
         page: Page::Picture,
         label: "DLSS 5 Neural Rendering",
-        about: "Runs DLSS 5 Neural Rendering (NGX Feature 18) post-tonemap before HUD and Frame Generation. F11 toggles live; fine overrides live in dlss5.ini.",
+        about: "Runs DLSS 5 Neural Rendering (NGX Feature 18) post-tonemap between Super Resolution and Frame Generation. Each layer's placement row chooses whether it sees the picture before the HUD (after_sr) or the HUD too (before_fg). F11 toggles live; fine overrides live in dlss5.ini.",
         target: Target::DlssNr,
         choices: SWITCH,
         when: When::Now,
@@ -829,12 +1190,69 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "dlss_preset",
+        page: Page::Picture,
+        label: "DLSS model",
+        about: "The model DLSS Super Resolution runs: auto is NVIDIA's recommendation for the quality mode (M from Quality up), J to O are the transformer models, A to I the older CNN ones. NGX fixes a model when the layer starts, so this is read at the next start; the F10 menu's row is the same setting, and LARP_DLSS_PRESET wins over both.",
+        target: Target::DlssModel(Model::SuperResolution),
+        choices: &[
+            c("auto", 0.0),
+            c("J", 1.0),
+            c("K", 2.0),
+            c("L", 3.0),
+            c("M", 4.0),
+            c("A", 5.0),
+            c("B", 6.0),
+            c("C", 7.0),
+            c("D", 8.0),
+            c("E", 9.0),
+            c("F", 10.0),
+            c("G", 11.0),
+            c("H", 12.0),
+            c("I", 13.0),
+            c("N", 14.0),
+            c("O", 15.0),
+        ],
+        when: When::Start("NGX fixes DLSS's model when the layer starts"),
+        env: Some("LARP_DLSS_PRESET"),
+    },
+    Setting {
+        key: "dlss_rr_preset",
+        page: Page::Picture,
+        label: "DLSS Ray Reconstruction model",
+        about: "The model DLSS Ray Reconstruction runs: D, E and F (NVIDIA's runtime no longer offers A to C). Read at the next start, as DLSS's own model is; LARP_DLSS_RR_PRESET wins over this and the F10 menu's row.",
+        target: Target::DlssModel(Model::RayReconstruction),
+        choices: &[c("auto", 0.0), c("D", 1.0), c("E", 2.0), c("F", 3.0)],
+        when: When::Start("NGX fixes Ray Reconstruction's model when the layer starts"),
+        env: Some("LARP_DLSS_RR_PRESET"),
+    },
+    Setting {
+        key: "fg_preset",
+        page: Page::Picture,
+        label: "DLSS Frame Generation model",
+        about: "The model DLSS frame generation runs. Neither NGX's frame generation nor Streamline publishes a model preset, so the layer keeps this row for a runtime that does and says plainly that it was not applied — it never claims a model it did not set. Read at the next start; LARP_FG_PRESET wins over this and the F10 menu's row.",
+        target: Target::DlssModel(Model::FrameGeneration),
+        choices: &[c("auto", 0.0), c("A", 1.0), c("B", 2.0), c("C", 3.0)],
+        when: When::Start("a frame generation model would be fixed when the layer starts"),
+        env: Some("LARP_FG_PRESET"),
+    },
+    Setting {
         key: "dlss_nr_passes",
         page: Page::Picture,
         label: "DLSS 5 passes",
         about: "Sequential NR passes per real frame (1–3). Raising the count reveals another layer section below with its own knobs. 1x recommended.",
         target: Target::DlssNrPasses,
         choices: &[c("1x", 1.0), c("2x", 2.0), c("3x", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_place",
+        page: Page::Picture,
+        label: "Layer 1 placement",
+        about: "Where pass 1 sits: after_sr runs it on the upscaled picture before the HUD is composed (the HUD is laid back over its result, untouched by the network); before_fg runs it just before Frame Generation, with the HUD in the picture so the network renders the HUD too. Once a layer includes the HUD, later layers keep it. Same as include_hud in dlss5.ini.",
+        target: Target::DlssNrPlace,
+        choices: &[c("after_sr", 0.0), c("before_fg", 1.0)],
         when: When::Now,
         env: None,
     },
@@ -923,6 +1341,16 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "dlss_nr_l2_place",
+        page: Page::Picture,
+        label: "Layer 2 placement",
+        about: "Where pass 2 sits (shown when passes ≥ 2x): after_sr before the HUD is composed, before_fg with the HUD in the picture. If an earlier layer already includes the HUD, this layer does too.",
+        target: Target::DlssNrPassPlace(1),
+        choices: &[c("after_sr", 0.0), c("before_fg", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "dlss_nr_l2_style",
         page: Page::Picture,
         label: "Layer 2 style",
@@ -1003,6 +1431,16 @@ pub const SETTINGS: &[Setting] = &[
             c("0.5", 0.5),
             c("1.0", 1.0),
         ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_l3_place",
+        page: Page::Picture,
+        label: "Layer 3 placement",
+        about: "Where pass 3 sits (shown when passes = 3x): after_sr before the HUD is composed, before_fg with the HUD in the picture. If an earlier layer already includes the HUD, this layer does too.",
+        target: Target::DlssNrPassPlace(2),
+        choices: &[c("after_sr", 0.0), c("before_fg", 1.0)],
         when: When::Now,
         env: None,
     },
@@ -1571,7 +2009,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "keep_graphics_pipelines",
         page: Page::Performance,
         label: "Keep graphics pipelines",
-        about: "Keeps warmed graphics pipelines in RAM. Requires at least 64 GiB of system RAM and a restart. The same key under [layer] remains supported.",
+        about: "Keeps warmed graphics pipelines resident so gameplay does not reload them on first use. Disabled by default because it can increase startup time and system commit. Enable only if memory headroom allows; residency is limited when commit headroom is low. Restart required.",
         target: Target::StartupEnv {
             env: "LARP_KEEP_GRAPHICS_PIPELINES",
             default_on: false,
@@ -2514,5 +2952,26 @@ mod locale_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pipeline_residency_setting_tests {
+    use super::{Page, SETTINGS, Target};
+
+    #[test]
+    fn graphics_pipeline_residency_is_off_by_default_on_the_performance_page() {
+        let setting = SETTINGS
+            .iter()
+            .find(|setting| setting.key == "keep_graphics_pipelines")
+            .expect("F10 graphics pipeline residency setting");
+        assert_eq!(setting.page, Page::Performance);
+        assert!(matches!(
+            setting.target,
+            Target::StartupEnv {
+                env: "LARP_KEEP_GRAPHICS_PIPELINES",
+                default_on: false,
+            }
+        ));
     }
 }

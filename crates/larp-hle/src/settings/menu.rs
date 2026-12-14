@@ -98,11 +98,12 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGE_COUNT: usize = 4;
+const PAGE_COUNT: usize = 5;
 const TAB_PICTURE: usize = 0;
-const TAB_CONTROLS: usize = 1;
-const TAB_PERFORMANCE: usize = 2;
-const TAB_UNTESTED: usize = 3;
+const TAB_SUBTITLE: usize = 1;
+const TAB_CONTROLS: usize = 2;
+const TAB_PERFORMANCE: usize = 3;
+const TAB_UNTESTED: usize = 4;
 
 /// Look sensitivity multiplier presets offered in `F10 -> Controls`.
 const SENS_STEPS: &[f32] = &[
@@ -110,7 +111,7 @@ const SENS_STEPS: &[f32] = &[
 ];
 
 /// Rows of the `Controls` tab: MnK options, rebindable actions, and Reset.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ControlRow {
     Enabled,
     Sensitivity,
@@ -118,6 +119,8 @@ enum ControlRow {
     WheelInvert,
     VehicleAutoCenter,
     KeyboardDriving,
+    /// Opt in to hover/click/scroll control of the F4, F12 and F10 panels.
+    PanelMouse,
     ControllerLayout,
     Extra(usize),
     Bind(usize),
@@ -136,6 +139,7 @@ fn control_rows() -> Vec<ControlRow> {
         ControlRow::WheelInvert,
         ControlRow::VehicleAutoCenter,
         ControlRow::KeyboardDriving,
+        ControlRow::PanelMouse,
     ];
     for i in 0..mouse::CONTROLS.len() {
         rows.push(ControlRow::Bind(i));
@@ -279,6 +283,7 @@ pub(super) fn switch_style(s: &mut State) {
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let target = match page {
         TAB_PICTURE => Page::Picture,
+        TAB_SUBTITLE => Page::Subtitle,
         TAB_PERFORMANCE => Page::Performance,
         TAB_UNTESTED => Page::Untested,
         _ => return Vec::new(),
@@ -375,7 +380,7 @@ mod preset_tests {
         }
         assert_eq!(s.menu.cursor[TAB_PICTURE], preset);
         act_on(&mut s, NEXT_PAGE);
-        assert_eq!(s.menu.page, TAB_CONTROLS);
+        assert_eq!(s.menu.page, TAB_SUBTITLE);
         s.menu.page = TAB_PICTURE;
         act_on(&mut s, CONFIRM);
         assert!(!super::super::preset::active(&s.file));
@@ -681,6 +686,119 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     true
 }
 
+/// Mouse actions for the F10 panel, produced by the host's window-message
+/// path. An absolute `Select` needs its own setter because the keyboard has
+/// no equivalent; the other gestures reuse the menu's keyboard actions.
+pub fn feed_mouse(actions: &[larp_trainer::panel_mouse::Action]) {
+    use larp_trainer::panel_mouse::Action;
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    if !s.menu.open {
+        return;
+    }
+    let cursor_before = s.menu.cursor;
+    let look_before = s.menu.look.row.clone();
+    let mut repaint = false;
+    for &action in actions {
+        match action {
+            // Hovering the same row must not repaint the panel on every move.
+            Action::Select(index) => select_absolute(s, index),
+            Action::Up => { act_on(s, UP); repaint = true; }
+            Action::Down => { act_on(s, DOWN); repaint = true; }
+            Action::Activate => { act_on(s, CONFIRM); repaint = true; }
+            Action::Back => { act_on(s, BACK); repaint = true; }
+            Action::Scroll(steps) => {
+                let (key, n) = if steps < 0 { (UP, -steps) } else { (DOWN, steps) };
+                for _ in 0..n.min(8) {
+                    act_on(s, key);
+                }
+                repaint = true;
+            }
+        }
+        if !s.menu.open {
+            break;
+        }
+    }
+    repaint |= cursor_before != s.menu.cursor || look_before != s.menu.look.row;
+    if repaint && s.menu.open {
+        show(s);
+    }
+}
+
+fn select_absolute(s: &mut State, index: usize) {
+    if s.menu.review.is_some() {
+        return;
+    }
+    if !classic(s) {
+        super::look::select(s, index);
+        return;
+    }
+    let page = s.menu.page;
+    let len = if page == TAB_CONTROLS {
+        control_rows().len()
+    } else {
+        on_page(s, page).len()
+    };
+    s.menu.cursor[page] = index.min(len.saturating_sub(1));
+    s.menu.note = None;
+    keep_cursor_in_view(s);
+}
+
+/// Publish the hit boxes of the classic panel from the geometry the GPU
+/// overlay recorded while painting it. `top` is the first option shown, so a
+/// row's published index is its absolute index on the tab, not its slot.
+/// Re-publish from the newest painted geometry. The panel is repainted on
+/// the next present after a page change, so the layout captured in `show`
+/// can be one paint behind until the pointer is actually used.
+pub(super) fn refresh_mouse(s: &State) {
+    if !s.menu.open || !classic(s) {
+        return;
+    }
+    let page = s.menu.page;
+    let (top, at, len) = if page == TAB_CONTROLS {
+        (
+            s.menu.top[TAB_CONTROLS],
+            s.menu.cursor[TAB_CONTROLS],
+            control_rows().len(),
+        )
+    } else {
+        (s.menu.top[page], s.menu.cursor[page], on_page(s, page).len())
+    };
+    publish_mouse_rows(top, at.min(len.saturating_sub(1)), len);
+}
+
+fn publish_mouse_rows(top: usize, selected: usize, len: usize) {
+    use larp_trainer::panel_mouse::{Panel, Row};
+    if !larp_trainer::panel_mouse::enabled() {
+        return;
+    }
+    let Some(geo) = overlay::middle_geometry() else {
+        return;
+    };
+    // Rows 0..3 are the title, the page's "about" line and a rule.
+    let rows = geo
+        .rows
+        .iter()
+        .enumerate()
+        .skip(3)
+        .take(VISIBLE)
+        .enumerate()
+        .filter(|(slot, _)| top + slot < len)
+        .map(|(slot, (_, &(top_px, bottom_px)))| Row {
+            top: top_px,
+            bottom: bottom_px,
+            index: top + slot,
+        })
+        .collect();
+    larp_trainer::panel_mouse::publish_on(
+        Panel::Settings,
+        geo.rect,
+        rows,
+        selected,
+        geo.frame,
+    );
+}
+
 pub(super) fn close(s: &mut State) {
     s.menu.review = None;
     s.menu.open = false;
@@ -836,7 +954,8 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::Enabled
         | ControlRow::InvertY
         | ControlRow::WheelInvert
-        | ControlRow::KeyboardDriving => 2,
+        | ControlRow::KeyboardDriving
+        | ControlRow::PanelMouse => 2,
         ControlRow::ControllerLayout
         | ControlRow::VehicleAutoCenter
         | ControlRow::ResetDefaults => 3,
@@ -851,6 +970,7 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
         ControlRow::ControllerLayout => mouse::controller_layout() as usize,
         ControlRow::Enabled => usize::from(mouse::live_enabled()),
         ControlRow::KeyboardDriving => usize::from(mouse::keyboard_driving_wanted()),
+        ControlRow::PanelMouse => usize::from(larp_trainer::panel_mouse_enabled()),
         ControlRow::Sensitivity => nearest_sens_idx(mouse::look_sensitivity()),
         ControlRow::InvertY => usize::from(mouse::look_invert_y()),
         ControlRow::WheelInvert => usize::from(mouse::wheel_invert()),
@@ -875,7 +995,8 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
         ControlRow::Enabled
         | ControlRow::InvertY
         | ControlRow::WheelInvert
-        | ControlRow::KeyboardDriving => {
+        | ControlRow::KeyboardDriving
+        | ControlRow::PanelMouse => {
             if idx == 0 {
                 "menu.choice.off"
             } else {
@@ -901,6 +1022,21 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
 }
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
+    // This preference lives in trainer.ini, not controls.ini, and takes
+    // effect at once so the F4/F12 panels pick it up without a restart.
+    if row == ControlRow::PanelMouse {
+        larp_trainer::set_panel_mouse(idx != 0);
+        let (label, _, _, _) = control_row_info(row);
+        let value = i18n::text(if idx != 0 {
+            "menu.choice.on"
+        } else {
+            "menu.choice.off"
+        });
+        let msg = i18n::format("controls.status.changed", &[&label, &value, &"trainer.ini"]);
+        println!("controls       menu: {msg}");
+        s.menu.note = Some(msg);
+        return;
+    }
     let res = match row {
         ControlRow::Extra(i) => mouse::set_extra(i, idx),
         ControlRow::ControllerLayout => mouse::set_controller_layout(idx),
@@ -921,7 +1057,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             2 => mouse::reset_standard_fps(),
             _ => return,
         },
-        ControlRow::Bind(_) => return,
+        ControlRow::PanelMouse | ControlRow::Bind(_) => return,
     };
     let msg = match res {
         Ok(path) => {
@@ -1203,6 +1339,7 @@ fn title_row(page: usize) -> Row {
     let mut title = vec![span(1, larp_core::i18n::text("menu.title"), Tone::Heading)];
     let page_names = [
         larp_core::i18n::text("menu.page.picture"),
+        larp_core::i18n::text("menu.page.subtitle"),
         i18n::text("menu.page.controls"),
         larp_core::i18n::text("menu.page.performance"),
         larp_core::i18n::text("menu.page.untested"),
@@ -1284,6 +1421,12 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
                 "unsupported"
             },
             i18n::text("look.start.keyboard_driving.about"),
+        ),
+        ControlRow::PanelMouse => (
+            i18n::text("controls.panel_mouse.label"),
+            on_off(larp_trainer::panel_mouse_enabled()),
+            "now",
+            i18n::text("controls.panel_mouse.about"),
         ),
         ControlRow::VehicleAutoCenter => (
             i18n::text("look.start.vehicle_auto_center.label"),
@@ -1409,6 +1552,8 @@ fn show_controls(s: &State) {
 
     let effect_text = if s.menu.rebind.is_some() {
         i18n::text("controls.effect.rebind").to_owned()
+    } else if matches!(list.get(at), Some(ControlRow::PanelMouse)) {
+        i18n::text("controls.panel_mouse.effect").to_owned()
     } else if matches!(list.get(at), Some(ControlRow::KeyboardDriving)) {
         super::extra::driving_note()
             .unwrap_or(i18n::text("controls.effect.live"))
@@ -1454,6 +1599,7 @@ fn show_controls(s: &State) {
     for line in wrap(hints, (COLUMNS - 2) as usize) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Dim)]));
     }
+    publish_mouse_rows(top, at, list.len());
     overlay::show(Panel {
         columns: COLUMNS,
         rows,
@@ -1488,6 +1634,7 @@ fn show_classic(s: &State) {
     rows.push(title_row(page));
     let about_page = match page {
         TAB_PICTURE => larp_core::i18n::text("menu.page_about.picture"),
+        TAB_SUBTITLE => larp_core::i18n::text("menu.page_about.subtitle"),
         TAB_PERFORMANCE => larp_core::i18n::text("menu.page_about.performance"),
         _ => larp_core::i18n::text("menu.page_about.untested"),
     };
@@ -1785,6 +1932,7 @@ fn show_classic(s: &State) {
     for line in wrap(hints, (COLUMNS - 2) as usize) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Dim)]));
     }
+    publish_mouse_rows(top, at, list.len());
     overlay::show(Panel {
         columns: COLUMNS,
         rows,

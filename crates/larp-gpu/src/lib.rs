@@ -89,9 +89,16 @@ pub use copystat::Counting;
 pub mod cputimes;
 pub mod descriptor;
 pub mod device;
+mod dispatch_profile;
 mod draw;
 mod perf_flags;
 pub use perf_flags::opt_fence_wait;
+/// Add the elapsed time of the title's intercepted fence wait to the
+/// diagnostics profile for the current presented frame.
+#[cfg(feature = "diagnostics")]
+pub fn record_profiled_title_fence_wait(elapsed: std::time::Duration) {
+    dispatch_profile::title_fence_wait(elapsed);
+}
 mod agent_dbg;
 pub mod cardzones;
 mod display_mode;

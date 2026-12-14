@@ -2766,14 +2766,14 @@ fn replace_load(
                     offset,
                     encoding: Encoding::Vop1,
                     opcode: 1,
-                    words: vec![0x7E00_0000 | u32::from(dst) << 17 | 1 << 9 | src],
+                    words: [0x7E00_0000 | u32::from(dst) << 17 | 1 << 9 | src].into(),
                 },
                 // s_mov_b32 s<dst>, constant
                 (Some(Reg::S(dst)), Source::Const(_)) if dst < 106 => Instruction {
                     offset,
                     encoding: Encoding::Sop1,
                     opcode: 3,
-                    words: vec![0xBE80_0000 | u32::from(dst) << 16 | 3 << 8 | src],
+                    words: [0xBE80_0000 | u32::from(dst) << 16 | 3 << 8 | src].into(),
                 },
                 _ => return Err("listed load destination"),
             };
@@ -2799,7 +2799,7 @@ fn encoded(
         offset,
         encoding,
         opcode,
-        words,
+        words: words.as_slice().into(),
     };
     let inst = crate::ir::inst_of(machine, wave64, vgprs)
         .map_err(|_| "an instruction the substitution encodes")?

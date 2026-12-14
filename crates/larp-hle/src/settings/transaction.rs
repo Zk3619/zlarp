@@ -62,6 +62,9 @@ fn temporary(path: &Path) -> PathBuf {
     name.push(".zlarp-import-new");
     PathBuf::from(name)
 }
+fn journal(path: &Path) -> PathBuf {
+    path.with_file_name(".zlarp-settings-import")
+}
 fn replace(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
     if let Some(bytes) = bytes {
         let tmp = temporary(path);
@@ -97,7 +100,11 @@ pub(super) fn recover_named<const N: usize>(
     paths: &[PathBuf; N],
     name: &str,
 ) -> Result<(), String> {
-    let j = paths[0].with_file_name(name);
+    let j = if name == ".zlarp-settings-import" {
+        journal(&paths[0])
+    } else {
+        paths[0].with_file_name(name)
+    };
     if !j.exists() {
         return Ok(());
     }
