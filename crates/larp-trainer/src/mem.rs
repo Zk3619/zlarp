@@ -45,6 +45,20 @@ pub fn write<T: Copy>(at: u64, value: T) -> bool {
     }
 }
 
+pub fn write_bytes(at: u64, bytes: &[u8]) -> bool {
+    let mut written = 0;
+    unsafe {
+        WriteProcessMemory(
+            GetCurrentProcess(),
+            at as *mut _,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            &mut written,
+        ) != 0
+            && written == bytes.len()
+    }
+}
+
 pub fn ptr_ok(at: u64) -> bool {
     at >= 0x1_0000 && (at >> 47) == 0 && (at & 3) == 0
 }

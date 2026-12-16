@@ -9,13 +9,13 @@ use std::sync::{
 mod data;
 static READY: OnceLock<bool> = OnceLock::new();
 static FAULT: AtomicBool = AtomicBool::new(false);
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Key {
     pub lo: u64,
     pub hi: u32,
     pub gender: u32,
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Piece {
     pub item: u32,
     pub cat: u32,
@@ -697,4 +697,125 @@ pub fn resident(g: Game, key: Key) -> bool {
         .is_some_and(|r| r != 0)
     })
     .unwrap_or(false)
+}
+/// Every component on the ped, raw, in the game's order: body parts with no item included (`item == 0`), duplicates
+/// kept, keys where the record holds a valid one. `None`: the look couldn't be read (Kerosene `metaped::worn`).
+pub fn worn(g: Game, h: [u64; 2]) -> Option<Vec<Piece>> {
+    crate::scriptthread::call(move || {
+        let ped = resolve(g, h)?;
+        let ecs = read::<u32>(ped + 0x9c)?;
+        let meta = guarded(|| unsafe {
+            std::mem::transmute::<u64, unsafe extern "system" fn(u32) -> u64>(g.base + 0xfe83b0)(ecs)
+        })?;
+        let n = read::<u32>(meta + 0x160).filter(|v| *v <= 512)?;
+        let mut out = Vec::with_capacity(n as usize);
+        for i in 0..u64::from(n) {
+            let block = read::<u64>(meta + 0x168 + (i / 3) * 8)?;
+            let entry = block + (i % 3) * 0x28;
+            let def = read::<u64>(entry)?;
+            let item = read::<u32>(def + 0x50)?;
+            let cat = read::<u32>(def + 0x54)?;
+            let rec = read::<u64>(entry + 8).unwrap_or(0);
+            let mut key = None;
+            if item != 0 {
+                for o in (0..=0x20u64).step_by(4) {
+                    let Some(k) = read::<[u8; 12]>(rec + o) else { break };
+                    if u32::from_le_bytes(k[..4].try_into().unwrap()) == item && k[11] == 0xff {
+                        key = Some(Key {
+                            lo: u64::from_le_bytes(k[..8].try_into().unwrap()),
+                            hi: u32::from_le_bytes(k[8..12].try_into().unwrap()),
+                            gender: u32::from(k[8] >> 4),
+                        });
+                        break;
+                    }
+                }
+            }
+            out.push(Piece { item, cat, key });
+        }
+        Some(out)
+    })
+    .flatten()
+}
+/// A body part (head, body layers, eyes, teeth, lashes, nails, colouring...): Kerosene `metaped::bodyPart`.
+pub fn body_part(cat: u32) -> bool {
+    body(cat)
+}
+/// Whether a piece's files are loaded: 1 loaded, 0 not yet, -1 unavailable. Kerosene `metaped::pieceLoaded`.
+pub fn piece_loaded(g: Game, k: Key) -> i32 {
+    if k.lo == 0 || !supported(g) {
+        return -1;
+    }
+    let k = bytes(k);
+    crate::scriptthread::call(move || {
+        guarded(|| unsafe {
+            std::mem::transmute::<u64, unsafe extern "system" fn(*const u8) -> u8>(
+                g.base + 0x19e4dd0,
+            )(k.0.as_ptr())
+        })
+        .map(|r| i32::from(r != 0))
+    })
+    .flatten()
+    .unwrap_or(-1)
+}
+/// Ask the game to load a piece (nothing waits in the game). Kerosene `metaped::requestPiece`.
+pub fn request_piece(g: Game, k: Key) -> bool {
+    if k.lo == 0 || !supported(g) {
+        return false;
+    }
+    let k = bytes(k);
+    crate::scriptthread::call(move || {
+        let mut out = Aligned([0u8; 16]);
+        let pos = Aligned([0f32; 4]);
+        let empty = Delegate {
+            ctx: std::ptr::null(),
+            invoke: 0,
+            copy: 0,
+            destroy: 0,
+        };
+        guarded(|| unsafe {
+            std::mem::transmute::<
+                u64,
+                unsafe extern "system" fn(
+                    *mut u8,
+                    *const u8,
+                    u32,
+                    *const f32,
+                    *const Delegate,
+                    *const Delegate,
+                ) -> u64,
+            >(g.base + 0x7a0e80)(
+                out.0.as_mut_ptr(),
+                k.0.as_ptr(),
+                0,
+                pos.0.as_ptr(),
+                &empty,
+                &empty,
+            )
+        })?;
+        Some(out.0[..12] == k.0[..12])
+    })
+    .flatten()
+    .unwrap_or(false)
+}
+/// Put a loaded piece on through the game's script command. Kerosene `metaped::wearPiece`.
+pub fn wear_piece(g: Game, h: [u64; 2], k: Key) -> bool {
+    if k.lo == 0 {
+        return false;
+    }
+    crate::scriptthread::call(move || {
+        if !supported(g) || resolve(g, h).is_none() {
+            return false;
+        }
+        native(0x33e80177b03da5b6, &[h[0], h[1], k.lo, u64::from(k.hi), 1])
+            .is_some_and(|r| r[0] & 255 != 0)
+    })
+    .unwrap_or(false)
+}
+/// The ped's model key (`GET_ENTITY_MODEL`), 0 when unknown.
+pub fn model_of(h: [u64; 2]) -> u64 {
+    crate::scriptthread::call(move || {
+        crate::scriptthread::native(0x6def2c9a2589560c, &h).map(|r| r[0])
+    })
+    .flatten()
+    .unwrap_or(0)
 }

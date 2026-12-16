@@ -393,6 +393,11 @@ struct Record {
     released: bool,
 }
 
+/// Whether a spawned entity pointer still names a live object in the world.
+pub fn entity_alive(obj: u64) -> bool {
+    model_of(obj).is_some()
+}
+
 fn model_of(obj: u64) -> Option<u32> {
     read::<u64>(obj + 0x20)
         .filter(|&p| ptr_ok(p))
@@ -2326,30 +2331,6 @@ pub fn give_cash(g: &Game, ped: u64, amount: u32) -> bool {
         txn != none
     })
     .unwrap_or(false)
-}
-
-pub fn fill_bank(g: &Game, ped: u64) -> Result<(i64, i64), String> {
-    use crate::garage::{Item, create_stack, items};
-    const CASH: u32 = 0x7C40_7083;
-    let all = items(g, ped);
-    let hash_of = |p: u64| all.iter().find(|i| i.ptr == p).map_or(0, |i| i.hash);
-    let Some(acct) = all
-        .iter()
-        .find(|i| i.hash == 0x00FC_0216 && hash_of(i.parent) == 0x33D9_3B8C)
-        .map(|i| i.ptr)
-    else {
-        return Err("no bank account".into());
-    };
-    let balance = |all: &[Item]| {
-        all.iter()
-            .filter(|i| i.parent == acct && i.hash == CASH)
-            .filter_map(|i| read::<i64>(i.ptr + 0x18))
-            .sum::<i64>()
-    };
-    let before = balance(&all);
-    create_stack(g, ped, acct, 0x9E5F_7B71, CASH, 1_000_000)?;
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    Ok((before, balance(&items(g, ped))))
 }
 
 pub fn paint_colours(g: &Game) -> Vec<(u16, u32, [u8; 3])> {

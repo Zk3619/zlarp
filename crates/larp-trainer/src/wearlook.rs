@@ -202,6 +202,7 @@ pub fn has_no_look(g: Game, model: u64) -> bool {
 }
 
 pub fn start(g: Game, model: u64, index: usize) -> String {
+    crate::failsafe::before_change(g, "Wear Their Look");
     if crate::swap::is_borrowed() {
         crate::swap::back_to_me();
     }
@@ -325,6 +326,77 @@ pub fn again(g: Game) -> String {
         return tr("Wear a character's look first").into();
     }
     start(g, l.model, l.index)
+}
+/// The character you are wears a look now (Kerosene `wearlook::active`).
+pub fn active() -> bool {
+    let Some(w) = lead() else { return false };
+    state().lock().unwrap().leads[w].on
+}
+/// Both leads' looks off and the guard's pause and counts cleared, because a restore runs (Kerosene `standDown`).
+pub fn stand_down() {
+    let mut s = state().lock().unwrap();
+    for (w, l) in s.leads.iter_mut().enumerate() {
+        if l.on {
+            crate::log!(
+                "way back: {}'s saved look ({:#018x}) switched off by the restore failsafe",
+                if w == 0 { "Jason" } else { "Lucia" },
+                l.model
+            );
+        }
+        l.on = false;
+        l.paused = false;
+        l.expected.clear();
+        l.settled.clear();
+        l.last_fixed.clear();
+        l.same_again = 0;
+        l.fixes = 0;
+        l.bad = 0;
+        l.last_fix_at = None;
+        l.window = None;
+    }
+    save(&s);
+}
+/// 1: a look (or a piece of the last one) is on `h`, 0 none, -1 not Jason or Lucia (Kerosene `lookLeft`).
+pub fn look_left(g: Game, h: [u64; 2]) -> i32 {
+    let Some(w) = lead() else { return -1 };
+    let l = state().lock().unwrap().leads[w].clone();
+    if l.on {
+        return 1;
+    }
+    if l.donor.is_empty() {
+        return 0;
+    }
+    let on = metaped::pieces(g, h);
+    let mine = crate::wardrobe::worn_items(h).1;
+    let left = on.iter().any(|p| {
+        l.donor.iter().any(|d| d.item == p.item)
+            && !l.before.iter().any(|b| b.item == p.item)
+            && !l.chosen.iter().any(|b| b.item == p.item)
+            && !l.settled.contains(&p.item)
+            && !mine.contains(&p.item)
+    });
+    i32::from(left)
+}
+/// Lead w (0 Jason, 1 Lucia) is this now: their clean state (Kerosene `wearlook::adopt`).
+pub fn adopt(w: usize, pieces: &[Piece]) {
+    if w > 1 || pieces.is_empty() {
+        return;
+    }
+    let mut s = state().lock().unwrap();
+    let l = &mut s.leads[w];
+    l.on = false;
+    l.paused = false;
+    l.before = pieces.to_vec();
+    l.settled.clear();
+    l.last_fixed.clear();
+    l.same_again = 0;
+    l.chosen.clear();
+    save(&s);
+    crate::log!(
+        "way back: {}'s clean look is the restore failsafe's now ({} pieces)",
+        if w == 0 { "Jason" } else { "Lucia" },
+        pieces.len()
+    );
 }
 /// Worker only. A stable control window and retry budget prevent a mission outfit loop.
 pub fn tick(g: Game) {

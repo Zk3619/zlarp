@@ -447,6 +447,39 @@ pub fn part_name(item: u32) -> String {
         .map_or_else(|| format!("{} {item:08X}", tr("Part")), |n| crate::lang::text(n))
 }
 
+pub fn named_part(item: u32) -> bool {
+    named(item)
+}
+
+/// Every named part whose name matches all the words of `text` (Spawn by Hash search), up to `most`.
+pub fn find_parts(text: &str, most: usize) -> Vec<(u32, String)> {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (&hash, &raw) in &data().parts {
+        if out.len() >= most {
+            break;
+        }
+        let shown = crate::lang::text(raw);
+        let raw_l = raw.to_lowercase();
+        let shown_l = shown.to_lowercase();
+        if words
+            .iter()
+            .all(|w| raw_l.contains(w.as_str()) || shown_l.contains(w.as_str()))
+        {
+            out.push((hash, shown));
+        }
+    }
+    out
+}
+
 fn named(item: u32) -> bool {
     data().parts.contains_key(&item)
 }

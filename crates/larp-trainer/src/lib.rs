@@ -134,6 +134,8 @@ mod vehicle_archive;
 mod positions;
 mod preview;
 mod progress;
+mod training;
+mod hashspawn;
 mod props;
 mod scenarios;
 mod scriptspawn;
@@ -164,6 +166,8 @@ use std::time::Duration;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 mod appearance;
+mod failsafe;
+mod reset;
 mod inspector;
 mod wardrobe;
 mod inventory;
@@ -256,6 +260,7 @@ impl Runtime {
             .and_then(|p| p.parent().map(|p| p.join("mods")));
         cpp_backend::init(&g, directory)?;
         progress::init(&g);
+        training::init(&g);
         weather::init(g.base);
         bodyshape::init(g, directory);
         if !cpp_backend::enabled() {
@@ -620,6 +625,7 @@ fn run(g: locate::Game) {
             step!("bodyshape", bodyshape::flush());
             step!("wardrobe", wardrobe::tick(g));
             step!("wearlook", wearlook::tick(g));
+            step!("failsafe", failsafe::tick(g));
             step!("swap", swap::tick(g));
             step!("inspector", inspector::tick(g));
             step!("heat", heat::tick());

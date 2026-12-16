@@ -77,11 +77,18 @@ enum Page {
     Builder,
     Saved(usize),
     Progress,
+    Training,
+    TrainingLead(usize),
+    HashSpawn,
+    HashResults,
+    HashRecent,
     Weather,
     WeatherGroup(usize),
     Body(usize),
     Bookmarks,
     Bookmark(usize),
+    Failsafe,
+    Reset,
 }
 #[derive(Clone)]
 enum Action {
@@ -172,6 +179,36 @@ enum Action {
     Relation,
     SetRelation,
     RelationLock,
+    TrainingLead(usize),
+    TrainingLevel(usize, usize),
+    TrainingSessions(usize, usize),
+    TrainingPoints(usize, usize),
+    TrainingLock(usize, usize),
+    TrainingMaxOut(usize),
+    HashText,
+    HashKind,
+    HashSpawnVehicle,
+    HashSpawnPed,
+    HashBecome,
+    HashSpawnObject,
+    HashWear,
+    HashTakeOff,
+    HashWearSelected,
+    HashFitPart,
+    HashGiveWeapon,
+    HashApplyPreset,
+    HashFreeze,
+    HashDeleteLast,
+    HashDeleteAll,
+    HashClear,
+    HashOpenResults,
+    HashOpenRecent,
+    HashClearRecent,
+    HashLoadResult(usize),
+    HashLoadRecent(usize),
+    HashOpenClothing,
+    Failsafe(u8),
+    Reset(u8),
     WeatherGroup(usize),
     Weather(crate::weather::Edit),
     BodyPage(usize),
@@ -201,6 +238,8 @@ enum Edit {
     Place(Option<usize>, bool),
     PlaceRename(usize),
     Coordinates,
+    TrainingPoints(usize, usize, i32),
+    HashText,
 }
 struct Panel {
     title: String,
@@ -227,6 +266,8 @@ static VERSIONS:Mutex<Option<u64>>=Mutex::new(None);
 /// `view()`, which must not ask the game anything (that call waits for the script thread).
 static VERSIONS_SHOWN:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
 static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
+/// Characters a text box takes (typed or pasted), matching Kerosene's `kTextMax`.
+const TEXT_MAX: usize = 40;
 static LOOK_COUNTS: Mutex<std::collections::BTreeMap<u64, usize>> =
     Mutex::new(std::collections::BTreeMap::new());
 static INVENTORY: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -247,6 +288,11 @@ fn row(name: &str, value: String, action: Action, link: bool) -> Row {
         action,
         link,
     }
+}
+fn info_row(rows: &mut Vec<Row>, name: &'static str, help: &'static str, value: String) {
+    let mut r = row(name, value, Action::Info, false);
+    r.help = tr(help).into();
+    rows.push(r);
 }
 fn describe(hashes: &[u32]) -> String {
     hashes
@@ -309,8 +355,15 @@ impl Panel {
                 .get(i)
                 .map_or_else(|| tr("Loadout").into(), |l| l.name.clone()),
             Page::Progress => tr("Criminal Profile & Relationship").into(),
+            Page::Training => tr("Training Levels").into(),
+            Page::TrainingLead(who) => tr(crate::training::NAMES[who]).into(),
+            Page::HashSpawn => tr("Spawn by Hash").into(),
+            Page::HashResults => tr("Search Results").into(),
+            Page::HashRecent => tr("Recent").into(),
             Page::Weather => tr("Weather").into(),
             Page::WeatherGroup(i) => tr(crate::weather::GROUPS[i]).into(),
+            Page::Failsafe => tr("Restore Character (Failsafe)").into(),
+            Page::Reset => tr("Reset Kerosene").into(),
             Page::Bookmarks => tr("Saved Locations").into(),
             Page::Bookmark(i) => crate::bookmarks::list()
                 .get(i)
@@ -340,6 +393,7 @@ impl Panel {
         self.page = page;
         self.selected = 0;
         self.delete = None;
+        training_page(page);
     }
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
@@ -593,6 +647,14 @@ impl Panel {
                     Action::Worn(npc),
                     true,
                 ));
+                if !npc {
+                    let mut r = row("Wear by Hash", String::new(), Action::HashOpenClothing, true);
+                    r.help = tr(
+                        "Any piece by its item hash (0x8AB4E6C3) or name, listed here or not: Spawner > Spawn by Hash, on Clothing & Accessory.",
+                    )
+                    .into();
+                    rows.push(r);
+                }
                 for (name, a) in [
                     ("Take Off Everything", 0),
                     ("Stay Undressed", 1),
@@ -871,6 +933,39 @@ impl Panel {
                         action: Action::AppearancePage(Page::Look(model, i)),
                     });
                 }
+            }
+            Page::Failsafe => {
+                info_row(&mut rows, "Now", "Whether the character you play has a head and a body right now.", crate::failsafe::health_text());
+                let names = [("Restore Jason", "Jason back to his latest restore point: his own body, his wardrobe and every piece he wore, 1:1. The head and body come back even when the save's record has lost them (by their keys, else his own look). Works when he's invisible and nothing else restores him. Switches you to Jason first.", "Restore Jason (First Good Point)", "The same, from the first good look ever kept for Jason: later sessions never replace it, so it's there when a session starts on a damaged save."), ("Restore Lucia", "Lucia back to her latest restore point: her own body, her wardrobe and every piece she wore, 1:1. The head and body come back even when the save's record has lost them (by their keys, else her own look). Works when she's invisible and nothing else restores her. Switches you to Lucia first.", "Restore Lucia (First Good Point)", "The same, from the first good look ever kept for Lucia: later sessions never replace it, so it's there when a session starts on a damaged save.")];
+                for (w, (name, help, gold_name, gold_help)) in names.into_iter().enumerate() {
+                    let mut r = row(name, crate::failsafe::point_text(w, false), Action::Failsafe(w as u8), false);
+                    r.help = tr(help).into();
+                    rows.push(r);
+                    let mut g = row(gold_name, crate::failsafe::point_text(w, true), Action::Failsafe(2 + w as u8), false);
+                    g.help = tr(gold_help).into();
+                    rows.push(g);
+                }
+                let mut both = row("Restore Both Characters", String::new(), Action::Failsafe(4), false);
+                both.help = tr("Jason and Lucia each back to their latest restore point, one after the other, ending on the one you play now (the game's character swap in between).").into();
+                rows.push(both);
+                let mut save = row("Save Current As Restore Point", String::new(), Action::Failsafe(5), false);
+                save.help = tr("Keep what the character you play wears now as their restore point and as their first good point. Only a whole look is kept: with a head and a body, and not in a character's look.").into();
+                rows.push(save);
+                info_row(&mut rows, "Good to Know", "Kerosene keeps a restore point for Jason and Lucia by itself: when a session starts and right before the first change you make, only when their head and body are there (Kerosene\restore_point.ini). After a restore, save the game: the game keeps the look in your save, and a damaged one comes back with every load until you do.", String::new());
+            }
+            Page::Reset => {
+                let mut everything = row("Reset Everything", String::new(), Action::Reset(0), false);
+                everything.help = tr("Every Kerosene setting back to its default and Jason and Lucia back as they were before Kerosene (their first good restore point). Your old settings go to Kerosene\\backup first; saved outfits, NPCs, vehicles and places stay. Press twice.").into();
+                rows.push(everything);
+                let mut settings = row("Reset Settings to Defaults", String::new(), Action::Reset(1), false);
+                settings.help = tr("Every option, Remembered Options, hotkeys, Key Bindings, the menu's look and language, the Training Levels locks and Body Shape back to how Kerosene comes. Effects are switched off, your old settings are moved to Kerosene\\backup, and Kerosene reloads. Press twice.").into();
+                rows.push(settings);
+                let mut chars = row("Reset Characters to Original", String::new(), Action::Reset(2), false);
+                chars.help = tr("Jason and Lucia back as they were before Kerosene: out of any model or look, Stay Undressed, Body Shape and the training locks off, and each put back from their first good restore point (Restore Character (Failsafe)). Your settings stay. Press twice.").into();
+                rows.push(chars);
+                let mut stays = row("What Stays", crate::reset::last_backup(), Action::Info, false);
+                stays.help = tr("Saved outfits, Saved NPCs, saved vehicles, places, loadouts, Saved Character Looks, Spawn by Hash's Recent and the restore points are yours and stay. The game's own progress (cash, training levels, the story) is never set back. Asked for in issue #101.").into();
+                rows.push(stays);
             }
             Page::Bookmarks => {
                 rows.push(row(
@@ -1195,6 +1290,403 @@ impl Panel {
                     false,
                 ));
             }
+            Page::Training => {
+                for who in 0..2 {
+                    let mut r = row(
+                        crate::training::NAMES[who],
+                        crate::training::levels(who),
+                        Action::TrainingLead(who),
+                        true,
+                    );
+                    r.help = tr(
+                        "Set this character's strength, cardio and focus, or hold the values they have now.",
+                    )
+                    .into();
+                    rows.push(r);
+                }
+            }
+            Page::TrainingLead(who) => {
+                use crate::training::{FOCUS, STRENGTH};
+                let state = crate::training::snapshot();
+                let values = crate::training::current(who);
+                let level_labels = ["Strength Level", "Cardio Level", "Focus Level"];
+                let point_labels = ["Strength Points", "Cardio Points", "Focus Points"];
+                let lock_labels = [
+                    "Lock Current Strength",
+                    "Lock Current Cardio",
+                    "Lock Current Focus",
+                ];
+                if let Some(values) = values.filter(|_| state.located & (1 << who) != 0) {
+                    for skill in 0..3 {
+                        let st = state.settings[who][skill];
+                        let mut r = row(
+                            level_labels[skill],
+                            st.level.to_string(),
+                            Action::TrainingLevel(who, skill),
+                            false,
+                        );
+                        r.help = tr(
+                            "Set the training level. Changing level starts its workout progress at zero.",
+                        )
+                        .into();
+                        rows.push(r);
+                        if skill != FOCUS {
+                            let mut r = row(
+                                if skill == STRENGTH {
+                                    "Strength Workouts"
+                                } else {
+                                    "Cardio Workouts"
+                                },
+                                st.sessions.to_string(),
+                                Action::TrainingSessions(who, skill),
+                                false,
+                            );
+                            r.help = tr(
+                                "Completed workouts within this level. Adjust these without changing level.",
+                            )
+                            .into();
+                            rows.push(r);
+                        }
+                        let mut r = row(
+                            point_labels[skill],
+                            values[skill].points.to_string(),
+                            Action::TrainingPoints(who, skill),
+                            false,
+                        );
+                        r.help = tr(
+                            "Points earned in this level. Enter a whole number. The game decides when you level up.",
+                        )
+                        .into();
+                        rows.push(r);
+                        let mut r = row(
+                            lock_labels[skill],
+                            tr(if st.locked { "on" } else { "off" }).into(),
+                            Action::TrainingLock(who, skill),
+                            false,
+                        );
+                        r.help = tr(
+                            "Keep the current level and progress between sessions. Changing a value here also changes what is held.",
+                        )
+                        .into();
+                        rows.push(r);
+                    }
+                    let mut r = row(
+                        "Max Out Training",
+                        String::new(),
+                        Action::TrainingMaxOut(who),
+                        false,
+                    );
+                    r.help = tr(
+                        "Strength, cardio and focus at level 4, the highest the workouts give, with their progress at zero. Max health and stamina go up with them.",
+                    )
+                    .into();
+                    rows.push(r);
+                } else {
+                    let mut r = row(
+                        "Training data is not ready.",
+                        String::new(),
+                        Action::Info,
+                        false,
+                    );
+                    r.help = tr(if !crate::training::supported() {
+                        "Training levels require GTA VI game build 1.0.2.1."
+                    } else {
+                        "Training controls appear when the game loads this character's data."
+                    })
+                    .into();
+                    rows.push(r);
+                    // A stored lock must always be possible to turn off, including on an unsupported build.
+                    for skill in 0..3 {
+                        if state.settings[who][skill].locked {
+                            let mut r = row(
+                                lock_labels[skill],
+                                tr("on").into(),
+                                Action::TrainingLock(who, skill),
+                                false,
+                            );
+                            r.help = tr("Turn off this saved lock.").into();
+                            rows.push(r);
+                        }
+                    }
+                }
+                // Health & Fitness rows, whatever the record says.
+                let readout = state.readouts[who];
+                let f = readout.fitness;
+                let number = |v: i32| {
+                    if v >= 0 {
+                        v.to_string()
+                    } else {
+                        "-".to_string()
+                    }
+                };
+                let mut r = row("Max Health", number(f.max_health), Action::Info, false);
+                r.help = tr(
+                    "The character's maximum health. Each strength level adds 10, as the game's own workouts do.",
+                )
+                .into();
+                rows.push(r);
+                let mut r = row("Max Stamina", number(f.max_stamina), Action::Info, false);
+                r.help = tr(
+                    "The character's maximum stamina. Each cardio level adds 10, as the game's own workouts do.",
+                )
+                .into();
+                rows.push(r);
+                let mut r = row(
+                    "Muscle / Weight",
+                    format!("{} / {}", number(f.muscle), number(f.weight)),
+                    Action::Info,
+                    false,
+                );
+                r.help = tr(
+                    "The body the game shows for this character's strength and weight (0 to 100).",
+                )
+                .into();
+                rows.push(r);
+                if state.playing == who as i32 {
+                    let value = if readout.health >= 0 && readout.max_health > 0 {
+                        format!("{} / {}", readout.health, readout.max_health)
+                    } else {
+                        "-".to_string()
+                    };
+                    let mut r = row("Health", value, Action::Info, false);
+                    r.help = tr("Your health right now, and the most it can be.").into();
+                    rows.push(r);
+                }
+                let mut r = row(
+                    "Updating body appearance",
+                    String::new(),
+                    Action::Info,
+                    false,
+                );
+                r.help = tr(
+                    "After changing strength, save once and reload that same save to refresh the visible body.",
+                )
+                .into();
+                rows.push(r);
+            }
+            Page::HashSpawn => {
+                use crate::hashspawn as hs;
+                let text = hs::text();
+                let mut r = row(
+                    "Hash or Name",
+                    if text.is_empty() {
+                        tr("(type or paste)").into()
+                    } else {
+                        text.clone()
+                    },
+                    Action::HashText,
+                    false,
+                );
+                r.help = tr(
+                    "A hash (0x8AB4E6C3, or a 16-digit model key), a decimal hash, or a name (banshee, a_c_shark, aviator). Ctrl+V pastes.",
+                )
+                .into();
+                rows.push(r);
+                let mut r = row(
+                    "Type",
+                    tr(hs::NAMES[hs::kind() as usize]).into(),
+                    Action::HashKind,
+                    false,
+                );
+                r.help = tr(
+                    "Auto asks the game what it is. Pick one to say what you mean (a clothing piece Kerosene doesn't list, a vehicle preset).",
+                )
+                .into();
+                rows.push(r);
+                let mut r = row("Found", hs::found_text(), Action::Info, false);
+                r.help = hs::found_desc();
+                rows.push(r);
+                match hs::found_kind() {
+                    hs::VEH => {
+                        let mut r = row("Spawn Vehicle", String::new(), Action::HashSpawnVehicle, false);
+                        r.help = tr(
+                            "As the Vehicle Spawner spawns: its rules (Despawn Previous, Spawn Inside, No Trackers) apply.",
+                        )
+                        .into();
+                        rows.push(r);
+                    }
+                    hs::PED => {
+                        let mut r = row("Spawn Ped", String::new(), Action::HashSpawnPed, false);
+                        r.help = tr(
+                            "In front of you, facing you, as the Ped Spawner does. The NPC Inspector selects it.",
+                        )
+                        .into();
+                        rows.push(r);
+                        let mut r = row("Become", String::new(), Action::HashBecome, false);
+                        r.help = tr(
+                            "As Model Changer does: Wear Their Look (you stay Jason or Lucia in their look) or Become Them, whichever Model Changer is set to. Restore Original Character brings you back.",
+                        )
+                        .into();
+                        rows.push(r);
+                    }
+                    hs::OBJ => {
+                        let mut r = row("Spawn Object", String::new(), Action::HashSpawnObject, false);
+                        r.help = tr(
+                            "On the ground in front of you, past its own size. It stays until you delete it here.",
+                        )
+                        .into();
+                        rows.push(r);
+                    }
+                    hs::CLOTH => {
+                        let mut r = row("Wear It", String::new(), Action::HashWear, false);
+                        r.help = tr(
+                            "On you: Jason or Lucia through their wardrobe (it stays), anyone else on their look.",
+                        )
+                        .into();
+                        rows.push(r);
+                        let mut r = row("Take It Off", String::new(), Action::HashTakeOff, false);
+                        r.help = tr("Off you.").into();
+                        rows.push(r);
+                        let mut r = row(
+                            "Put It on Selected NPC",
+                            hs::selected_label(),
+                            Action::HashWearSelected,
+                            false,
+                        );
+                        r.help = tr(
+                            "On the ped the NPC Inspector has selected (a ped you spawned is selected).",
+                        )
+                        .into();
+                        rows.push(r);
+                    }
+                    hs::PART => {
+                        let mut r = row(
+                            "Fit to Your Vehicle",
+                            hs::car_label(),
+                            Action::HashFitPart,
+                            false,
+                        );
+                        r.help = tr(
+                            "In its slot, with the Mod Shop's fit: a part made for another model goes on too (it may not show on this one). Back to Stock is in the Mod Shop.",
+                        )
+                        .into();
+                        rows.push(r);
+                    }
+                    hs::WEAP => {
+                        let mut r = row("Give Weapon", String::new(), Action::HashGiveWeapon, false);
+                        r.help = tr(
+                            "Into your hands with full ammo, as the Weapons page gives: if that kind is full, it replaces one; nothing is dropped.",
+                        )
+                        .into();
+                        rows.push(r);
+                    }
+                    hs::PRESET => {
+                        let mut r = row(
+                            "Apply to Your Vehicle",
+                            hs::car_label(),
+                            Action::HashApplyPreset,
+                            false,
+                        );
+                        r.help = tr(
+                            "The game's preset (a police, taxi or livery kit and its parts) on the car you're in.",
+                        )
+                        .into();
+                        rows.push(r);
+                    }
+                    _ => {}
+                }
+                let results = hs::results_len();
+                if results > 0 {
+                    let mut r = row(
+                        "Search Results",
+                        results.to_string(),
+                        Action::HashOpenResults,
+                        true,
+                    );
+                    r.help = tr("Everything by that name: pick one to load it.").into();
+                    rows.push(r);
+                }
+                let recent = hs::recent_len();
+                let mut r = row(
+                    "Recent",
+                    if recent == 0 {
+                        String::new()
+                    } else {
+                        recent.to_string()
+                    },
+                    Action::HashOpenRecent,
+                    true,
+                );
+                r.help = tr("The last ones you used (kept between sessions): pick one to load it.").into();
+                rows.push(r);
+                let live = hs::live_objects();
+                if hs::found_kind() == hs::OBJ || live > 0 {
+                    let mut r = row(
+                        "Freeze Objects",
+                        tr(if hs::freeze() { "on" } else { "off" }).into(),
+                        Action::HashFreeze,
+                        false,
+                    );
+                    r.help = tr(
+                        "Objects spawned from now on stay where they land (off: they fall, roll and can be pushed).",
+                    )
+                    .into();
+                    rows.push(r);
+                    let mut r = row("Delete Last Object", String::new(), Action::HashDeleteLast, false);
+                    r.help = tr("The last object spawned here.").into();
+                    rows.push(r);
+                    let mut r = row(
+                        "Delete All Objects",
+                        if live > 0 {
+                            live.to_string()
+                        } else {
+                            String::new()
+                        },
+                        Action::HashDeleteAll,
+                        false,
+                    );
+                    r.help = tr("Every object spawned here that's still in the world.").into();
+                    rows.push(r);
+                }
+                if !text.is_empty() {
+                    let mut r = row("Clear", String::new(), Action::HashClear, false);
+                    r.help = tr("Empty the box.").into();
+                    rows.push(r);
+                }
+            }
+            Page::HashResults => {
+                use crate::hashspawn as hs;
+                let results = hs::results();
+                if results.is_empty() {
+                    let mut r = row("No results", String::new(), Action::Info, false);
+                    r.help = tr("Type a name on Spawn by Hash.").into();
+                    rows.push(r);
+                } else {
+                    for (i, item) in results.iter().enumerate() {
+                        let mut r = row(
+                            &item.label,
+                            tr(hs::SHORT[item.kind as usize]).into(),
+                            Action::HashLoadResult(i),
+                            false,
+                        );
+                        r.help = hs::item_help(item);
+                        rows.push(r);
+                    }
+                }
+            }
+            Page::HashRecent => {
+                use crate::hashspawn as hs;
+                let recent = hs::recent();
+                if recent.is_empty() {
+                    let mut r = row("Nothing yet", String::new(), Action::Info, false);
+                    r.help = tr("What you spawn, wear, fit or give from Spawn by Hash shows here.").into();
+                    rows.push(r);
+                } else {
+                    for (i, item) in recent.iter().enumerate() {
+                        let mut r = row(
+                            &item.label,
+                            tr(hs::SHORT[item.kind as usize]).into(),
+                            Action::HashLoadRecent(i),
+                            false,
+                        );
+                        r.help = hs::item_help(item);
+                        rows.push(r);
+                    }
+                    let mut r = row("Clear Recent", String::new(), Action::HashClearRecent, false);
+                    r.help = tr("Forget them all.").into();
+                    rows.push(r);
+                }
+            }
         }
         self.title = self.page_title();
         self.rows = std::sync::Arc::new(rows);
@@ -1240,7 +1732,38 @@ fn show(page: Page) {
         delete: None,
         shop_gen: crate::vehicle_shop::generation(),
     });
+    training_page(page);
     refresh();
+}
+/// Keeps the training monitor's page in step with the panel: it scans only while a Training page is open.
+fn training_page(page: Page) {
+    match page {
+        Page::Training => crate::training::open_root(),
+        Page::TrainingLead(who) => crate::training::open_lead(who),
+        _ => crate::training::leave(),
+    }
+}
+pub fn open_training(_g: Game) -> Job {
+    show(Page::Training);
+    Box::new(String::new)
+}
+pub fn open_hash(g: Game) -> Job {
+    show(Page::HashSpawn);
+    Box::new(move || {
+        crate::hashspawn::prime(&g);
+        refresh();
+        String::new()
+    })
+}
+/// Opens Spawn by Hash from the Clothing page with its Type set to Clothing & Accessory.
+pub fn open_hash_clothing(g: Game) -> Job {
+    show(Page::HashSpawn);
+    Box::new(move || {
+        crate::hashspawn::prime(&g);
+        crate::hashspawn::preset_kind(&g, crate::hashspawn::CLOTH);
+        refresh();
+        String::new()
+    })
 }
 pub fn open_weather(_g: Game) -> Job {
     show(Page::Weather);
@@ -1266,12 +1789,21 @@ pub fn open_appearance(_g: Game) -> Job {
     show(Page::Appearance);
     Box::new(String::new)
 }
+pub fn open_failsafe(_g: Game) -> Job {
+    show(Page::Failsafe);
+    Box::new(String::new)
+}
+pub fn open_reset(_g: Game) -> Job {
+    show(Page::Reset);
+    Box::new(String::new)
+}
 pub fn open_bookmarks(_g: Game) -> Job {
     show(Page::Bookmarks);
     Box::new(String::new)
 }
 pub fn suspend() {
     crate::bodyshape::close();
+    crate::training::leave();
     if let Some(p) = PANEL.lock().unwrap().as_mut() {
         p.text = None;
     }
@@ -1361,7 +1893,7 @@ pub fn view() -> Option<View> {
     rebuild_if_due(p);
     if matches!(
         p.page,
-        Page::Speedometer | Page::Director | Page::VehicleMods | Page::VehiclePaint | Page::AutoDrive | Page::Abilities | Page::Progress | Page::Weather | Page::WeatherGroup(_) | Page::Body(_)
+        Page::Speedometer | Page::Director | Page::VehicleMods | Page::VehiclePaint | Page::AutoDrive | Page::Abilities | Page::Progress | Page::Weather | Page::WeatherGroup(_) | Page::Body(_) | Page::Failsafe | Page::Reset
     ) {
         p.rebuild();
     }
@@ -1444,6 +1976,12 @@ pub fn view() -> Option<View> {
                     Edit::Coordinates => "Coordinates X Y Z (or X Y):",
                     Edit::PaintRgb(_) => "Red Green Blue (0-255), or #RRGGBB:",
                     Edit::Place(..) | Edit::PlaceRename(_) => "Name this location:",
+                    Edit::TrainingPoints(_, skill, _) => match skill {
+                        0 => "Strength Points",
+                        1 => "Cardio Points",
+                        _ => "Focus Points",
+                    },
+                    Edit::HashText => "Hash or name (Ctrl+V pastes):",
                     _ => "Name this loadout:",
                 })
             )
@@ -1489,7 +2027,7 @@ fn save(mut loadout: Loadout, name: String, index: Option<usize>) -> String {
     }
 }
 /// key: 1 up, 2 down, 3 left, 4 right, 5 enter, 6 back,
-/// 7 character, 8 backspace, 9 escape. Heavy work returns to the menu worker.
+/// 7 character, 8 backspace, 9 escape, 11 paste. Heavy work returns to the menu worker.
 pub fn key(g: Game, key: i32, text: &str) -> Option<Job> {
     let mut guard = PANEL.lock().unwrap();
     let _held = PanelHeld::take();
@@ -1498,8 +2036,20 @@ pub fn key(g: Game, key: i32, text: &str) -> Option<Job> {
     if let Some((edit, mut value)) = p.text.take() {
         match key {
             7 => {
-                if value.chars().count() < 64 {
+                if value.chars().count() < TEXT_MAX {
                     value.push_str(text);
+                }
+            }
+            11 => {
+                let room = TEXT_MAX.saturating_sub(value.chars().count());
+                let mut chars = text.chars();
+                let add: String = chars.by_ref().take(room).collect();
+                value.push_str(&add);
+                if chars.next().is_some() {
+                    crate::menu::notify(crate::lang::format_text(
+                        "Pasted text cut to %d characters",
+                        &[&TEXT_MAX],
+                    ));
                 }
             }
             8 => {
@@ -1535,6 +2085,13 @@ pub fn key(g: Game, key: i32, text: &str) -> Option<Job> {
                             || tr("Trainer action failed").into(),
                             |l| save(l, value, Some(i)),
                         ),
+                        Edit::TrainingPoints(who, skill, initial_level) => {
+                            crate::training::set_points(who, skill, initial_level, &value)
+                        }
+                        Edit::HashText => {
+                            crate::hashspawn::set_text(&g, &value);
+                            String::new()
+                        }
                     };
                     refresh();
                     result
@@ -1567,9 +2124,11 @@ pub fn key(g: Game, key: i32, text: &str) -> Option<Job> {
         if let Some((page, sel)) = p.stack.pop() {
             p.page = page;
             p.selected = sel;
+            training_page(page);
             p.rebuild();
         } else {
             crate::bodyshape::close();
+            crate::training::leave();
             *guard = None;
         }
         return None;
@@ -1977,6 +2536,262 @@ pub fn key(g: Game, key: i32, text: &str) -> Option<Job> {
             job = Some(Box::new(move || crate::progress::score(who, score)));
         }
         Action::Relation => p.relation = (p.relation + step).clamp(0, 100),
+        Action::TrainingLead(who) => {
+            if key != 3 {
+                p.push(Page::TrainingLead(who));
+                job = Some(Box::new(move || {
+                    crate::training::prime_who(who);
+                    refresh();
+                    String::new()
+                }));
+            }
+        }
+        Action::TrainingLevel(who, skill) => {
+            if !is_enter {
+                job = Some(Box::new(move || {
+                    let r = crate::training::change_level(who, skill, step);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::TrainingSessions(who, skill) => {
+            if !is_enter {
+                job = Some(Box::new(move || {
+                    let r = crate::training::change_sessions(who, skill, step);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::TrainingPoints(who, skill) => {
+            if key != 3 {
+                match crate::training::current(who).map(|v| v[skill]) {
+                    Some(v) => {
+                        p.text = Some((
+                            Edit::TrainingPoints(who, skill, v.level),
+                            v.points.to_string(),
+                        ));
+                    }
+                    None => {
+                        job = Some(Box::new(|| {
+                            crate::menu::notify(tr("Training data is not ready.").into());
+                            String::new()
+                        }));
+                    }
+                }
+            }
+        }
+        Action::TrainingLock(who, skill) => {
+            job = Some(Box::new(move || {
+                let r = crate::training::toggle_lock(who, skill);
+                refresh();
+                r
+            }));
+        }
+        Action::TrainingMaxOut(who) => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::training::max_out(who);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashText => {
+            if key != 3 {
+                p.text = Some((Edit::HashText, crate::hashspawn::text()));
+            }
+        }
+        Action::HashKind => {
+            if !is_enter {
+                job = Some(Box::new(move || {
+                    crate::hashspawn::cycle_kind(&g, step);
+                    refresh();
+                    String::new()
+                }));
+            }
+        }
+        Action::HashSpawnVehicle => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::spawn_vehicle(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashSpawnPed => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::spawn_ped(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashBecome => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::become_ped(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashSpawnObject => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::spawn_object(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashWear => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::wear(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashTakeOff => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::take_off(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashWearSelected => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::wear_selected(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashFitPart => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::fit_part(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashGiveWeapon => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::give_weapon(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashApplyPreset => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::apply_preset(&g);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashFreeze => {
+            if key != 3 {
+                crate::hashspawn::toggle_freeze();
+                p.rebuild();
+            }
+        }
+        Action::HashDeleteLast => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::delete_objects(false);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashDeleteAll => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    let r = crate::hashspawn::delete_objects(true);
+                    refresh();
+                    r
+                }));
+            }
+        }
+        Action::HashClear => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    crate::hashspawn::clear_text(&g);
+                    refresh();
+                    String::new()
+                }));
+            }
+        }
+        Action::HashOpenResults => {
+            if key != 3 {
+                p.push(Page::HashResults);
+            }
+        }
+        Action::HashOpenRecent => {
+            if key != 3 {
+                p.push(Page::HashRecent);
+            }
+        }
+        Action::HashClearRecent => {
+            if key != 3 {
+                crate::hashspawn::clear_recent();
+                p.rebuild();
+            }
+        }
+        Action::HashLoadResult(i) => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    crate::hashspawn::load_result(&g, i);
+                    if let Some(p) = PANEL.lock().unwrap().as_mut() {
+                        if let Some((page, sel)) = p.stack.pop() {
+                            p.page = page;
+                            p.selected = sel;
+                        }
+                    }
+                    refresh();
+                    String::new()
+                }));
+            }
+        }
+        Action::HashLoadRecent(i) => {
+            if key != 3 {
+                job = Some(Box::new(move || {
+                    crate::hashspawn::load_recent(&g, i);
+                    if let Some(p) = PANEL.lock().unwrap().as_mut() {
+                        if let Some((page, sel)) = p.stack.pop() {
+                            p.page = page;
+                            p.selected = sel;
+                        }
+                    }
+                    refresh();
+                    String::new()
+                }));
+            }
+        }
+        Action::HashOpenClothing => {
+            if key != 3 {
+                p.push(Page::HashSpawn);
+                job = Some(Box::new(move || {
+                    crate::hashspawn::prime(&g);
+                    crate::hashspawn::preset_kind(&g, crate::hashspawn::CLOTH);
+                    refresh();
+                    String::new()
+                }));
+            }
+        }
         _ if key == 3 => {}
         Action::Builder => {
             p.editing = None;
@@ -2098,6 +2913,24 @@ pub fn key(g: Game, key: i32, text: &str) -> Option<Job> {
                 result
             }))
         }
+        Action::Failsafe(i) => {
+            if is_enter {
+                job = Some(match i {
+                    0 => crate::failsafe::restore(g, 0, false),
+                    1 => crate::failsafe::restore(g, 1, false),
+                    2 => crate::failsafe::restore(g, 0, true),
+                    3 => crate::failsafe::restore(g, 1, true),
+                    4 => crate::failsafe::restore_both(g),
+                    _ => Box::new(move || crate::failsafe::save_current(g)),
+                });
+            }
+        }
+        Action::Reset(i) => {
+            if is_enter {
+                let which = i;
+                job = Some(Box::new(move || crate::reset::activate(g, which)));
+            }
+        }
         Action::Info => {}
     }
     p.rebuild();
@@ -2127,4 +2960,4 @@ pub fn run_bound(g:Game,target:&serde_json::Value)->Option<Job>{
 
 pub fn open_guards(_g:Game)->Job{show(Page::Guards);Box::new(String::new)}
 pub fn open_remember(_g:Game)->Job{show(Page::Remember);Box::new(String::new)}
-pub(crate) fn dismiss(){crate::bodyshape::close();*PANEL.lock().unwrap()=None;}
+pub(crate) fn dismiss(){crate::bodyshape::close();crate::training::leave();*PANEL.lock().unwrap()=None;}

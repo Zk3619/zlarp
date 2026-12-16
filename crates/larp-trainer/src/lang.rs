@@ -355,6 +355,18 @@ pub(crate) fn fmt(source: &str, args: &[&dyn std::fmt::Display]) -> String {
     )
 }
 
+/// Formats a source string with `{0}`-style arguments through the shared catalog. Sources that have no table entry
+/// resolve by the FNV-1a 64 hash of the English source, the same keys the 0.12 text block uses.
+pub(crate) fn format_text(source: &str, args: &[&dyn std::fmt::Display]) -> String {
+    let key = message_key(source).map(str::to_string).unwrap_or_else(|| {
+        let hash = source.bytes().fold(14695981039346656037u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(1099511628211)
+        });
+        format!("trainer.features.text.{hash:016x}")
+    });
+    larp_core::i18n::format(&key, args)
+}
+
 /// Dynamic labels use the same shared locale and deterministic keys as static rows.
 pub(crate) fn text(source:&str)->String {
     if ENGLISH.with(Cell::get){return source.into()}

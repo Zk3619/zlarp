@@ -45,6 +45,7 @@ fn current() -> String {
         u8::from(crate::vehicle_shop::everything()),
         u8::from(crate::vehicle_shop::bulletproof()),
     ) + &crate::progress::settings()
+        + &crate::training::settings()
         + &crate::weather::settings()
         + &reputation()
         + &crate::positions::to_settings()
@@ -337,6 +338,7 @@ pub fn load(g: &Game) {
 pub fn reset_all(g: &Game) -> String {
     use crate::{car, character, esp, outfit, people, player, toggles, wanted};
     crate::progress::reset();
+    crate::training::reset();
     toggles::set_bits(0);
     crate::weapons::INFINITE_AMMO.store(false, Ordering::Relaxed);
     crate::weapons::NO_RELOAD.store(false, Ordering::Relaxed);

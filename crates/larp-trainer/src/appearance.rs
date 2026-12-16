@@ -425,6 +425,7 @@ pub fn star(model: u64, index: usize) -> String {
     }
 }
 pub fn apply_look(g: Game, model: u64, i: usize, mode: u8) -> String {
+    crate::failsafe::before_change(g, "a Character Look");
     if mode == 2 {
         return crate::wearlook::start(g, model, i);
     }

@@ -19,7 +19,13 @@ impl Changing {fn begin()->Option<Self>{CHANGING.compare_exchange(false,true,Ord
 impl Drop for Changing {fn drop(&mut self){CHANGING.store(false,Ordering::Release);}}
 fn yes(id:u64,a:&[u64])->bool {native(id,a).is_some_and(|r|r[0]&255!=0)}
 fn me()->Option<Ped>{native(PLAYER_PED_ID,&[]).map(|r|[r[0],r[1]]).filter(|p|p[0]!=0)}
-fn exists(p:Ped)->bool{p[0]!=0&&yes(EXISTS,&p)}
+pub(crate) fn exists(p:Ped)->bool{p[0]!=0&&yes(EXISTS,&p)}
+/// Whether the ped is dead or dying (`IS_PED_DEAD_OR_DYING`).
+pub(crate) fn dead(p:Ped)->bool{p[0]!=0&&yes(DEAD,&[p[0],p[1],1])}
+/// The story character remembered for you (`state.ini` `original_char`), 0 when unknown.
+pub fn original_character()->u32{load();values().get("original_char").and_then(|s|u32::from_str_radix(s,16).ok()).unwrap_or(0)}
+/// The lead a restore should end on: the one Match Body swapped you away from, else the one you play.
+pub fn home_lead()->Option<i32>{swapped_from().or_else(lead_now)}
 pub(crate) fn character(p:Ped)->u32 {
     native(0xC2AFEF69CD5E1C47,&p).filter(|r|r[0]!=0).and_then(|pc|native(0xE14D40F7F7B2B95D,&[pc[0],pc[1]])).map_or(0,|r|r[0]as u32)
 }
@@ -87,8 +93,10 @@ fn enter(g:Game,p:Ped,spawned:bool)->String{
     crate::asplayer::apply(g,p,snapshot,!spawned);
     tr("you are them now (Back to yourself to return)").into()
 }
-pub fn play_selected(g:Game,p:Ped)->String{enter(g,p,false)}
+pub fn play_selected(g:Game,p:Ped)->String{
+    crate::failsafe::before_change(g, "a model change");enter(g,p,false)}
 pub fn play_nearest(g:&Game)->String {
+    crate::failsafe::before_change(*g, "Play as Nearest NPC");
     if is_borrowed(){return tr("go back to yourself first").into()}
     let Some((_,from))=crate::appearance::player(*g)else{return tr("no player").into()};
     let Ok(e)=crate::game::player_ped(g)else{return tr("no player").into()};let Some(at)=crate::game::world_position(e)else{return tr("no player").into()};
@@ -97,6 +105,7 @@ pub fn play_nearest(g:&Game)->String {
     p.map_or_else(||tr("nobody within 10 m").into(),|p|enter(*g,p,false))
 }
 pub fn play_as(g:&Game,key:u64,name:&str)->String{
+    crate::failsafe::before_change(*g, "a model change");
     load();if is_borrowed(){return tr("go back to yourself first").into()}if let Err(e)=check(){return e}
     let old_model=crate::appearance::player(*g).map(|(model,_)|model);
     let p=match crate::people::spawn_story(g,key){Ok(p)=>p,Err(e)=>return format!("{name}: {e}")};let r=enter(*g,p,true);

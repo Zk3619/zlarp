@@ -51,6 +51,8 @@ enum Key {
     Esc,
     Bksp,
     Char(char),
+    /// Ctrl+V in a text box: the clipboard's first line (printable ASCII).
+    Paste,
     Jump(i32),
     /// Absolute row selection, produced by mouse hover/click hit-testing.
     Goto(usize),
@@ -102,16 +104,29 @@ fn nav(vk: u16) -> Option<usize> {
         .map(|k| k + 1)
 }
 
-fn key_of(vk: u16, typing: bool) -> Option<Key> {
+fn key_of(vk: u16, typing: bool, ctrl: bool) -> Option<Key> {
     if typing {
         match vk {
             0x08 => return Some(Key::Bksp),
             0x1b => return Some(Key::Esc),
-            0x20 => return Some(Key::Char(' ')),
-            0x30..=0x39 | 0x41..=0x5a => {
-                return Some(Key::Char((vk as u8).to_ascii_lowercase() as char));
-            }
             _ => {}
+        }
+        if ctrl {
+            // Ctrl+V pastes; other Ctrl+letters type nothing (Ctrl+A isn't an "a"). Navigation keys still work.
+            if vk == 0x56 {
+                return Some(Key::Paste);
+            }
+            if vk == 0x20 || (0x30..=0x39).contains(&vk) || (0x41..=0x5a).contains(&vk) {
+                return None;
+            }
+        } else {
+            match vk {
+                0x20 => return Some(Key::Char(' ')),
+                0x30..=0x39 | 0x41..=0x5a => {
+                    return Some(Key::Char((vk as u8).to_ascii_lowercase() as char));
+                }
+                _ => {}
+            }
         }
     }
     match vk {
@@ -122,6 +137,49 @@ fn key_of(vk: u16, typing: bool) -> Option<Key> {
         0x23 => Some(Key::Jump(i32::MAX)),
         _ => nav(vk).map(Key::Move),
     }
+}
+
+/// The clipboard's text for a text box: its first line, printable ASCII only (what typing gives; the box removes one
+/// byte per Backspace), spaces at the ends trimmed. Empty when the clipboard has no text. Same rules as Kerosene's
+/// `clipboardLine()`.
+pub(crate) fn clipboard_line() -> String {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    let mut out = String::new();
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return out;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if !handle.is_null() {
+            let wide = GlobalLock(handle) as *const u16;
+            if !wide.is_null() {
+                let len = (GlobalSize(handle) / 2).min(4096);
+                out = clipboard_filter(std::slice::from_raw_parts(wide, len));
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+    }
+    out
+}
+
+/// The first line of clipboard text in a text box's alphabet: tab becomes a space, other non-printable or non-ASCII
+/// characters are dropped, and the ends are trimmed.
+fn clipboard_filter(wide: &[u16]) -> String {
+    let mut out = String::new();
+    for &c in wide.iter().take(4096) {
+        if c == 0 || c == 0x0d || c == 0x0a {
+            break;
+        }
+        if c == 0x09 {
+            out.push(' ');
+        } else if (32..127).contains(&c) {
+            out.push(char::from(c as u8));
+        }
+    }
+    out.trim().to_string()
 }
 
 /// Edge-detect host gameinput virtual keys into the trainer key queue.
@@ -144,6 +202,7 @@ pub(crate) fn feed_host_keys(vks: &[u8]) {
         return;
     }
     let typing = TYPING.load(Ordering::Relaxed);
+    let ctrl = held[0x11] || held[0xa2] || held[0xa3];
     let open_vk = KEY_OPEN.load(Ordering::Relaxed);
     let act_vk = KEY_ACT.load(Ordering::Relaxed);
     let mut q = KEYS.lock().unwrap_or_else(|e| e.into_inner());
@@ -157,7 +216,7 @@ pub(crate) fn feed_host_keys(vks: &[u8]) {
         if vk == open_vk || vk == act_vk || vk == 0x7b {
             continue;
         }
-        if let Some(key) = key_of(vk, typing) {
+        if let Some(key) = key_of(vk, typing, ctrl) {
             if q.len() < 64 {
                 q.push_back(key);
             }
@@ -174,7 +233,7 @@ pub(crate) fn feed_host_keys(vks: &[u8]) {
         if !held[i] {
             *repeat = None;
         } else if now >= at {
-            if let Some(key) = key_of(vk, typing)
+            if let Some(key) = key_of(vk, typing, ctrl)
                 && q.len() < 64
             {
                 q.push_back(key);
@@ -354,10 +413,14 @@ enum Row {
     Heat,
     Abilities,
     Progress,
+    Training,
+    HashSpawn,
     Weather,
     BodyShape,
     Appearance,
     Bookmarks,
+    Failsafe,
+    ResetKerosene,
 }
 
 #[derive(Clone)]
@@ -473,6 +536,10 @@ fn build_index(m: &Menu) -> Vec<Found> {
     v.push(mk(None, Row::AddonRoot));
     v.push(mk(None, Row::AddonSettings));
     v.push(mk(Some(8), Row::Progress));
+    v.push(mk(Some(8), Row::Training));
+    v.push(mk(Some(2), Row::HashSpawn));
+    v.push(mk(Some(3), Row::Failsafe));
+    v.push(mk(Some(11), Row::ResetKerosene));
     for(section,row)in[(10,Row::Director),(10,Row::Visuals),(17,Row::Speedometer),(0,Row::Abilities),(2,Row::AutoDrive),(2,Row::VehicleMods),(5,Row::WorldOptions),(6,Row::Heat),(7,Row::Bookmarks),(20,Row::BodyShape)]{v.push(mk(Some(section),row));}
     for page in crate::addons::root_pages() {
         v.push(mk(None, Row::AddonPage(page.clone())));
@@ -1276,7 +1343,7 @@ fn rebuild(m: &mut Menu) {
                     .filter(|&&i| applies(i, &h))
                     .map(|&i| item_row(i))
                     .collect();
-                if SECTIONS[k].0 == "Vehicles" {rows.insert(0,Row::AutoDrive);rows.insert(1,Row::VehicleMods);}
+                if SECTIONS[k].0 == "Vehicles" {rows.insert(0,Row::AutoDrive);rows.insert(1,Row::VehicleMods);rows.insert(2,Row::HashSpawn);}
                 if SECTIONS[k].0 == "Controls" {rows.insert(0,Row::Speedometer);}
                 if SECTIONS[k].0 == "Menu" {rows.insert(0,Row::Remember);rows.insert(0,Row::Bindings);}
                 if SECTIONS[k].0 == "Camera & GUI" {rows.insert(0,Row::Director);rows.insert(1,Row::Visuals);}
@@ -1285,6 +1352,7 @@ fn rebuild(m: &mut Menu) {
                 if SECTIONS[k].0 == "Police" {rows.insert(0,Row::Heat);}
                 if k == 8 {
                     rows.push(Row::Progress);
+                    rows.push(Row::Training);
                 }
                 if SECTIONS[k].0 == "Teleport" {
                     rows.insert(0, Row::Bookmarks);
@@ -1294,6 +1362,10 @@ fn rebuild(m: &mut Menu) {
                 }
                 if SECTIONS[k].0 == "Character & body" {
                     rows.insert(0, Row::Appearance);
+                    rows.insert(1, Row::Failsafe);
+                }
+                if SECTIONS[k].0 == "Menu" {
+                    rows.push(Row::ResetKerosene);
                 }
                 rows
             }
@@ -1496,6 +1568,10 @@ fn row_label(m: &Menu, r: &Row) -> String {
         Row::Heat => format!("{}  ▸", tr("Heat")),
         Row::Abilities => format!("{}  ▸", tr("Health & Movement")),
         Row::Progress => format!("{}  \u{25b8}", tr("Criminal Profile & Relationship")),
+        Row::Training => format!("{}  \u{25b8}", tr("Training Levels")),
+        Row::HashSpawn => format!("{}  \u{25b8}", tr("Spawn by Hash")),
+        Row::Failsafe => format!("{}  \u{25b8}", tr("Restore Character (Failsafe)")),
+        Row::ResetKerosene => format!("{}  \u{25b8}", tr("Reset Kerosene")),
         Row::Weather => format!("{}  \u{25b8}", tr("Weather")),
         Row::Bookmarks => format!("{}  \u{25b8}", tr("Saved Locations")),
         Row::Appearance => format!("{}  \u{25b8}", tr("Clothing & Character Looks")),
@@ -2420,10 +2496,15 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             }
             tr(["flipped", "boost!", "tank full", "as filthy as it gets"][i - 36]).into()
         }
-        35 => match crate::spawn::fill_bank(g, ped) {
-            Ok((a, b)) if b > a => fmt("bank ${before} -> ${after}", &[&a, &b]),
-            Ok((a, _)) => fmt("the bank is full (${amount})", &[&a]),
-            Err(e) => e,
+        35 => match crate::wallet::bank_balance(g) {
+            Some(before) if before >= 400_000 => {
+                fmt("the bank is full (${amount})", &[&before])
+            }
+            _ => match crate::wallet::top_up_bank(g, 400_000) {
+                Ok((a, b)) if b > a => fmt("bank ${before} -> ${after}", &[&a, &b]),
+                Ok((a, _)) => fmt("the bank is full (${amount})", &[&a]),
+                Err(e) => e,
+            },
         },
         14 => {
             let v = crate::spawn::nearest_vehicle(g, 3.0).unwrap_or_else(|| {
@@ -2978,7 +3059,7 @@ fn update_sense(g: &Game) {
 pub(crate) static ACTION_BUSY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-fn queue_job(job: Box<dyn FnOnce() -> String + Send>) {
+pub(crate) fn queue_job(job: Box<dyn FnOnce() -> String + Send>) {
     if ACTION_BUSY.swap(true, Ordering::AcqRel) {
         crate::log::action("menu: refused, the previous action is still running");
         MENU.lock().unwrap_or_else(|e| e.into_inner()).status =
@@ -3199,6 +3280,7 @@ fn drain_host_keys(g: &Game) {
                 if s.typing {
                     let (vk, text) = match press {
                         Key::Char(c) => (0, c.to_string()),
+                        Key::Paste => (0, clipboard_line()),
                         Key::Bksp => (8, String::new()),
                         Key::Move(4 | 5) => (13, String::new()),
                         Key::Esc | Key::Move(6) => (27, String::new()),
@@ -3244,6 +3326,7 @@ fn drain_host_keys(g: &Game) {
             let (code, text) = match press {
                 Key::Move(n) => (n as i32, String::new()),
                 Key::Char(c) => (7, c.to_string()),
+                Key::Paste => (11, clipboard_line()),
                 Key::Bksp => (8, String::new()),
                 Key::Esc => (9, String::new()),
                 Key::Goto(index) => (10, index.to_string()),
@@ -3267,6 +3350,20 @@ fn drain_host_keys(g: &Game) {
                 match press {
                     Key::Char(c) if text.chars().count() < 128 => {
                         text.push(c);
+                        m.addon_edit = Some((item, text));
+                    }
+                    Key::Paste => {
+                        let room = 128usize.saturating_sub(text.chars().count());
+                        let clip = clipboard_line();
+                        let mut chars = clip.chars();
+                        let add: String = chars.by_ref().take(room).collect();
+                        text.push_str(&add);
+                        if chars.next().is_some() {
+                            m.status = crate::lang::format_text(
+                                "Pasted text cut to %d characters",
+                                &[&128usize],
+                            );
+                        }
                         m.addon_edit = Some((item, text));
                     }
                     Key::Bksp => {
@@ -3451,6 +3548,19 @@ fn search_key(
             let t = format!("{}{c}", s.text);
             set_search(m, t);
         }
+        Key::Paste => {
+            let room = 40usize.saturating_sub(s.text.len());
+            let clip = clipboard_line();
+            let mut chars = clip.chars();
+            let add: String = chars.by_ref().take(room).collect();
+            let cut = chars.next().is_some();
+            let t = format!("{}{add}", s.text);
+            set_search(m, t);
+            if cut {
+                m.status =
+                    crate::lang::format_text("Pasted text cut to %d characters", &[&40usize]);
+            }
+        }
         Key::Esc => end_search(m),
         Key::Bksp if s.text.is_empty() => end_search(m),
         Key::Bksp => {
@@ -3503,6 +3613,10 @@ fn activate(
         Row::Heat => job = Some(crate::feature_menu::open_heat(*g)),
         Row::Abilities => job = Some(crate::feature_menu::open_abilities(*g)),
         Row::Progress => job = Some(crate::feature_menu::open(true, *g)),
+        Row::Training => job = Some(crate::feature_menu::open_training(*g)),
+        Row::HashSpawn => job = Some(crate::feature_menu::open_hash(*g)),
+        Row::Failsafe => job = Some(crate::feature_menu::open_failsafe(*g)),
+        Row::ResetKerosene => job = Some(crate::feature_menu::open_reset(*g)),
         Row::Weather => job = Some(crate::feature_menu::open_weather(*g)),
         Row::Bookmarks => job = Some(crate::feature_menu::open_bookmarks(*g)),
         Row::Appearance => job = Some(crate::feature_menu::open_appearance(*g)),
@@ -3960,6 +4074,10 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
         Row::Saved(_) => "Enter: spawn this person 3 m ahead (empty: save the closest); Right: save the closest over it",
         Row::Pick(_, 0) => "The game decides again: what it had is put back",
         Row::Pick(..) => "Forced now and put back whenever it drifts (saved)",
+        Row::Training => "Adjust strength, cardio, focus and progress for each character.",
+        Row::Failsafe => "Put Jason or Lucia back from a whole look kept before a change, even when a save lost their head and body.",
+        Row::ResetKerosene => "Settings back to defaults and both characters back to their first good look. Press twice; old settings are backed up.",
+        Row::HashSpawn => "Anything the game has, by its hash or name: vehicles, peds and animals (spawn or become), objects, clothing and accessories (wear), vehicle parts, weapons and presets. Ctrl+V pastes.",
         _ if m.at.is_some() => "",
         _ => "",
     }
@@ -5530,6 +5648,28 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_v_pastes_and_other_ctrl_letters_type_nothing() {
+        assert_eq!(super::key_of(0x56, true, true), Some(Key::Paste));
+        assert_eq!(super::key_of(0x56, true, false), Some(Key::Char('v')));
+        assert_eq!(super::key_of(0x41, true, true), None);
+        assert_eq!(super::key_of(0x08, true, true), Some(Key::Bksp));
+        assert_eq!(super::key_of(0x1b, true, true), Some(Key::Esc));
+        assert_eq!(super::key_of(0x0d, true, true), Some(Key::Move(5)));
+        // Outside a text box Ctrl+V is not a paste.
+        assert_eq!(super::key_of(0x56, false, true), None);
+    }
+
+    #[test]
+    fn clipboard_text_takes_the_first_printable_ascii_line() {
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+        assert_eq!(super::clipboard_filter(&wide("  banshee\tfast \r\nsecond")), "banshee fast");
+        assert_eq!(super::clipboard_filter(&wide("0x8AB4E6C3\nnext")), "0x8AB4E6C3");
+        assert_eq!(super::clipboard_filter(&wide("caf\u{e9} \u{4e2d}")), "caf");
+        assert_eq!(super::clipboard_filter(&wide("   ")), "");
+        assert_eq!(super::clipboard_filter(&[]), "");
+    }
+
+    #[test]
     fn search_matches_words_synonyms_and_sections() {
         let rows = [
             ("clear wanted level and heat", "police"),
@@ -5681,7 +5821,7 @@ mod tests {
     }
 }
 
-fn bound_link(r:&Row)->bool{matches!(r,Row::Remember|Row::Bindings|Row::Group(..)|Row::Section(_)|Row::VarGroup(..)|Row::AddonRoot|Row::AddonSettings|Row::AddonPage(_)|Row::LandmarkRegion(_)|Row::ScenarioGroup(_)|Row::AutoDrive|Row::VehicleMods|Row::Director|Row::Visuals|Row::Speedometer|Row::WorldOptions|Row::Heat|Row::Abilities|Row::Progress|Row::Weather|Row::BodyShape|Row::Appearance|Row::Bookmarks|Row::Action(0..=2|7|20|21|34|45|50|65|79|89|102))}
+fn bound_link(r:&Row)->bool{matches!(r,Row::Remember|Row::Bindings|Row::Group(..)|Row::Section(_)|Row::VarGroup(..)|Row::AddonRoot|Row::AddonSettings|Row::AddonPage(_)|Row::LandmarkRegion(_)|Row::ScenarioGroup(_)|Row::AutoDrive|Row::VehicleMods|Row::Director|Row::Visuals|Row::Speedometer|Row::WorldOptions|Row::Heat|Row::Abilities|Row::Progress|Row::Training|Row::HashSpawn|Row::Failsafe|Row::ResetKerosene|Row::Weather|Row::BodyShape|Row::Appearance|Row::Bookmarks|Row::Action(0..=2|7|20|21|34|45|50|65|79|89|102))}
 fn bound_id(m:&Menu,r:&Row)->String{match r{
  Row::Action(i)=>format!("action:{i}"),Row::Section(i)=>format!("section:{i}"),Row::Leaf(i)=>m.at.and_then(|k|m.cats[k as usize].get(*i)).map_or(String::new(),|e|format!("model:{:016x}",e.hash)),Row::Var(i)=>format!("variant:{i}"),Row::Slot(i)=>format!("slot:{i}"),Row::Saved(i)=>format!("saved:{i}"),Row::Car(i)=>m.cars.as_ref().and_then(|(_,v)|v.get(*i)).map_or(String::new(),|(_,n)|format!("car:{n}")),Row::Pick(a,b)=>format!("pick:{a}:{b}"),Row::ScenarioItem(i)=>m.scenarios.as_ref().and_then(|v|v.get(*i)).map_or(String::new(),|v|format!("scenario:{}",v.hash)),Row::AddonPage(p)=>format!("addon:{}:page:{}",p.addon,p.page),Row::AddonItem(i)=>format!("addon:{}:page:{}:item:{}",i.addon,i.page,i.item),Row::AddonEntry(i)=>format!("addon:{}:switch",i.name),Row::AddonMaster(_)=>"addon-master".into(),_=>crate::lang::english(||row_label(m,r))}}
 fn bound_target(m:&Menu,r:&Row)->serde_json::Value{serde_json::json!({"main":bound_id(m,r),"at":m.at.map(|v|v as usize),"path":m.path,"section":m.section,"slots":m.slots,"saved":m.saved,"pick":m.pick,"var":m.var,"var_group":m.var_group,"cars":m.cars,"addons":m.addons_open,"addon_settings":m.addon_settings_open,"addon_page":m.addon_page.as_ref().map(|p|(p.addon,p.page,p.label.clone())),"landmark_region":m.landmark_region,"scenario_group":m.scenario_group})}

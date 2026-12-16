@@ -1,6 +1,7 @@
 use crate::locate::Game;
 use crate::mem::{ptr_ok, read, read_bytes};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::time::Duration;
 
 const CASH: u32 = 0x7C40_7083;
 const SLOT: u32 = 0xF824_8DC6;
@@ -189,6 +190,349 @@ pub fn empty_bank(g: &Game) -> String {
     }
 }
 
+// ---- BuckMe paid in through the game's own transaction (0.12.0, issue #53) -------------------------------------
+// Writing the bank stack's number only changes what the game shows: while that and the real balance differ the game
+// refuses every bank transaction until a reload. Add / Set BuckMe pay the difference in as a deposit, with the same
+// steps the game's own wallet payment takes (`0x02EC47E0`) but with the bank's currency definition given to the slot
+// search. Ported from Kerosene `wallet.cpp` (`guardedBankPay`, `creditBank`, `topUpBank`).
+pub const BUCKME_CAP: i64 = 999_999_999;
+const MONEY_ITEM: u32 = 0x7C40_7083;
+const BANK_BUCKET: u32 = 0x545A_A73A; // bucket hash for bank (VISE's PATHSET_PLAYER_CURRENCY_BANK)
+const READY_RVA: u64 = 0x0012_9270;
+const CURRENCY_DEF_RVA: u64 = 0x0333_8D40;
+const NO_TRANSACTION_RVA: u64 = 0x0AB3_CD80;
+const NEW_TRANSACTION_RVA: u64 = 0x02EC_2410;
+const FIND_SLOTS_RVA: u64 = 0x008F_8C70;
+const MAKE_CHANGE_RVA: u64 = 0x02EB_A520;
+const ADD_CHANGE_RVA: u64 = 0x015A_4F20;
+const FREE_CHANGE_RVA: u64 = 0x00BF_E920;
+const COMMIT_RVA: u64 = 0x00DA_ABA0;
+const FREE_RVA: u64 = 0x04D9_C130;
+const NO_ITEM_ID_RVA: u64 = 0x0ABB_6900;
+const TX_CHANGES_OFF: usize = 0x16C;
+const QUERY_OFF: u64 = 0x198;
+const PAY_REASON: u32 = 0xBC94_03C8;
+const SLOT_SIZE: usize = 0x38;
+
+struct Sig {
+    rva: u64,
+    bytes: [u8; 12],
+}
+
+const BANK_PAY_SIGS: [Sig; 7] = [
+    Sig {
+        rva: NEW_TRANSACTION_RVA,
+        bytes: [0x48, 0x83, 0xEC, 0x28, 0x89, 0xD0, 0x48, 0x8D, 0x54, 0x24, 0x27, 0x44],
+    },
+    Sig {
+        rva: FIND_SLOTS_RVA,
+        bytes: [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81],
+    },
+    Sig {
+        rva: MAKE_CHANGE_RVA,
+        bytes: [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x48],
+    },
+    Sig {
+        rva: ADD_CHANGE_RVA,
+        bytes: [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x18, 0x02, 0x00, 0x00],
+    },
+    Sig {
+        rva: FREE_CHANGE_RVA,
+        bytes: [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48],
+    },
+    Sig {
+        rva: COMMIT_RVA,
+        bytes: [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xD6, 0x49, 0x8B],
+    },
+    Sig {
+        rva: FREE_RVA,
+        bytes: [0xE9, 0x1B, 0x00, 0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC],
+    },
+];
+
+#[repr(C, align(16))]
+struct SlotList {
+    capacity: u32,
+    count: u32,
+    data: *mut u8,
+    own: [u8; 4 * SLOT_SIZE],
+}
+
+#[repr(align(16))]
+struct Change([u8; 0x200]);
+
+#[repr(align(16))]
+struct ItemId([u8; 16]);
+
+static BANK_SUPPORT: AtomicU8 = AtomicU8::new(0); // 0 unchecked, 1 usable, 2 not usable
+static PAY_FAULTED: AtomicBool = AtomicBool::new(false);
+
+fn signatures_ok(mut peek: impl FnMut(u64) -> Option<[u8; 12]>) -> Result<(), u64> {
+    for sig in &BANK_PAY_SIGS {
+        if peek(sig.rva) != Some(sig.bytes) {
+            return Err(sig.rva);
+        }
+    }
+    Ok(())
+}
+
+fn bank_supported(g: &Game) -> bool {
+    match BANK_SUPPORT.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => match signatures_ok(|rva| read_bytes(g.base + rva, 12)?.try_into().ok()) {
+            Ok(()) => {
+                BANK_SUPPORT.store(1, Ordering::Relaxed);
+                true
+            }
+            Err(rva) => {
+                crate::log!("wallet: paying into BuckMe is off: the bytes at RVA {rva:08X} don't match");
+                BANK_SUPPORT.store(2, Ordering::Relaxed);
+                false
+            }
+        },
+    }
+}
+
+fn faulted(where_: &str) -> String {
+    PAY_FAULTED.store(true, Ordering::Relaxed);
+    crate::log!("wallet: {where_} faulted; cash editing is off for this session");
+    crate::lang::tr("the game code faulted; cash editing is off until you restart").into()
+}
+
+fn money(v: i64) -> String {
+    let digits = v.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    format!("${out}")
+}
+
+/// Your story character's inventory, as the game files it: `(id, storage, query)`. A transformed character has no
+/// wallet of its own to pay into.
+fn story_purse(g: &Game) -> Result<(u32, u64, u64), String> {
+    if PAY_FAULTED.load(Ordering::Relaxed) {
+        return Err(crate::lang::tr("the game code faulted; cash editing is off until you restart").into());
+    }
+    if !bank_supported(g) {
+        return Err(crate::lang::tr("the game's payment code isn't the expected one").into());
+    }
+    if crate::swap::is_borrowed() {
+        return Err(crate::lang::tr("this character has no wallet of its own").into());
+    }
+    let Ok(ped) = crate::game::player_ped(g) else {
+        return Err(crate::lang::tr("no player character right now").into());
+    };
+    let (Some(id), Some(storage), Some(query)) = (
+        read::<u32>(ped + 0x0C),
+        read::<u64>(ped + 0x10),
+        read::<u64>(ped + QUERY_OFF),
+    ) else {
+        return Err(crate::lang::tr("the inventory isn't ready yet").into());
+    };
+    if !ptr_ok(query) {
+        return Err(crate::lang::tr("the inventory isn't ready yet").into());
+    }
+    Ok((id, storage, query))
+}
+
+/// The game's transaction with the bank's slots: `(code, fits)`. 0 taken, 1 inventory not ready, 2 refused (no
+/// transaction made), 3 fault, 4 the account is full.
+fn guarded_bank_pay(g: &Game, id: u32, storage: u64, query: u64, amount: i64) -> (i32, i64) {
+    let base = g.base;
+    let result = crate::foreign::guarded(|| unsafe {
+        let ready: unsafe extern "system" fn(u32, u64) -> u32 = std::mem::transmute(base + READY_RVA);
+        if ready(id, storage) == 0 {
+            return (1, 0i64);
+        }
+        let def_of: unsafe extern "system" fn(u32) -> u64 =
+            std::mem::transmute(base + CURRENCY_DEF_RVA);
+        let def = def_of(BANK_BUCKET);
+        if def == 0 {
+            return (2, 0i64);
+        }
+        let none = read::<u32>(base + NO_TRANSACTION_RVA).unwrap_or(0);
+        let mut transaction = none;
+        let new_tx: unsafe extern "system" fn(u64, u32, u8, u32) -> u64 =
+            std::mem::transmute(base + NEW_TRANSACTION_RVA);
+        let mut tx = new_tx(query, PAY_REASON, 0, 0);
+        if tx == 0 {
+            return (2, 0i64);
+        }
+        let mut slots = SlotList {
+            capacity: 4,
+            count: 0,
+            data: std::ptr::null_mut(),
+            own: [0u8; 4 * SLOT_SIZE],
+        };
+        let own = slots.own.as_mut_ptr();
+        slots.data = own;
+        let find: unsafe extern "system" fn(u64, u32, i64, *mut SlotList, u64, u64) -> u8 =
+            std::mem::transmute(base + FIND_SLOTS_RVA);
+        let found = find(query, MONEY_ITEM, amount, &mut slots, def, 0) != 0;
+        let make: unsafe extern "system" fn(
+            *mut u8,
+            u32,
+            i64,
+            *const u8,
+            u32,
+            u8,
+            u32,
+            *const u8,
+            u64,
+            u8,
+        ) = std::mem::transmute(base + MAKE_CHANGE_RVA);
+        let add: unsafe extern "system" fn(u64, *mut u8, u8) =
+            std::mem::transmute(base + ADD_CHANGE_RVA);
+        let free_change: unsafe extern "system" fn(*mut u8) =
+            std::mem::transmute(base + FREE_CHANGE_RVA);
+        let mut fits = 0i64;
+        if found && !slots.data.is_null() {
+            for k in 0..(slots.count.min(64) as usize) {
+                let slot = slots.data.add(k * SLOT_SIZE);
+                let slot_id = *(slot.add(0x30) as *const u32);
+                let part = *(slot.add(0x20) as *const i64);
+                if slot_id == 0
+                    || *(slot as *const u64) == 0
+                    || *(slot.add(8) as *const u64) == 0
+                    || part <= 0
+                {
+                    continue;
+                }
+                let mut change = Change([0u8; 0x200]);
+                let mut item_id = ItemId([0u8; 16]);
+                if let Some(raw) = read::<[u8; 16]>(base + NO_ITEM_ID_RVA) {
+                    item_id.0 = raw;
+                }
+                make(
+                    change.0.as_mut_ptr(),
+                    MONEY_ITEM,
+                    part,
+                    slot,
+                    slot_id,
+                    0,
+                    PAY_REASON,
+                    item_id.0.as_ptr(),
+                    0,
+                    1,
+                );
+                add(tx, change.0.as_mut_ptr(), 0);
+                free_change(change.0.as_mut_ptr());
+                fits += part;
+            }
+        }
+        let changes = *((tx + TX_CHANGES_OFF as u64) as *const u32);
+        if changes != 0 {
+            let commit: unsafe extern "system" fn(u64, *mut u32, *mut u64) =
+                std::mem::transmute(base + COMMIT_RVA);
+            commit(query, &mut transaction, &mut tx);
+        } else {
+            let vtable = *(tx as *const *const usize);
+            let delete: unsafe extern "system" fn(u64, u32) =
+                std::mem::transmute(*vtable.add(3));
+            delete(tx, 1);
+        }
+        if !slots.data.is_null() && slots.data != own {
+            let free: unsafe extern "system" fn(*mut u8) = std::mem::transmute(base + FREE_RVA);
+            free(slots.data);
+        }
+        if transaction != none {
+            (0, fits)
+        } else if found && slots.count != 0 && fits == 0 {
+            (4, fits)
+        } else {
+            (2, fits)
+        }
+    });
+    result.unwrap_or((3, 0))
+}
+
+/// The bank balance as the game counts it (every bank stack), from the game's own getter.
+pub fn bank_balance(g: &Game) -> Option<i64> {
+    balance(g, BANK_BALANCE)
+}
+
+/// Pay `amount` into your story character's BuckMe account through the game's own transaction, as a deposit, so the
+/// money can be spent, withdrawn and moved to family savings. Returns `(before, after)`.
+pub fn credit_bank(g: &Game, amount: i64) -> Result<(i64, i64), String> {
+    if amount < 1 {
+        return Err(crate::lang::tr("that amount can't be applied (it has to leave at least $1)").into());
+    }
+    let (id, storage, query) = story_purse(g)?;
+    let Some(before) = balance(g, BANK_BALANCE) else {
+        return Err(faulted("the balance getter"));
+    };
+    if before >= BUCKME_CAP {
+        return Err(crate::lang::format_text(
+            "BuckMe is already at {0}",
+            &[&money(BUCKME_CAP)],
+        ));
+    }
+    let pay = amount.min(BUCKME_CAP - before);
+    let (paid, fits) = guarded_bank_pay(g, id, storage, query, pay);
+    crate::log!(
+        "wallet: BuckMe {before}: paying in {pay}, the account takes {fits}: {}",
+        match paid {
+            0 => "taken",
+            1 => "not ready",
+            2 => "refused",
+            3 => "fault",
+            _ => "full",
+        }
+    );
+    match paid {
+        3 => return Err(faulted("the BuckMe payment")),
+        1 => return Err(crate::lang::tr("the inventory isn't ready yet").into()),
+        2 => return Err(crate::lang::tr("the game didn't take the payment").into()),
+        4 => {
+            return Err(crate::lang::tr(
+                "the account is full for now (the game's limit for it grows with the story)",
+            )
+            .into());
+        }
+        _ => {}
+    }
+    for i in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        let Some(v) = balance(g, BANK_BALANCE) else {
+            return Err(faulted("the balance getter"));
+        };
+        if v > before {
+            crate::log!("wallet: BuckMe {before} -> {v} after {} ms", (i + 1) * 100);
+            return Ok((before, v));
+        }
+    }
+    crate::log!("wallet: BuckMe stayed at {before}");
+    Err(crate::lang::tr("the game took the payment, but the balance didn't go up in time").into())
+}
+
+/// Raise BuckMe to `target` by paying the difference in, the same deposit as [`credit_bank`]. Never lowers it: the
+/// game takes money out of the account only through a spend or a transfer.
+pub fn top_up_bank(g: &Game, target: i64) -> Result<(i64, i64), String> {
+    let _ = story_purse(g)?;
+    let Some(before) = balance(g, BANK_BALANCE) else {
+        return Err(faulted("the balance getter"));
+    };
+    if target < 1 {
+        return Err(crate::lang::tr("that amount can't be applied (it has to leave at least $1)").into());
+    }
+    let target = target.min(BUCKME_CAP);
+    if target == before {
+        return Ok((before, before));
+    }
+    if target < before {
+        return Err(crate::lang::tr(
+            "BuckMe only goes up from here: the game takes money out of it when you spend or transfer it",
+        )
+        .into());
+    }
+    credit_bank(g, target - before)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +555,30 @@ mod tests {
         assert_eq!(find_entry(&t[..40], SLOT), Some(1));
         assert_eq!(find_entry(&[], SLOT), None);
     }
+    #[test]
+    fn bank_signatures_are_checked() {
+        let peek = |rva: u64| BANK_PAY_SIGS.iter().find(|s| s.rva == rva).map(|s| s.bytes);
+        assert_eq!(signatures_ok(peek), Ok(()));
+        assert_eq!(
+            signatures_ok(|rva| peek(rva).map(|mut b| {
+                if rva == COMMIT_RVA {
+                    b[0] ^= 1;
+                }
+                b
+            })),
+            Err(COMMIT_RVA)
+        );
+        assert_eq!(signatures_ok(|_| None), Err(NEW_TRANSACTION_RVA));
+    }
+
+    #[test]
+    fn money_groups_thousands() {
+        assert_eq!(money(999_999_999), "$999,999,999");
+        assert_eq!(money(1_000), "$1,000");
+        assert_eq!(money(999), "$999");
+        assert_eq!(money(0), "$0");
+    }
+
     #[test]
     fn walks_items() {
         use crate::garage::Item;

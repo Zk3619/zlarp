@@ -469,6 +469,7 @@ extern "system" fn on_tick() {
                         clock.part("spawn", || crate::vehicle_spawn::tick());
                         clock.part("character", || crate::character::tick());
                         clock.part("progress", || crate::progress::tick());
+                        clock.part("training", || crate::training::tick());
                         clock.part("weather", || crate::weather::tick());
                         clock.part("bodyshape", || crate::bodyshape::tick());
                         clock.part("teleport", || crate::teleport::tick());

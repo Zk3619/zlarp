@@ -200,6 +200,47 @@ pub fn wear(g: Game, npc: bool, index: usize) -> String {
     for old in before {if old.item!=item.id&&!metaped::body(old.cat)&&(cats.contains(&old.cat)||replaces(item,old.item)){metaped::remove(g,h,old.item);}}
     crate::wearlook::chose(g,h);refresh(g,npc);tr("Applied").into()
 }
+/// Wears a piece by its item hash. A piece outside the catalog still goes on: the game decides per body, as
+/// Kerosene's `wardrobe::wearItem` does for Spawn by Hash's "Wear It".
+pub fn wear_id(g: Game, npc: bool, id: u32) -> String {
+    if let Some(index) = items().iter().position(|i| i.id == id) {
+        return wear(g, npc, index);
+    }
+    let Some((model, h)) = target(g, npc) else {
+        return tr("That ped is gone").into();
+    };
+    if crate::wearlook::on(h) {
+        return tr("Restore Original Character before changing clothes").into();
+    }
+    remember(g, model, h);
+    let was_undressed = {
+        let mut states = STATES.lock().unwrap();
+        let state = states.entry(h).or_default();
+        let keep = state.keep;
+        state.keep = false;
+        keep
+    };
+    let _ = was_undressed;
+    let before = metaped::pieces(g, h);
+    let Some(key) = metaped::key(g, h, id, 0) else {
+        return tr("The game has no such piece for this body").into();
+    };
+    if !metaped::wear(g, h, key) {
+        return tr("The piece did not load. Try again").into();
+    }
+    crate::nap(Duration::from_millis(150));
+    let after = metaped::pieces(g, h);
+    let cats: Vec<_> = after.iter().filter(|p| p.item == id).map(|p| p.cat).collect();
+    for old in before {
+        if old.item != id && !metaped::body(old.cat) && cats.contains(&old.cat) {
+            metaped::remove(g, h, old.item);
+        }
+    }
+    crate::wearlook::chose(g, h);
+    refresh(g, npc);
+    tr("Applied").into()
+}
+
 /// Clear the persistent outfit override so it cannot overwrite an explicit
 /// wardrobe build; the captured Look retains the original outfit for restoration.
 pub fn clear_story_outfit(h:[u64;2]) {
@@ -349,6 +390,157 @@ pub fn dress(g:Game,model:u64,mut h:[u64;2],look:&Look)->String {
     crate::wearlook::chose(g,h);
     let npc=!appearance::player_handle_is(h);refresh(g,npc);
     if nofit+failed==0{tr("Applied").into()}else{format!("{}: {} {nofit}, {} {failed}",tr("Appearance partially applied"),tr("Pieces that do not fit"),tr("Pieces that did not load"))}
+}
+
+/// Stay Undressed off: the character is left as they are (Kerosene `wardrobe::stayUndressedOff`).
+pub fn stay_undressed_off(why: &str) {
+    let mut any = false;
+    {
+        let mut all = STATES.lock().unwrap();
+        for s in all.values_mut() {
+            if s.keep {
+                s.keep = false;
+                any = true;
+            }
+        }
+    }
+    if !any {
+        return;
+    }
+    crate::log!("wardrobe: stay undressed off: {why}");
+    crate::menu::notify(crate::lang::format_text(
+        "Stay Undressed off: %s",
+        &[&crate::lang::text(why)],
+    ));
+}
+/// Off while a look comes off: the outfit the game holds then isn't kept as a story outfit (Kerosene `recordHeld`).
+pub fn record_held(_on: bool) {}
+/// The outfit the game holds for `h` cleared, kept for Restore Story Outfit (Kerosene `clearHeldOutfit`).
+pub fn clear_held_outfit(h: [u64; 2]) {
+    clear_story_outfit(h);
+}
+pub fn catalog_item(id: u32) -> bool {
+    items().iter().any(|i| i.id == id)
+}
+/// A key for a piece whose record holds none (Kerosene `wardrobe::buildKey`).
+pub fn build_key(g: Game, h: [u64; 2], item: u32) -> Option<Key> {
+    metaped::key(g, h, item, 0)
+}
+/// What the wardrobe of the lead you are says they wear (items, body item left out): `(ok, items)`.
+pub fn worn_items(h: [u64; 2]) -> (bool, Vec<u32>) {
+    if !appearance::player_handle_is(h) || crate::swap::lead_now().is_none() {
+        return (false, Vec::new());
+    }
+    let Some((_inv, list)) = crate::inventory::wardrobe(h) else {
+        return (false, Vec::new());
+    };
+    let items = list
+        .iter()
+        .filter(|o| o.worn && o.item != 0x28b9_713f && o.item != 0xf318_83a7)
+        .map(|o| o.item)
+        .collect();
+    (true, items)
+}
+fn piece_list(v: &[Piece]) -> String {
+    v.iter()
+        .map(|x| format!("{:08X}:{:08X}", x.cat, x.item))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+/// Worker fiber: `h` made to wear exactly `want`, piece by piece (Kerosene `wardrobe::wearExactly`). Returns what
+/// still differs from `want` (empty: exactly that).
+pub fn wear_exactly(g: Game, h: [u64; 2], want: &[Piece], who: &str) -> Vec<Piece> {
+    let mut tried: Vec<u32> = Vec::new();
+    for pass in 1..=3 {
+        let on = metaped::worn(g, h).unwrap_or_default();
+        if on.is_empty() {
+            break;
+        }
+        let mut extra: Vec<Piece> = Vec::new();
+        let mut missing: Vec<Piece> = Vec::new();
+        let mut fixed_not: Vec<Piece> = Vec::new();
+        for x in want {
+            if on.iter().any(|y| y.item == x.item) {
+                continue;
+            }
+            let fresh = !tried.contains(&x.item);
+            let mut y = *x;
+            if fresh && (y.key.is_some() || {
+                if let Some(k) = build_key(g, h, y.item) {
+                    y.key = Some(k);
+                }
+                y.key.is_some()
+            }) {
+                missing.push(y);
+            } else {
+                fixed_not.push(*x);
+            }
+        }
+        for x in &on {
+            if want.iter().any(|y| y.item == x.item) {
+                continue;
+            }
+            if metaped::body_part(x.cat) || !(metaped::listable(x.cat) || catalog_item(x.item)) {
+                fixed_not.push(*x);
+                continue;
+            }
+            if metaped::hair(x.cat) && fixed_not.iter().any(|y| y.cat == x.cat) {
+                fixed_not.push(*x);
+                continue;
+            }
+            extra.push(*x);
+        }
+        if extra.is_empty() && missing.is_empty() {
+            break;
+        }
+        crate::log!(
+            "wardrobe: {who}, 1:1 (pass {pass}): off {}; on {}",
+            piece_list(&extra),
+            piece_list(&missing)
+        );
+        let mut didnt: Vec<u32> = Vec::new();
+        for x in &missing {
+            tried.push(x.item);
+            let Some(k) = x.key else { continue };
+            if !metaped::wear(g, h, k) {
+                didnt.push(k.lo as u32);
+            }
+        }
+        for x in &extra {
+            if metaped::hair(x.cat)
+                && missing.iter().any(|y| {
+                    y.cat == x.cat && y.key.is_some_and(|k| didnt.contains(&(k.lo as u32)))
+                })
+            {
+                continue;
+            }
+            metaped::remove(g, h, x.item);
+        }
+        crate::nap(Duration::from_millis(250));
+    }
+    let on = metaped::worn(g, h).unwrap_or_default();
+    let mut diff: Vec<Piece> = Vec::new();
+    for x in want {
+        if !on.iter().any(|y| y.item == x.item) {
+            diff.push(*x);
+        }
+    }
+    for x in &on {
+        if !want.iter().any(|y| y.item == x.item) {
+            diff.push(*x);
+        }
+    }
+    if diff.is_empty() {
+        crate::log!("wardrobe: {who} wears exactly the saved {} pieces", want.len());
+    } else {
+        crate::log!(
+            "wardrobe: {who} differs from the saved outfit in {} piece{}: {}",
+            diff.len(),
+            if diff.len() == 1 { "" } else { "s" },
+            piece_list(&diff)
+        );
+    }
+    diff
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 
 本地 `E:/Sources/gta6/trainer/Kerosene`：已 fetch 到 `fa6cc9a`（`origin/main`，版本 `0.12.0-alpha`：Training Levels、Spawn by Hash、Spooner、Sandbox、NPC 服装 Extra Pieces、Restore Character (Failsafe)、Reset Kerosene、Swap Character、可消费的 BuckMe、27 类行人）。上一轮基线为 `9bdbe08` / `0.11.1-alpha`，再之前为 `e185d44` / `0.11.0-alpha`。清单参照 `docs/FEATURES.md`、各模块菜单和运行循环，包含 README 未展开的能力。
 
-**0.12.0 本轮状态：C++ 备用后端已整树同步到 0.12.0-alpha 并真实链接通过；Rust 原生后端本轮只同步了数据目录（2,540 行人 / 27 分类）与分类排序，其余 0.12 新功能在 Rust 侧仍是「待移植」，见文末「0.12.0 增量」一节。**
+**0.12.0 本轮状态：C++ 备用后端已整树同步到 0.12.0-alpha 并真实链接通过；Rust 原生后端已落地 Training Levels / Health & Fitness（`training.rs`）、Spawn by Hash（`hashspawn.rs`）、Ctrl+V 文本粘贴、BuckMe 交易入账、Restore Character (Failsafe)（`failsafe.rs`，`restore_point.ini`）与 Reset Kerosene（`reset.rs`，设置备份与主角复位），并同步了数据目录（2,540 行人 / 27 分类）与分类排序。其余 0.12 新功能（Spooner、Sandbox、Extra Pieces、Props）在 Rust 侧仍是「待移植」，见文末「0.12.0 增量」一节。**
 
 **Rust 已是默认主后端，但尚未全量替代 Kerosene。** 旧文档把“有类似功能”“C++ 源码保留”和“Rust 完整移植”合并为“已整合”，不准确；本版分开记录。标记：
 
@@ -182,30 +182,30 @@ Rust 数据在 trainer 数据目录，含 `trainer.ini`、`loadouts.txt`、人�
 
 | 能力 | Rust | C++ 备用 | 落点 |
 | --- | --- | --- | --- |
-| 0.12.0-alpha 整树同步（含 Spooner、Sandbox、Training Levels、Spawn by Hash、Extra Pieces、Failsafe、Reset Kerosene、Swap Character、BuckMe 交易入账） | 待移植（见下表） | 保留 | `native/kerosene/src/` 全量更新；`native/kerosene/data/objects.txt` 新增并纳入 `cpp_backend.rs` 的 `DATA` 嵌入 |
+| 0.12.0-alpha 整树同步（含 Spooner、Sandbox、Training Levels、Spawn by Hash、Extra Pieces、Failsafe、Reset Kerosene、Swap Character、BuckMe 交易入账） | 部分原生（Training Levels 已落地，其余见下表） | 保留 | `native/kerosene/src/` 全量更新；`native/kerosene/data/objects.txt` 新增并纳入 `cpp_backend.rs` 的 `DATA` 嵌入 |
 | 宿主桥新增符号：`ui::panelLook/textWidth/fitText/panelHGrad/panelVGrad/padButtonName/vhReloadable`、`i18n::languages/languageIndex/languageCode/setLanguage/load`、`pads::keepCameraPad/cameraPadKept`、`instance::status`、`updates::*` 空实现、`Hotkey::Spooner`（zlarp 层默认 `Home`） | 不适用 | 保留 | `native/bridge.cpp`；`ui::PanelLook` 用宿主强调色的中性深色面板近似，`updates` 关闭，`keepCameraPad` 记录但不接宿主输入过滤（`cameraPadKept()` 恒为 false） |
 | 0.12 主循环接线：`trainingMenu/failsafe/sandbox/spooner::tick`、`spooner::drawHud`、`spooner/sandbox::recoverAfterReload`、`spooner::shutdown`、主菜单与 Spawner 页新增 Spooner / Sandbox / Spawn by Hash 入口 | 不适用 | 保留 | `native/bridge.cpp` `mainLoop/buildMenus/zt_stop` |
 | `util.cpp` 宿主适配：`dataDir()` 走 `trainerDataDir()`；`writeFileSoon` 同步写（宿主进程内静态库不启上游短命线程）；`holdFiles` 保留 | 不适用 | 保留 | `native/kerosene/src/util.cpp` |
 | 行人目录 2,540 人 / 27 分类与分类顺序（对齐上游 `tools/gen_ped_categories.py` 的 `ORDER`） | 原生 | 保留 | 重跑 `tools/trainer/import_kerosene_catalogs.py`（断言改为 2,540）生成 `data/ped-models.tsv`；`people.rs::catalog_category_rank` 按上游顺序；测试 `model_catalog_lists_protagonists_first_then_story` 更新为 2 个玩家模型 |
 | `build.rs` 监视 `native/` 下每个文件（原先只盯目录项，源码同步后不重编 C++） | 不适用 | 保留 | `crates/larp-trainer/build.rs` |
+| Training Levels 与 Health & Fitness（Jason/Lucia 力量/心肺/专注等级、锻炼进度、点数、锁、`training.ini`；Max Health/Max Stamina、Muscle/Weight、当前 Health、Max Out Training） | 原生 | 保留 | 新 `training.rs` 按 `training_data.cpp` 定位内存记录并校验可写区域，写前比对字节、同步属性/外观/奖励上限；`feature_menu.rs` 新增 `Training`/`TrainingLead` 页与行动作、文本输入；`menu.rs` 在「Money & Jason & Lucia」分区加 `Training Levels` 入口；`scriptthread.rs` 每帧 `tick`；`settings.rs`/`remember.rs` 纳入 `training.ini` 与重置；39 条新文案进入 11 个 `locales/*.json` |
+| Spawn by Hash（按哈希或名字生成/变身/穿衣/装件/给武器/套预设，Recent 20 条 `spawn_by_hash.ini`） | 原生 | 保留 | 新 `hashspawn.rs` 按 `hashspawn.cpp` 的解析/类型判定/搜索/解析/动作规则实现：`parse`（0x/纯十六进制/8 或 16 位数字/十进制/负数/名称）、`Found` 与 `ResultItem`、模型类经 `IS_MODEL_A_VEHICLE`/`IS_MODEL_A_PED`/`IS_MODEL_VALID` 判定（未流送模型 `ensure_loaded` 后复查并缓存 256 条）、物品类按服装目录/`item_slots`/`IS_WEAPON_VALID` 解析、名称搜索（服装/武器/部件/载具/行人各 40 条）、动作走既有生成路径（`vehicle_spawn::spawn`、`people::spawn_story`+`appearance::select`、`swap::play_as`、`spawn::spawn_model`+`PLACE_OBJECT_ON_GROUND_PROPERLY`/`FREEZE_ENTITY_POSITION`、`wardrobe::wear_id`、`vehicle_shop::fit`、`weapons::give`、`vehmods::apply_preset`）；`feature_menu.rs` 新增 `HashSpawn`/`HashResults`/`HashRecent` 页、文本输入与动作，服装页加 `Wear by Hash`；`menu.rs` 在「Vehicles」分区加 `Spawn by Hash` 入口；`lang::format_text`、`wardrobe::wear_id`、`vehicle_shop::named_part/find_parts`、`spawn::entity_alive` 为配套接口；78 条新文案进入 11 个 `locales/*.json`（zh-CN/pl-PL 用上游译文，zh-TW 手写繁体，其余英文回退） |
+| Ctrl+V 粘贴到文本框 | 原生 | 保留 | `feature_menu.rs` 文本编辑用键 11 接收剪贴板文字（按剩余字符截断并提示），进入编辑与导航键不变 |
+| BuckMe 交易入账（Add/Set BuckMe、Fill the bank 走游戏交易） | 原生 | 保留 | `wallet.rs` 以游戏银行交易与余额校验替代直接写值；余额已满/交易未落地时不谎报成功 |
+| Restore Character (Failsafe)（每主角恢复点、`restore_point.ini`、隐形修复） | 原生 | 保留 | 新 `failsafe.rs` 与 `metaped.rs`/`wardrobe.rs`/`wearlook.rs`/`swap.rs` 缺口函数：整点读取/按键/1:1 穿戴、恢复点编解码与 latest/golden、会话开始时与改变前自动取点、头身修复（按键 + 自身 look 0）、衣柜 worn 标志复位、单人/双人恢复、手动保存；「Character & body」分区入口；4 个单测 |
+| Reset Kerosene（重置设置/角色/全部，备份到 `backup/reset-*`） | 原生 | 保留 | 新 `reset.rs`（两次按键确认、效果统一关闭、设置文件移到 `trainer/backup/reset-*`、`remember::hold` 阻止回写）与 `bodyshape::off/reset_all`、`visuals::reset`；「Menu」分区入口 |
 
 ### Rust 原生待移植（C++ 备用已有完整实现）
 
 | 0.12.0 能力 | Rust 状态 | 说明 |
 | --- | --- | --- |
-| Training Levels（力量/心肺/专注等级、锻炼进度、锁、`training.ini`）与 Health & Fitness（Max Health/Stamina、Muscle/Weight、Max Out Training） | 待移植 | 需要按 `training_data.cpp` 写游戏记录与统计；Rust 侧尚无对应模块 |
-| Spawn by Hash（按哈希或名字生成/变身/穿衣/装件/给武器/套预设，Recent 20 条 `spawn_by_hash.ini`） | 待移植 | 依赖物体生成原语 `createObject`、`vspawn::object` 与各目录查找 |
 | 物体（props）生成 | 待移植 | `data/objects.txt` 已随 C++ 目录同步，Rust 侧尚无生成/浏览器入口 |
 | Spooner（自由镜头放置、选择/拖拽/旋转、对象浏览器、手柄、`objects.txt` 4,760 项） | 待移植 | 2,400 行 C++，含独立镜头与浏览器 UI，工作量最大 |
 | Sandbox（24 种玩具：龙卷风、黑洞、载具枪、超能力拳等） | 待移植 | 2,548 行 C++ |
 | NPC 服装 Extra Pieces（10,001 件、5 个分组、按 NPC 键值穿戴与回退） | 待移植 | 上游 `wardrobe_catalog.inc` 新增 3 万行；Rust 服装目录需另生成 TSV 与穿戴路径 |
-| Ctrl+V 粘贴到文本框 | 待移植 | 宿主文本框由 Rust 菜单处理 |
-| Reset Kerosene（重置设置/角色/全部，备份到 `backup/reset-*`） | 待移植 | 依赖各模块 reset 与文件移走 |
-| Restore Character (Failsafe)（每主角恢复点、`restore_point.ini`、隐形修复） | 待移植 | 依赖 metaped/wardrobe 的 1:1 恢复 |
 | Swap Character 的 Match Body 换回（`swappedFrom` / `swapBack`，`state.ini`） | 原生（0.12.0 换回逻辑已移植） | 保留 | `swap.rs` 新增 `lead_now/swapped_from/note_swap/swap_back` 与 `state.ini` 的 `swapped_from` 键；`wearlook::start` 在 Match Body 换人后 `note_swap(旧主角)`，`wearlook::restore`（Revert）成功后按需 `swap_back()`；`swap::switch_lead` 换回原主角时自动清除 |
-| BuckMe 可消费（通过游戏交易入账 `creditBank/topUpBank`） | 待移植 | Rust `wallet.rs` 仍是直接写数值（游戏会拒绝银行交易），`Add/Set BuckMe` 尚未改为交易入账 |
 | Wear Their Look 修复（#124 守卫、`pinKit`）、freecam/Noclip 原地踏步修复 | 待移植/不适用 | Rust 自有实现，未逐项对齐 |
-| 0.12 新增文案的多语言译文 | 待移植 | 上游 `data/locales/` 有 8 种语言的新译文，Rust 新功能落地时再并入 `locales/*.json` |
+| 0.12 新增文案的多语言译文 | 部分原生 | Training Levels 的 39 条文案与 Spawn by Hash 的 78 条文案已并入全部 11 个 `locales/*.json`（共 20,776 条/语言，Failsafe 与 Reset 新文案已并入）：Spawn by Hash 的 en/pl/zh-CN 用上游全量译文，zh-TW 手写繁体，de/es/fr/it/pt-BR/ru/tr 英文回退；Training Levels 的 39 条中 de/es/fr/pt-BR/ru/tr 有上游 26 条译文 + 13 条英文回退，it 英文回退；其余 0.12 新功能落地时再并入上游 8 种语言译文 |
 
 ### 0.12 C++ 备用已知适配限制
 

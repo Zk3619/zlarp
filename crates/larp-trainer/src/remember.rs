@@ -19,12 +19,14 @@ const FILES: &[&str] = &[
     "body_control.ini",
     "wear_look.ini",
     "bodyguards.json",
+    "training.ini",
     "trainer.ini",
 ];
 struct State {
     enabled: bool,
     current: BTreeMap<PathBuf, Vec<u8>>,
     forgotten: BTreeMap<PathBuf, Vec<u8>>,
+    hold: Vec<PathBuf>,
 }
 fn state() -> &'static Mutex<State> {
     static S: OnceLock<Mutex<State>> = OnceLock::new();
@@ -36,6 +38,7 @@ fn state() -> &'static Mutex<State> {
             enabled,
             current: BTreeMap::new(),
             forgotten: BTreeMap::new(),
+            hold: Vec::new(),
         })
     })
 }
@@ -75,10 +78,24 @@ pub fn read(p: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
 pub fn read_to_string(p: impl AsRef<Path>) -> std::io::Result<String> {
     String::from_utf8(read(p)?).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
+/// Drop writes to these files until the next run: a reset moved them aside, and a module saving on the way out must
+/// not put the old settings back (Kerosene `util::holdFiles`).
+pub fn hold(paths: Vec<PathBuf>) {
+    let mut s = state().lock().unwrap();
+    for p in paths {
+        if !s.hold.contains(&p) {
+            s.hold.push(p);
+        }
+    }
+}
+
 pub fn write(p: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     let p = p.as_ref();
     let bytes = bytes.as_ref();
     let mut s = state().lock().unwrap();
+    if s.hold.iter().any(|h| h == p) {
+        return Ok(());
+    }
     s.current.insert(p.to_owned(), bytes.to_vec());
     if !s.enabled {
         if trainer(p) {

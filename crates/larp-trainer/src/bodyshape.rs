@@ -373,10 +373,31 @@ fn save(s: &mut State) {
             let _ = writeln!(text, "{p}.base.{id:08X}={v}");
         }
     }
-    if let Err(e) = std::fs::write(&s.path, text) {
+    if let Err(e) = crate::remember::write(&s.path, text) {
         crate::log!("body shape save: {e}");
     }
     s.save_at = None;
+}
+/// The character's own body back, and nothing held any more (Kerosene `bodyshape::off`).
+pub fn off() {
+    let Some(state) = STATE.get() else { return };
+    let mut s = state.lock().unwrap();
+    restore(&mut s);
+    save(&mut s);
+}
+/// All Body Shape values back to their defaults, keeping the original base controls (Kerosene `resetAll`).
+pub fn reset_all() {
+    let Some(state) = STATE.get() else { return };
+    let mut s = state.lock().unwrap();
+    for sh in &mut s.shapes {
+        let base = sh.base.clone();
+        let own = sh.own;
+        *sh = Shape::default();
+        sh.base = base;
+        sh.own = own;
+    }
+    s.dirty = true;
+    s.save_at = Some(Instant::now());
 }
 fn restore(s: &mut State) {
     if let Some(w) = s.who {
